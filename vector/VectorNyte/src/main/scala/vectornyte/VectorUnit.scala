@@ -5,14 +5,16 @@ package vectornyte
 import chisel3._
 import chisel3.util._
 
+class MemoryRequest extends Bundle {
+  val addr = UInt(32.W)
+  val write = Bool()
+  val data = UInt(32.W)
+  val mask = UInt(4.W)
+}
+
 /** A single outstanding aligned word, with little-endian byte enables for stores. */
 class MemoryPort extends Bundle {
-  val req = Decoupled(new Bundle {
-    val addr = UInt(32.W)
-    val write = Bool()
-    val data = UInt(32.W)
-    val mask = UInt(4.W)
-  })
+  val req = Decoupled(new MemoryRequest)
   val resp = Flipped(Decoupled(new Bundle {
     val data = UInt(32.W)
     val error = Bool()
