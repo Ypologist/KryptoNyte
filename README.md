@@ -9,6 +9,12 @@ The KryptoNyte family is a comprehensive collection of RISC-V processor implemen
 
 All processor cores are implemented in Chisel and generate Verilog for synthesis and simulation. The repository follows a monorepo approach with shared components and comprehensive verification infrastructure.
 
+## Structured Computer Architecture textbook
+
+The independently buildable [Chapter 19 teaching cores](textbook/rv32i/) live
+here alongside the original KryptoNyte family. The teaching implementations do
+not replace or rename the original processors.
+
 # Installation
 
 See [INSTALL.md](INSTALL.md) for the full fresh-clone setup, including Docker/devcontainer usage and native Ubuntu/WSL installation.
