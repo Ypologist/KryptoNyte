@@ -102,9 +102,9 @@ class ScalarExecute extends Module {
   ))
   wb.stop := ebreak || fault
   wb.fault := fault
-  wb.faultAddr := Mux(!legal, x.pc, Mux(badTarget, io.target, addr))
+  wb.faultAddr := Mux(!legal, x.pc, Mux(badTarget, io.target, Mux(load || store, addr, 0.U)))
   io.next.load := load && !fault
   io.next.store := store && !fault
-  io.next.data := storeUnit.io.memWrite
+  io.next.data := Mux(store, storeUnit.io.memWrite, 0.U)
   io.next.mask := Mux(store, storeUnit.io.mask, 0.U)
 }

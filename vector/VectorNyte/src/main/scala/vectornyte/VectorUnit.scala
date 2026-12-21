@@ -76,7 +76,7 @@ class VectorUnit extends Module {
   io.mem.req.valid := stage === execute && access && aligned && !waiting
   io.mem.req.bits.addr := address
   io.mem.req.bits.write := op.store
-  io.mem.req.bits.data := b(lane)
+  io.mem.req.bits.data := Mux(op.store, b(lane), 0.U)
   io.mem.req.bits.mask := Mux(op.store, 15.U, 0.U)
   io.mem.resp.ready := waiting
 

@@ -26,7 +26,10 @@ class VectorNyteOneSpec extends AnyFlatSpec {
       assert(!run.fault && run.stopPc == base + 0x70)
       assert(run.issued == vectorWords && run.retired == fast.retired && run.transfers == fast.transfers)
       assert(run.cycles > fast.cycles && run.rawStalls > 0 && run.blocked > 0)
-      assert(run.retired.count(_ == base + 0x4c) == 4 && run.retired.last == run.stopPc)
+      val setup = 0 until 0x44 by 4
+      val iterations = Seq.fill(4)(0x44 to 0x5c by 4).flatten
+      val finish = Seq(0x60, 0x64, 0x6c, 0x70)
+      assert(run.retired == (setup ++ iterations ++ finish).map(base + _))
       assert(run.transfers.filterNot(_.write).map(_.addr) ==
         (0 until 8).map(i => data + 4 * i) ++ (0 until 4).flatMap(i => Seq(output + 4 * i, expected + 4 * i)))
       val writes = sum.indices.map(i => Transfer(output + 4 * i, true, sum(i), 15))
@@ -50,7 +53,9 @@ class VectorNyteOneSpec extends AnyFlatSpec {
       val sim = new OneSimulation(dut)
       val run = sim.run(image, traceFile = Some("hazards.trace"))
       assert(!run.fault && run.rawStalls > 0 && run.flushes == 5) // BEQ, J, JAL, JALR, EBREAK
-      assert(run.issued.size == 12)
+      val wrongPath = Set(0x34, 0x38, 0x40, 0x44).map(base + _)
+      assert(!run.retired.exists(wrongPath))
+      assert(run.issued.size == 12 && !run.issued.contains(image(base + 0x34)))
       assert(run.transfers.filter(_.write).map(_.addr - data) ==
         Seq(0, 16, 20, 24, 28, 32, 36, 36, 40))
       assert(run.transfers.filterNot(_.write).map(_.addr - data) == Seq(0, 0, 8, 12, 0, 0, 36, 36))

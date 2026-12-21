@@ -85,7 +85,7 @@ class VectorUnitSpec extends AnyFlatSpec {
           io.mem.req.bits.addr.expect(addr.U)
           io.mem.req.bits.write.expect(write.B)
           io.mem.req.bits.mask.expect((if (write) 15 else 0).U)
-          if (write) io.mem.req.bits.data.expect(data.U)
+          io.mem.req.bits.data.expect((if (write) data else 0L).U)
           io.mem.resp.ready.expect(false.B)
           dut.clock.step()
         }

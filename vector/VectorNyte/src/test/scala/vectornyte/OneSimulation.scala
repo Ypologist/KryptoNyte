@@ -20,6 +20,17 @@ class OneSimulation(dut: VectorNyteOneSystem) {
   private def pc(addr: Long): String = f"${addr - VectorNyteOne.ResetPc}%03x"
   private def slot(valid: Bool, addr: UInt): String = if (high(valid)) pc(value(addr)) else "  -"
 
+  // Labels for the two fixtures. Execution and all state transitions are in hardware.
+  private def mnemonic(word: Long): String = (word & 0x707f).toInt match {
+    case 0x6007 => "vle32.v"
+    case 0x6027 => "vse32.v"
+    case 0x7057 => if ((word >> 31) == 0) "vsetvli" else "vsetivli"
+    case 0x0057 => "vadd.vv"
+    case 0x4057 => "vmv.v.x"
+    case 0x2057 => "vmv.x.s"
+    case _ => "?"
+  }
+
   def word(addr: Long): Long = {
     io.host.addr.poke(addr.U)
     value(io.host.rdata)
@@ -43,7 +54,7 @@ class OneSimulation(dut: VectorNyteOneSystem) {
     dut.reset.poke(false.B)
 
     val log = new StringBuilder("PCs are byte offsets from 80000000. A dash marks a bubble.\n" +
-      "cycle   F   D   X   M   W  vector                 vl  stall/redirect  data port                  retire\n")
+      "cycle   F   D   X   M   W  vector    mnemonic word      vl  stall/redirect  data port                  retire\n")
     val issued = Vector.newBuilder[Long]
     val retired = Vector.newBuilder[Long]
     val transfers = Vector.newBuilder[Transfer]
@@ -63,7 +74,10 @@ class OneSimulation(dut: VectorNyteOneSystem) {
       assert(held.isEmpty || held == req, s"request changed while blocked at cycle $cycle")
       held = req.filter(_ => !high(t.accepted))
       if (held.nonEmpty) blocked += 1
-      if (req.nonEmpty) assert(!outstanding)
+      req.foreach { r =>
+        assert(!outstanding && (r.addr & 3) == 0)
+        if (!r.write) assert(r.data == 0 && r.mask == 0)
+      }
       if (high(t.accepted)) {
         transfers += req.get
         outstanding = true
@@ -110,7 +124,7 @@ class OneSimulation(dut: VectorNyteOneSystem) {
         val m = slot(t.memory.valid, t.memory.bits)
         val w = slot(t.writeback.valid, t.writeback.bits)
         val phase = Seq("issue", "read", "execute", "writeback")(stage)
-        val vector = if (issue || stage != 0) f"$phase%-9s $instruction%08x" else "-"
+        val vector = if (issue || stage != 0) f"$phase%-9s ${mnemonic(instruction)}%-8s $instruction%08x" else "-"
         val reason = if (high(t.flush)) "flush" else if (high(t.memoryStall)) "scalar memory"
           else if (high(t.rawStall)) "RAW" else if (!high(t.vectorStall)) "-"
           else if (!issue && stage == 0) "drain" else "vector hold"
@@ -121,7 +135,8 @@ class OneSimulation(dut: VectorNyteOneSystem) {
         val rd = (value(t.retire.bits.instr) >> 7) & 31
         val write = if (high(t.write)) f" x$rd%d=${value(t.data)}%08x" else ""
         val retire = slot(t.retire.valid, t.retire.bits.pc) + write
-        log.append(f"$cycle%5d ${pc(front._1)} ${front._2} $x $m $w  $vector%-22s ${value(t.vl)}%2d  $reason%-14s  $bus%-26s $retire\n")
+        log.append(f"$cycle%5d ${pc(front._1)} ${front._2} $x $m $w  $vector%-27s ${value(t.vl)}%2d  " +
+          f"$reason%-14s  $bus%-26s $retire\n")
       }
       dut.clock.step()
       cycle += 1
