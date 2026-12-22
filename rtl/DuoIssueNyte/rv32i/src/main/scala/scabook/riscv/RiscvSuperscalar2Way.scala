@@ -1,0 +1,171 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.util._
+
+class Commit extends Bundle {
+  val valid = Bool()
+  val pc = UInt(32.W)
+  val inst = UInt(32.W)
+  val rd = UInt(5.W)
+  val data = UInt(32.W)
+  val taken = Bool()
+}
+
+class Trap extends Bundle {
+  val pc = UInt(32.W)
+  val cause = UInt(4.W)
+  val tval = UInt(32.W)
+}
+
+class CoreIO(width: Int) extends Bundle {
+  val fetchPc = Output(UInt(32.W))
+  val fetch = Input(Vec(width, new FetchWord))
+  val mem = new DataPort
+  val retire = Output(Vec(width, new Commit))
+  val halted = Output(Bool())
+  val trap = Output(new Trap)
+  val issued = Output(UInt(3.W))
+  val block = Output(UInt(4.W))
+}
+
+// First reason the issue group ended. At most one reason is recorded per cycle.
+object Block {
+  val full :: fill :: raw :: waw :: port :: control :: loadUse :: redirect :: waitMem :: stop :: Nil = Enum(10)
+}
+
+/** Chapter 19 IF / ID / EX / MEM+WB with one architectural context.
+  * The width-one comparator changes only the number of slots.
+  */
+class InOrder(val width: Int) extends Module {
+  require(width == 1 || width == 2)
+  val io = IO(new CoreIO(width))
+  val lanes = 0 until width
+  val registers = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
+  val halted = RegInit(false.B)
+  val trap = RegInit(0.U.asTypeOf(new Trap))
+  io.halted := halted
+  io.trap := trap
+
+  val fetchPc = RegInit("h80000000".U(32.W))
+  val d = Reg(Vec(width, new FetchWord))
+  val filled = RegInit(false.B)
+  val x = Reg(Vec(width, new Operands))
+  val xv = RegInit(VecInit(Seq.fill(width)(false.B)))
+  val m = Reg(Vec(width, new Result))
+  val mv = RegInit(VecInit(Seq.fill(width)(false.B)))
+
+  // MEM/WB. Only one lane can request memory. Freeze the entire group on
+  // backpressure so older writes cannot repeat while the transfer waits.
+  val access = lanes.map(i => mv(i) && m(i).memory && m(i).cause === Cause.none)
+  val memOp = Mux1H(access, m)
+  val loadData = Access(io.mem, access.reduce(_ || _), memOp)
+  val waitMem = io.mem.valid && !io.mem.ready
+  val failed = lanes.map(i => mv(i) && (m(i).cause =/= Cause.none || (access(i) && io.mem.error)))
+  val stop = !waitMem && failed.reduce(_ || _)
+  when(stop) { halted := true.B }
+  for (i <- lanes) {
+    val first = !failed.take(i).foldLeft(false.B)(_ || _)
+    val wb = io.retire(i)
+    wb.valid := mv(i) && first && !failed(i) && !waitMem
+    wb.pc := m(i).pc
+    wb.inst := m(i).inst
+    wb.rd := m(i).rd
+    wb.data := Mux(m(i).load, loadData, m(i).data)
+    wb.taken := m(i).taken
+    when(wb.valid && wb.rd =/= 0.U) { registers(wb.rd) := wb.data }
+    when(stop && first && failed(i)) {
+      trap.pc := m(i).pc
+      trap.cause := Mux(access(i), Mux(m(i).load, Cause.loadAccess, Cause.storeAccess), m(i).cause)
+      trap.tval := m(i).tval
+    }
+  }
+  def bypass(rs: UInt, original: UInt): UInt =
+    io.retire.foldLeft(original) { (value, wb) =>
+      Mux(wb.valid && wb.rd =/= 0.U && wb.rd === rs, wb.data, value)
+    }
+
+  // EX. A redirect or synchronous fault kills all younger operations. An
+  // older memory fault wins even if EX is simultaneously resolving a jump.
+  val results = lanes.map { i =>
+    val op = x(i).op
+    Scalar.execute(op, bypass(op.dec.rs1, x(i).a), bypass(op.dec.rs2, x(i).b))
+  }
+  val cuts = lanes.map(i => xv(i) && (results(i).taken || results(i).cause =/= Cause.none))
+  val flush = cuts.reduce(_ || _)
+  val target = PriorityMux(cuts, results.map(_.target))
+  when(!waitMem) {
+    for (i <- lanes) {
+      mv(i) := xv(i) && !stop && !cuts.take(i).foldLeft(false.B)(_ || _)
+      m(i) := results(i)
+    }
+  }
+
+  // ID. Issue only the longest legal prefix. No lane may jump over a
+  // blocked instruction. Younger writers may follow older readers (WAR).
+  val base = fetchPc - (4 * width).U
+  val ops = lanes.map(i => Scalar.decode(base + (4 * i).U, d(i)))
+  val reasons = lanes.map { i =>
+    val op = ops(i)
+    def older(test: Op => Bool): Bool = ops.take(i).map(test).foldLeft(false.B)(_ || _)
+    val loadUse = lanes.map(j => xv(j) && x(j).op.c.memRead && x(j).op.writes &&
+      op.reads(x(j).op.dec.rd)).reduce(_ || _)
+    MuxCase(Block.full, Seq(
+      older(o => o.control || o.cause =/= Cause.none) -> Block.control,
+      older(o => o.writes && op.reads(o.dec.rd)) -> Block.raw,
+      older(o => o.writes && op.writes && o.dec.rd === op.dec.rd) -> Block.waw,
+      older(o => o.memory && op.memory) -> Block.port,
+      loadUse -> Block.loadUse))
+  }
+  val enabled = filled && !flush && !stop && !halted && !waitMem
+  val select = reasons.scanLeft(enabled)((ok, why) => ok && why === Block.full).tail
+  val count = PopCount(select)
+  io.issued := count
+  io.block := MuxCase(reasons.foldRight(Block.full)((r, next) => Mux(r === Block.full, next, r)), Seq(
+    (halted || stop) -> Block.stop, waitMem -> Block.waitMem,
+    flush -> Block.redirect, !filled -> Block.fill))
+  when(!waitMem) {
+    for (i <- lanes) {
+      xv(i) := select(i)
+      x(i).op := ops(i)
+      x(i).a := bypass(ops(i).dec.rs1, registers(ops(i).dec.rs1))
+      x(i).b := bypass(ops(i).dec.rs2, registers(ops(i).dec.rs2))
+    }
+  }
+
+  // IF. A sliding window accepts consecutive words at any word-aligned PC.
+  // When just slot zero issues, keep slot one and append one fresh word.
+  io.fetchPc := fetchPc
+  when(!waitMem && !halted && !stop) {
+    when(flush) {
+      fetchPc := target
+      filled := false.B
+    }.elsewhen(!filled || count === width.U) {
+      d := io.fetch
+      fetchPc := fetchPc + (4 * width).U
+      filled := true.B
+    }.elsewhen(count === 1.U) {
+      for (i <- 0 until width - 1) { d(i) := d(i + 1) }
+      d(width - 1) := io.fetch(0)
+      fetchPc := fetchPc + 4.U
+    }
+  }
+
+  assert(PopCount(access) <= 1.U)
+  assert(registers(0) === 0.U)
+  for (i <- 1 until width) {
+    assert(!io.retire(i).valid || io.retire(i - 1).valid)
+  }
+}
+
+class RiscvSuperscalar2Way extends InOrder(2)
+class RiscvSingleIssue extends InOrder(1)
+
+object GenerateIssue extends App {
+  val width = args.headOption.getOrElse("2").toInt
+  _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
+    if (width == 2) new RiscvSuperscalar2Way else { require(width == 1); new RiscvSingleIssue },
+    args = Array("--target-dir", s"generated/$width"),
+    firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info", "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
+}
