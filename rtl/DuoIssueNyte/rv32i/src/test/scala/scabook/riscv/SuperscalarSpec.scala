@@ -1,0 +1,134 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.simulator.EphemeralSimulator._
+import org.scalatest.flatspec.AnyFlatSpec
+import scala.collection.mutable
+
+class SuperscalarSpec extends AnyFlatSpec {
+  private val base = 0x80000000L
+  private val ebreak = 0x00100073L
+  private val illegal = 0xffffffffL
+  private val sw = 0x00102023L // sw x1,0(x0)
+  private val lw = 0x00002103L // lw x2,0(x0)
+  private val nop = 0x13L
+
+  it should "issue the oldest legal prefix and retire exactly the architectural prefix on traps" in {
+    simulate(new RiscvSuperscalar2Way) { dut =>
+      val io = dut.io
+      def high(x: Bool): Boolean = x.peek().litToBoolean
+      def value(x: UInt): Long = x.peek().litValue.toLong
+      val writes = mutable.ArrayBuffer.empty[(Int, Long)]
+      val stores = mutable.ArrayBuffer.empty[Long]
+      val groups = mutable.ArrayBuffer.empty[List[Int]]
+      val reasons = mutable.Set.empty[Long]
+
+      def run(code: Seq[Long], faultIndex: Int, cause: Int, tval: Long,
+              memError: Boolean = false, fetchError: Int = -1, skipped: Set[Int] = Set.empty): Unit = {
+        writes.clear()
+        stores.clear()
+        groups.clear()
+        reasons.clear()
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        var delay = 3
+        var held = Option.empty[(Long, Long, Long)]
+        var cycles = 0
+        while (!high(io.halted) && cycles < 100) {
+          val pc = ((value(io.fetchPc) - base) / 4).toInt
+          for (i <- 0 until 2) {
+            io.fetch(i).inst.poke(code.lift(pc + i).getOrElse(illegal).U)
+            io.fetch(i).error.poke((pc + i == fetchError).B)
+          }
+          val req = high(io.mem.valid)
+          val waitForMem = req && delay > 0
+          io.mem.ready.poke((!waitForMem).B)
+          io.mem.error.poke((req && memError).B)
+          io.mem.rdata.poke(41.U)
+          val bits = (value(io.mem.addr), value(io.mem.mask), value(io.mem.wdata))
+          assert(held.isEmpty || (req && held.contains(bits)))
+          held = Option.when(waitForMem)(bits)
+          if (waitForMem) {
+            delay -= 1
+            io.issued.expect(0.U)
+            io.retire.foreach(_.valid.expect(false.B))
+          } else if (req && !memError && bits._2 != 0) {
+            assert(bits._1 == 0 && bits._2 == 15)
+            stores += bits._3
+          }
+          reasons += value(io.block)
+          val pcs = io.retire.filter(r => high(r.valid)).map { r =>
+            val i = ((value(r.pc) - base) / 4).toInt
+            assert(value(r.inst) == code(i))
+            if (value(r.rd) != 0) writes += value(r.rd).toInt -> value(r.data)
+            i
+          }.toList
+          if (pcs.nonEmpty) groups += pcs
+          dut.clock.step()
+          cycles += 1
+        }
+        io.halted.expect(true.B)
+        io.trap.cause.expect(cause.U)
+        io.trap.pc.expect((base + faultIndex * 4).U)
+        io.trap.tval.expect(tval.U)
+        assert(groups.flatten.toSeq == (0 until faultIndex).filterNot(skipped))
+        for (_ <- 0 until 3) {
+          io.mem.valid.expect(false.B)
+          io.retire.foreach(_.valid.expect(false.B))
+          dut.clock.step()
+        }
+      }
+
+      // A pair of independent writers, then a consumer of both. Allow WAR
+      // but split WAW and same-group RAW. A load use waits through MEM/WB.
+      run(Seq(0x00500093L, 0x00600113L, 0x002081b3L, 0x00900093L,
+        0x00400213L, 0x00a00213L, 0x001202b3L, sw, lw, 0x00110313L, ebreak),
+        10, 3, base + 40)
+      assert(groups.take(2).toList == List(List(0, 1), List(2, 3)))
+      assert(writes.toList == List(1 -> 5L, 2 -> 6L, 3 -> 11L, 1 -> 9L, 4 -> 4L,
+        4 -> 10L, 5 -> 19L, 2 -> 41L, 6 -> 42L))
+      assert(stores.toList == List(9L))
+      assert(Set(2L, 3L, 6L, 8L).subsetOf(reasons.toSet))
+      run(Seq(sw, sw, lw, ebreak), 3, 3, base + 12)
+      assert(reasons.contains(4L) && stores.size == 2)
+      run(Seq(0x06300013L, 0x00100093L, ebreak), 2, 3, base + 8)
+      assert(groups.head == List(0, 1) && writes.toList == List(1 -> 1L))
+
+      // Taken BEQ in slot one squashes a younger store and a fetch error.
+      run(Seq(nop, 0x00000663L, sw, illegal, ebreak), 4, 3, base + 16,
+        fetchError = 3, skipped = Set(2, 3))
+      assert(stores.isEmpty && groups.head == List(0, 1))
+      // JAL from slot one, bypass its link into a nontrivial target.
+      run(Seq(nop, 0x00c000efL, sw, illegal, 0x00408113L, sw, ebreak),
+        6, 3, base + 24, fetchError = 2, skipped = Set(2, 3))
+      assert(writes.toList == List(1 -> (base + 8), 2 -> (base + 12)))
+      assert(stores.toList == List(base + 8))
+      run(Seq(0x00001163L, nop, ebreak), 2, 3, base + 8) // untaken BNE to PC+2
+      run(Seq(0x00000163L, sw), 0, 0, base + 2)
+      assert(stores.isEmpty)
+      run(Seq(0x00500093L, illegal, sw), 1, 2, illegal)
+      assert(writes.toList == List(1 -> 5L) && stores.isEmpty)
+      // MUL, invalid SLLI, reserved JALR funct3, FENCE.I and CSRRW.
+      for (bad <- Seq(0x020000b3L, 0x02001093L, 0x000010e7L, 0x0000100fL, 0x300010f3L)) {
+        run(Seq(bad, sw), 0, 2, bad)
+        assert(writes.isEmpty && stores.isEmpty)
+      }
+      run(Seq(sw, illegal), 1, 2, illegal)
+      assert(stores.size == 1)
+      run(Seq(nop, sw), 1, 1, base + 4, fetchError = 1)
+      assert(stores.isEmpty)
+      run(Seq(0x00000073L, sw), 0, 11, 0)
+      assert(stores.isEmpty)
+      run(Seq(0x00202103L, sw), 0, 4, 2)
+      assert(stores.isEmpty)
+      run(Seq(0x00102123L, nop), 0, 6, 2)
+      assert(stores.isEmpty)
+      run(Seq(lw, 0x00700193L, 0x0000006fL), 0, 5, 0, memError = true)
+      assert(writes.isEmpty)
+      run(Seq(0x00700193L, sw, sw), 1, 7, 0, memError = true)
+      assert(writes.toList == List(3 -> 7L) && stores.isEmpty)
+    }
+  }
+}

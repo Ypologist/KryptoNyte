@@ -22,6 +22,8 @@ ARCH_TEST_LAYOUT=""
 # feature_set can be: 'i', 'zmmul', 'im'
 
 AVAILABLE_PROCESSORS=(
+  "duoissuenyte|duoissuenyte|sim/build_issue_sim.sh|issue2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/2/RiscvSuperscalar2Way.sv|runMain scabook.riscv.GenerateIssue 2|i"
+  "singleissue|duoissuenyte|sim/build_issue_sim.sh|issue1_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/1/RiscvSingleIssue.sv|runMain scabook.riscv.GenerateIssue 1|i"
   "octonyte|octonyte|sim/build_octonyte_sim.sh|octonyte_sim|octonyte/octonyte_isa.yaml|octonyte/octonyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/OctoNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family OctoNyte --core-variant rv32i --cosimulate|i"
   "tetranyte|tetranyte|sim/build_tetranyte_sim.sh|tetranyte_sim|tetranyte/tetranyte_isa.yaml|tetranyte/tetranyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/TetraNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family TetraNyte --core-variant rv32i --cosimulate|i"
   "tetranyte-im|tetranyte_im|sim/build_tetranyte_im_sim.sh|tetranyte_im_sim|tetranyte_im/tetranyte_im_isa.yaml|tetranyte_im/tetranyte_im_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/TetraNyteRV32IMCore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family TetraNyte --core-variant rv32im --cosimulate|im"
@@ -285,9 +287,15 @@ fi
 # Always clean stale RTL and simulation caches to ensure fresh builds
 echo "Cleaning stale simulation caches and forcing RTL generation via sbt $RTL_GEN_TASK ..."
 rm -f "$RTL_TOP"
-rm -rf "$SCRIPT_DIR/sim/build/${DUT_NAME}_obj"
-
-pushd "$REPO_ROOT/rtl" >/dev/null
+RTL_PROJECT="$REPO_ROOT/rtl"
+if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+  RTL_PROJECT="$RTL_PROJECT/DuoIssueNyte/rv32i"
+  export ISSUE_WIDTH="${RTL_GEN_TASK##* }"
+  rm -rf "$SCRIPT_DIR/sim/build/issue${ISSUE_WIDTH}_obj"
+else
+  rm -rf "$SCRIPT_DIR/sim/build/${DUT_NAME}_obj"
+fi
+pushd "$RTL_PROJECT" >/dev/null
 sbt "$RTL_GEN_TASK"
 popd >/dev/null
 
@@ -299,7 +307,23 @@ fi
 # Dynamic suite builder based on feature set
 DYN_SUITE="$SCRIPT_DIR/output/dyn_suite_$PROCESSOR"
 rm -rf "$DYN_SUITE"
-if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
+if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+  # Require every base source. The legacy tree has two more plain RV32I
+  # tests outside I. Keep their paths distinct, including the second fence.
+  if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
+    mkdir -p "$DYN_SUITE/I/src"
+    cp "$BASE_SUITE_I/src/"*.S "$DYN_SUITE/I/src/"
+    for test in hints/src/fence-01.S privilege/src/misalign1-jalr-01.S; do
+      if [[ -f "$BASE_SUITE_I/../$test" ]]; then
+        mkdir -p "$DYN_SUITE/${test%/*}"
+        cp "$BASE_SUITE_I/../$test" "$DYN_SUITE/$test"
+      fi
+    done
+  else
+    mkdir -p "$DYN_SUITE/I"
+    cp "$BASE_SUITE_I/"*.S "$DYN_SUITE/I/"
+  fi
+elif [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
   mkdir -p "$DYN_SUITE/I/src"
   mkdir -p "$DYN_SUITE/I/references"
 
@@ -338,11 +362,19 @@ fi
 OUTPUT_DIR="$SCRIPT_DIR/output/conformance/$PROCESSOR"
 mkdir -p "$OUTPUT_DIR"
 
+REPORT_OPTIONS=()
+REFERENCE=spike_simple
+REF_PATH="$PLUGIN_ROOT/spike_simple"
+if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+  REFERENCE=spike_elf
+  REPORT_OPTIONS+=(--no-browser)
+  REF_PATH="$SCRIPT_DIR/riscof/spike_elf"
+fi
 CONFIG_GENERATED="$SCRIPT_DIR/riscof/.config.${PROCESSOR}.ini"
 cat >"$CONFIG_GENERATED" <<EOF
 [RISCOF]
-ReferencePlugin=spike_simple
-ReferencePluginPath=$PLUGIN_ROOT/spike_simple
+ReferencePlugin=$REFERENCE
+ReferencePluginPath=$REF_PATH
 DUTPlugin=$DUT_NAME
 DUTPluginPath=$DUT_NAME
 
@@ -354,8 +386,8 @@ PATH=../sim/build
 sim=$SIM_BINARY
 jobs=1
 
-[spike_simple]
-pluginpath=$PLUGIN_ROOT/spike_simple
+[$REFERENCE]
+pluginpath=$REF_PATH
 ispec=$PLUGIN_ROOT/spike_simple/spike_simple_isa.yaml
 pspec=$PLUGIN_ROOT/spike_simple/spike_simple_platform.yaml
 PATH=$SPIKE_BIN_DIR
@@ -386,8 +418,12 @@ if $SMOKE_TEST; then
   fi
   
   pushd "$SCRIPT_DIR/riscof" >/dev/null
-  "${RISCOF_CMD[@]}" run --config "$CONFIG_GENERATED" --suite "$SMOKE_SUITE_DIR" --env "$ENV_ROOT" --work-dir "$SMOKE_WORK_DIR"
+  "${RISCOF_CMD[@]}" run "${REPORT_OPTIONS[@]}" --config "$CONFIG_GENERATED" --suite "$SMOKE_SUITE_DIR" --env "$ENV_ROOT" --work-dir "$SMOKE_WORK_DIR"
   popd >/dev/null
+
+  if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+    python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SMOKE_SUITE_DIR" "$SMOKE_WORK_DIR"
+  fi
 
   # Evaluate Multi-threading coherence identically for all targets
   COPIED=("add-01")
@@ -459,7 +495,10 @@ fi
 
 # Standard full run
 pushd "$SCRIPT_DIR/riscof" >/dev/null
-"${RISCOF_CMD[@]}" run --config "$CONFIG_GENERATED" --suite "$SUITE_ROOT" --env "$ENV_ROOT" --work-dir "$OUTPUT_DIR"
+"${RISCOF_CMD[@]}" run "${REPORT_OPTIONS[@]}" --config "$CONFIG_GENERATED" --suite "$SUITE_ROOT" --env "$ENV_ROOT" --work-dir "$OUTPUT_DIR"
 popd >/dev/null
 
+if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+  python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SUITE_ROOT" "$OUTPUT_DIR"
+fi
 echo "RISCV RV32 conformance results for $PROCESSOR available under $OUTPUT_DIR"
