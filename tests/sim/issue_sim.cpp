@@ -24,6 +24,10 @@ struct Slot {
 int main(int argc, char** argv) try {
   std::string elf, signature, trace, log, binary;
   uint32_t tohost = 0;
+  unsigned maxWait = 0;
+#ifdef REORDER
+  std::ofstream execution;
+#endif
   uint64_t limit = 1000000;
   for (int i = 1; i < argc; ++i) {
     std::string key(argv[i]);
@@ -31,6 +35,14 @@ int main(int argc, char** argv) try {
     if (key == "--elf") elf = argv[i];
     else if (key == "--bin") binary = argv[i];
     else if (key == "--tohost") tohost = std::stoul(argv[i], nullptr, 0);
+#ifdef REORDER
+    else if (key == "--execution") {
+      execution.open(argv[i]);
+      if (!execution) throw std::runtime_error("cannot open execution log");
+      execution << "cycle entries head issue_tag issue_pc bypass_older mem commit_pc\n";
+    }
+    else if (key == "--wait-cycles") maxWait = std::stoul(argv[i]);
+#endif
     else if (key == "--signature") signature = argv[i];
     else if (key == "--trace") trace = argv[i];
     else if (key == "--log") log = argv[i];
@@ -95,6 +107,10 @@ int main(int argc, char** argv) try {
   uint64_t retired = 0, pairs = 0, branches = 0, taken = 0, jumps = 0, loads = 0, stores = 0;
   std::array<uint64_t, 5> groups{};
   study::Replay replay;
+  unsigned delay = maxWait, transfers = 0;
+#ifdef REORDER
+  uint64_t outOfOrder = 0;
+#endif
   std::array<uint64_t, 10> blocks{};
   for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
     FETCH(0);
@@ -107,6 +123,7 @@ int main(int argc, char** argv) try {
 #if ISSUE_WIDTH > 3
     FETCH(3);
 #endif
+    cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
     cpu.io_mem_rdata = read32(cpu.io_mem_addr);
     cpu.eval();
     if (cpu.io_halted) {
@@ -116,7 +133,25 @@ int main(int argc, char** argv) try {
     }
     // End the measurement at the tohost store, even with a younger
     // instruction retiring on the same edge.
-    const bool done = cpu.io_mem_valid && cpu.io_mem_addr == symbols.tohost &&
+    const bool transfer = cpu.io_mem_valid && cpu.io_mem_ready;
+    if (transfer) delay = maxWait ? (++transfers % (uint64_t(maxWait) + 1)) : 0;
+    else if (cpu.io_mem_valid) --delay;
+#ifdef REORDER
+    outOfOrder += cpu.execution_skippedOlder;
+    if (execution.is_open()) {
+      execution << std::dec << cycle << ' ' << unsigned(cpu.execution_occupancy)
+                << ' ' << unsigned(cpu.execution_head) << ' ';
+      if (cpu.execution_valid)
+        execution << unsigned(cpu.execution_tag) << ' ' << std::hex << cpu.execution_pc;
+      else execution << "- -";
+      execution << ' ' << unsigned(cpu.execution_skippedOlder) << ' '
+                << (!cpu.io_mem_valid ? "-" : transfer ? "ack" : "wait") << ' ';
+      if (cpu.io_retire_0_valid) execution << std::hex << cpu.io_retire_0_pc;
+      else execution << '-';
+      execution << '\n';
+    }
+#endif
+    const bool done = transfer && cpu.io_mem_addr == symbols.tohost &&
                       cpu.io_mem_mask == 15 && cpu.io_mem_wdata != 0;
     const Slot slots[] = { SLOT(0)
 #if ISSUE_WIDTH > 1
@@ -163,7 +198,7 @@ int main(int argc, char** argv) try {
     blocks.at(cpu.io_block)++;
     const auto addr = cpu.io_mem_addr;
     bool finish = false;
-    if (cpu.io_mem_valid && cpu.io_mem_mask) {
+    if (transfer && cpu.io_mem_mask) {
       for (unsigned byte = 0; byte < 4; ++byte)
         if (cpu.io_mem_mask & (1 << byte)) {
           uint8_t value = cpu.io_mem_wdata >> (8 * byte);
@@ -187,6 +222,9 @@ int main(int argc, char** argv) try {
         if (read32(addr) != 1) throw std::runtime_error("failure reported to tohost");
         ram.dumpSignature(symbols.begin_signature, symbols.end_signature, signature);
       }
+#ifdef REORDER
+      out << "outOfOrder=" << outOfOrder << " ";
+#endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]
           << " control=" << blocks[5] << " loadUse=" << blocks[6]
