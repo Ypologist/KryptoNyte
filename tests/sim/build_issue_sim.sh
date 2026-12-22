@@ -4,7 +4,7 @@ sim=$(cd "$(dirname "$0")" && pwd)
 width=${ISSUE_WIDTH:-2}
 case "$width" in
   1) top=RiscvSingleIssue ;;
-  2) top=RiscvSuperscalar2Way ;;
+  2|3|4) top=RiscvSuperscalar${width}Way ;;
   *) echo "Invalid ISSUE_WIDTH" >&2; exit 1 ;;
 esac
 rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"

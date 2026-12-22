@@ -68,6 +68,12 @@ int main(int argc, char** argv) try {
 #if ISSUE_WIDTH > 1
     FETCH(1);
 #endif
+#if ISSUE_WIDTH > 2
+    FETCH(2);
+#endif
+#if ISSUE_WIDTH > 3
+    FETCH(3);
+#endif
     cpu.io_mem_rdata = ram.read32(cpu.io_mem_addr);
     cpu.eval();
     if (cpu.io_halted) {
@@ -82,6 +88,12 @@ int main(int argc, char** argv) try {
     const Slot slots[] = { SLOT(0)
 #if ISSUE_WIDTH > 1
       , SLOT(1)
+#endif
+#if ISSUE_WIDTH > 2
+      , SLOT(2)
+#endif
+#if ISSUE_WIDTH > 3
+      , SLOT(3)
 #endif
     };
     unsigned n = 0;

@@ -23,6 +23,8 @@ ARCH_TEST_LAYOUT=""
 
 AVAILABLE_PROCESSORS=(
   "duoissuenyte|duoissuenyte|sim/build_issue_sim.sh|issue2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/2/RiscvSuperscalar2Way.sv|runMain scabook.riscv.GenerateIssue 2|i"
+  "issue3|duoissuenyte|sim/build_issue_sim.sh|issue3_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/3/RiscvSuperscalar3Way.sv|runMain scabook.riscv.GenerateIssue 3|i"
+  "issue4|duoissuenyte|sim/build_issue_sim.sh|issue4_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/4/RiscvSuperscalar4Way.sv|runMain scabook.riscv.GenerateIssue 4|i"
   "singleissue|duoissuenyte|sim/build_issue_sim.sh|issue1_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/1/RiscvSingleIssue.sv|runMain scabook.riscv.GenerateIssue 1|i"
   "octonyte|octonyte|sim/build_octonyte_sim.sh|octonyte_sim|octonyte/octonyte_isa.yaml|octonyte/octonyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/OctoNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family OctoNyte --core-variant rv32i --cosimulate|i"
   "tetranyte|tetranyte|sim/build_tetranyte_sim.sh|tetranyte_sim|tetranyte/tetranyte_isa.yaml|tetranyte/tetranyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/TetraNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family TetraNyte --core-variant rv32i --cosimulate|i"

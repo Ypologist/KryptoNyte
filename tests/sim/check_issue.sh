@@ -10,10 +10,11 @@ export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
   -mno-relax -T tests/riscof/zeronyte/env/link.ld "$project/src/test/resources/pairs.S" -o "$out/pairs.elf"
 timeout 30 spike --isa=rv32i --log-commits "--log=$out/pairs.spike" "+signature=$out/pairs.ref" +signature-granularity=4 "$out/pairs.elf"
 [[ $(wc -l < "$out/pairs.ref") == 10 ]]
-for target in singleissue duoissuenyte; do
+for target in singleissue duoissuenyte issue3 issue4; do
   case $target in
     singleissue) width=1; top=RiscvSingleIssue ;;
     duoissuenyte) width=2; top=RiscvSuperscalar2Way ;;
+    issue3|issue4) width=${target#issue}; top=RiscvSuperscalar${width}Way ;;
   esac
   tests/run_riscv_conformance_tests.sh --processor "$target"
   rtl="$project/generated/$width"

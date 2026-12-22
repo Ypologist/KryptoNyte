@@ -39,7 +39,7 @@ object Block {
   * The width-one comparator changes only the number of slots.
   */
 class InOrder(val width: Int) extends Module {
-  require(width == 1 || width == 2)
+  require(width >= 1 && width <= 4)
   val io = IO(new CoreIO(width))
   val lanes = 0 until width
   val registers = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
@@ -135,7 +135,9 @@ class InOrder(val width: Int) extends Module {
   }
 
   // IF. A sliding window accepts consecutive words at any word-aligned PC.
-  // When just slot zero issues, keep slot one and append one fresh word.
+  // Retain the unissued suffix. Fetch begins just beyond the window,
+  // so a k-slot issue consumes exactly the first k fresh words.
+  val window = d.toSeq ++ io.fetch.toSeq
   io.fetchPc := fetchPc
   when(!waitMem && !halted && !stop) {
     when(flush) {
@@ -145,10 +147,13 @@ class InOrder(val width: Int) extends Module {
       d := io.fetch
       fetchPc := fetchPc + (4 * width).U
       filled := true.B
-    }.elsewhen(count === 1.U) {
-      for (i <- 0 until width - 1) { d(i) := d(i + 1) }
-      d(width - 1) := io.fetch(0)
-      fetchPc := fetchPc + 4.U
+    }.otherwise {
+      for (k <- 1 until width) {
+        when(count === k.U) {
+          for (i <- lanes) { d(i) := window(i + k) }
+          fetchPc := fetchPc + (4 * k).U
+        }
+      }
     }
   }
 
@@ -161,11 +166,19 @@ class InOrder(val width: Int) extends Module {
 
 class RiscvSuperscalar2Way extends InOrder(2)
 class RiscvSingleIssue extends InOrder(1)
+class RiscvSuperscalar3Way extends InOrder(3)
+class RiscvSuperscalar4Way extends InOrder(4)
 
 object GenerateIssue extends App {
   val width = args.headOption.getOrElse("2").toInt
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    if (width == 2) new RiscvSuperscalar2Way else { require(width == 1); new RiscvSingleIssue },
+    width match {
+      case 1 => new RiscvSingleIssue
+      case 2 => new RiscvSuperscalar2Way
+      case 3 => new RiscvSuperscalar3Way
+      case 4 => new RiscvSuperscalar4Way
+      case _ => throw new IllegalArgumentException("Expected a width from 1 to 4")
+    },
     args = Array("--target-dir", s"generated/$width"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info", "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }

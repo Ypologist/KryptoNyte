@@ -14,8 +14,8 @@ class SuperscalarSpec extends AnyFlatSpec {
   private val lw = 0x00002103L // lw x2,0(x0)
   private val nop = 0x13L
 
-  it should "issue the oldest legal prefix and retire exactly the architectural prefix on traps" in {
-    simulate(new RiscvSuperscalar2Way) { dut =>
+  for (width <- 1 to 4) it should s"issue and retire the oldest legal prefix at width $width" in {
+    simulate(new InOrder(width)) { dut =>
       val io = dut.io
       def high(x: Bool): Boolean = x.peek().litToBoolean
       def value(x: UInt): Long = x.peek().litValue.toLong
@@ -38,7 +38,7 @@ class SuperscalarSpec extends AnyFlatSpec {
         var cycles = 0
         while (!high(io.halted) && cycles < 100) {
           val pc = ((value(io.fetchPc) - base) / 4).toInt
-          for (i <- 0 until 2) {
+          for (i <- 0 until width) {
             io.fetch(i).inst.poke(code.lift(pc + i).getOrElse(illegal).U)
             io.fetch(i).error.poke((pc + i == fetchError).B)
           }
@@ -81,25 +81,38 @@ class SuperscalarSpec extends AnyFlatSpec {
         }
       }
 
+      // Fill the entire window and test every partial slide length.
+      val independent = (1 to 12).map(i => (i.toLong << 20) | (i << 7) | 0x13)
+      run(independent :+ ebreak, 12, 3, base + 48)
+      assert(groups.forall(_.size == width))
+      for (k <- 1 until width) {
+        val dependent = 0x00108793L // addi x15,x1,1
+        run((independent.take(k) :+ dependent) ++ independent.drop(k) :+ ebreak, 13, 3, base + 52)
+        assert(groups.head.size == k && writes(k) == (15 -> 2L))
+      }
+      // The last lane faults while every older operation retires exactly once.
+      run(independent.take(width - 1) ++ Seq(illegal, sw), width - 1, 2, illegal)
+      assert(writes.size == width - 1 && stores.isEmpty)
+
       // A pair of independent writers, then a consumer of both. Allow WAR
       // but split WAW and same-group RAW. A load use waits through MEM/WB.
       run(Seq(0x00500093L, 0x00600113L, 0x002081b3L, 0x00900093L,
         0x00400213L, 0x00a00213L, 0x001202b3L, sw, lw, 0x00110313L, ebreak),
         10, 3, base + 40)
-      assert(groups.take(2).toList == List(List(0, 1), List(2, 3)))
+      if (width == 2) assert(groups.take(2).toList == List(List(0, 1), List(2, 3)))
       assert(writes.toList == List(1 -> 5L, 2 -> 6L, 3 -> 11L, 1 -> 9L, 4 -> 4L,
         4 -> 10L, 5 -> 19L, 2 -> 41L, 6 -> 42L))
       assert(stores.toList == List(9L))
-      assert(Set(2L, 3L, 6L, 8L).subsetOf(reasons.toSet))
+      if (width == 2) assert(Set(2L, 3L, 6L, 8L).subsetOf(reasons.toSet))
       run(Seq(sw, sw, lw, ebreak), 3, 3, base + 12)
-      assert(reasons.contains(4L) && stores.size == 2)
+      assert((width == 1 || reasons.contains(4L)) && stores.size == 2)
       run(Seq(0x06300013L, 0x00100093L, ebreak), 2, 3, base + 8)
-      assert(groups.head == List(0, 1) && writes.toList == List(1 -> 1L))
+      assert(groups.head == List(0, 1).take(width) && writes.toList == List(1 -> 1L))
 
       // Taken BEQ in slot one squashes a younger store and a fetch error.
       run(Seq(nop, 0x00000663L, sw, illegal, ebreak), 4, 3, base + 16,
         fetchError = 3, skipped = Set(2, 3))
-      assert(stores.isEmpty && groups.head == List(0, 1))
+      assert(stores.isEmpty && groups.head == List(0, 1).take(width))
       // JAL from slot one, bypass its link into a nontrivial target.
       run(Seq(nop, 0x00c000efL, sw, illegal, 0x00408113L, sw, ebreak),
         6, 3, base + 24, fetchError = 2, skipped = Set(2, 3))
