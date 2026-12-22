@@ -164,6 +164,14 @@ class RiscvOutOfOrder extends Module {
     (fault || halted) -> Block.stop, waiting -> Block.waitMem,
     (paused && !issue) -> Block.control, empty -> Block.fill, !issue -> Block.raw))
 
+  // A source waiting on a recycled or younger name would be a silent
+  // dependence violation. Subtraction wraps modulo four like the tags.
+  for (i <- slots; src <- Seq(q(order(i)).a, q(order(i)).b)) {
+    when(active(i) && src.pending) {
+      assert((src.tag - head) < i.U)
+      assert(!q(order(i)).executed)
+    }
+  }
   assert(count <= 4.U)
   assert(registers(0) === 0.U)
   assert(!issue || !wb.valid || chosen =/= head)

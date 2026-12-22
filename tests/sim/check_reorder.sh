@@ -8,6 +8,19 @@ export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
 (cd "$core" && sbt clean test)
 tests/run_riscv_conformance_tests.sh --processor reordernyte
 verilator --lint-only -I"$core/generated" --top-module RiscvOutOfOrder "$core/generated/RiscvOutOfOrder.sv"
+# Replay every architectural ELF with variable response latency as well.
+suite=tests/output/conformance/reordernyte
+count=0
+while IFS= read -r elf; do
+  dut=$(dirname "$elf")
+  count=$((count + 1))
+  tests/sim/build/reorder_sim --elf "$dut/test.elf" --signature "$dut/wait.sig" \
+    --trace "$dut/wait.trace" --wait-cycles 6 --log "$dut/wait.log"
+  cmp "$dut/../ref/Reference-Spike.signature" "$dut/wait.sig"
+  python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$dut/test.elf"
+done < <(find "$suite" -path '*/dut/test.elf' | sort)
+[[ $count -gt 0 && $count == "$(find "$suite" -name DUT-ReorderNyte.signature | wc -l)" ]]
+echo "Verified $count architectural programs with memory waits"
 for fixture in pairs width_stress rob_wrap; do
   src=rtl/DuoIssueNyte/rv32i/src/test/resources
   if [[ $fixture == rob_wrap ]]; then src="$core/src/test/resources"; fi
