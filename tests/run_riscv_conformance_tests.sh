@@ -307,7 +307,23 @@ fi
 # Dynamic suite builder based on feature set
 DYN_SUITE="$SCRIPT_DIR/output/dyn_suite_$PROCESSOR"
 rm -rf "$DYN_SUITE"
-if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
+if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+  # Require every base source. The legacy tree has two more plain RV32I
+  # tests outside I. Keep their paths distinct, including the second fence.
+  if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
+    mkdir -p "$DYN_SUITE/I/src"
+    cp "$BASE_SUITE_I/src/"*.S "$DYN_SUITE/I/src/"
+    for test in hints/src/fence-01.S privilege/src/misalign1-jalr-01.S; do
+      if [[ -f "$BASE_SUITE_I/../$test" ]]; then
+        mkdir -p "$DYN_SUITE/${test%/*}"
+        cp "$BASE_SUITE_I/../$test" "$DYN_SUITE/$test"
+      fi
+    done
+  else
+    mkdir -p "$DYN_SUITE/I"
+    cp "$BASE_SUITE_I/"*.S "$DYN_SUITE/I/"
+  fi
+elif [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
   mkdir -p "$DYN_SUITE/I/src"
   mkdir -p "$DYN_SUITE/I/references"
 
@@ -483,6 +499,6 @@ pushd "$SCRIPT_DIR/riscof" >/dev/null
 popd >/dev/null
 
 if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
-  python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$BASE_SUITE_I" "$OUTPUT_DIR"
+  python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SUITE_ROOT" "$OUTPUT_DIR"
 fi
 echo "RISCV RV32 conformance results for $PROCESSOR available under $OUTPUT_DIR"

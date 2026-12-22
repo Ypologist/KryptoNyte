@@ -8,7 +8,7 @@ export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
 (cd "$project" && sbt clean test)
 "${RISCV_TOOLCHAIN_PREFIX:-riscv64-unknown-elf-}gcc" -nostdlib -march=rv32i -mabi=ilp32 \
   -mno-relax -T tests/riscof/zeronyte/env/link.ld "$project/src/test/resources/pairs.S" -o "$out/pairs.elf"
-timeout 30 spike --isa=rv32i "+signature=$out/pairs.ref" +signature-granularity=4 "$out/pairs.elf"
+timeout 30 spike --isa=rv32i --log-commits "--log=$out/pairs.spike" "+signature=$out/pairs.ref" +signature-granularity=4 "$out/pairs.elf"
 [[ $(wc -l < "$out/pairs.ref") == 10 ]]
 for target in singleissue duoissuenyte; do
   case $target in
@@ -21,6 +21,7 @@ for target in singleissue duoissuenyte; do
   "tests/sim/build/issue${width}_sim" --elf "$out/pairs.elf" \
     --signature "$out/pairs.$width" --trace "$out/pairs.$width.trace"
   cmp "$out/pairs.ref" "$out/pairs.$width"
+  python3 tests/riscof/issue_trace.py "$out/pairs.$width.trace" "$out/pairs.spike" "$out/pairs.elf"
   cut -d ' ' -f3- "$out/pairs.$width.trace" > "$out/pairs.$width.order"
   cmp "$out/pairs.1.order" "$out/pairs.$width.order"
   # Compare all retired PCs, instructions and register writes through tohost.

@@ -29,7 +29,8 @@ class spike_elf(pluginTemplate):
             work = Path(test["work_dir"])
             sig = work / (self.name[:-1] + ".signature")
             sig.unlink(missing_ok=True)
-            subprocess.run([self.spike, "--isa=rv32i", f"+signature={sig}",
+            subprocess.run([self.spike, "--isa=rv32i", "--log-commits", "--log=spike.log",
+                            f"+signature={sig}",
                             "+signature-granularity=4", work.parent / "dut/test.elf"],
                            cwd=work, check=True, timeout=60)
             if not sig.stat().st_size:

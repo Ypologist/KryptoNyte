@@ -100,11 +100,21 @@ class SuperscalarSpec extends AnyFlatSpec {
       run(Seq(nop, 0x00000663L, sw, illegal, ebreak), 4, 3, base + 16,
         fetchError = 3, skipped = Set(2, 3))
       assert(stores.isEmpty && groups.head == List(0, 1))
+      // JAL from slot one, bypass its link into a nontrivial target.
+      run(Seq(nop, 0x00c000efL, sw, illegal, 0x00408113L, sw, ebreak),
+        6, 3, base + 24, fetchError = 2, skipped = Set(2, 3))
+      assert(writes.toList == List(1 -> (base + 8), 2 -> (base + 12)))
+      assert(stores.toList == List(base + 8))
       run(Seq(0x00001163L, nop, ebreak), 2, 3, base + 8) // untaken BNE to PC+2
       run(Seq(0x00000163L, sw), 0, 0, base + 2)
       assert(stores.isEmpty)
       run(Seq(0x00500093L, illegal, sw), 1, 2, illegal)
       assert(writes.toList == List(1 -> 5L) && stores.isEmpty)
+      // MUL, invalid SLLI, reserved JALR funct3, FENCE.I and CSRRW.
+      for (bad <- Seq(0x020000b3L, 0x02001093L, 0x000010e7L, 0x0000100fL, 0x300010f3L)) {
+        run(Seq(bad, sw), 0, 2, bad)
+        assert(writes.isEmpty && stores.isEmpty)
+      }
       run(Seq(sw, illegal), 1, 2, illegal)
       assert(stores.size == 1)
       run(Seq(nop, sw), 1, 1, base + 4, fetchError = 1)
