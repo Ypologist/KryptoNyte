@@ -13,4 +13,5 @@ mkdir -p "$obj"
 verilator --cc --build -j 4 --top-module "$top" --prefix VScalar -I"$rtl" \
   --Mdir "$obj" "$rtl/$top.sv" -CFLAGS "-std=c++17 -DISSUE_WIDTH=$width" \
   --exe "$sim/issue_sim.cpp" "$sim/elf_loader.cpp" "$sim/memory.cpp"
-cp "$obj/VScalar" "$sim/build/issue${width}_sim"
+cp "$obj/VScalar" "$obj/issue${width}_sim"
+mv "$obj/issue${width}_sim" "$sim/build/"

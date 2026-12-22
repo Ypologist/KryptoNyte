@@ -23,6 +23,9 @@ class CoreIO(width: Int) extends Bundle {
   val fetchPc = Output(UInt(32.W))
   val fetch = Input(Vec(width, new FetchWord))
   val mem = new DataPort
+  // Static environment selection. A byte-window scratchpad reads or writes
+  // consecutive bytes beginning at any address, even across a word boundary.
+  val byteWindow = Input(Bool())
   val retire = Output(Vec(width, new Commit))
   val halted = Output(Bool())
   val trap = Output(new Trap)
@@ -60,7 +63,7 @@ class InOrder(val width: Int) extends Module {
   // backpressure so older writes cannot repeat while the transfer waits.
   val access = lanes.map(i => mv(i) && m(i).memory && m(i).cause === Cause.none)
   val memOp = Mux1H(access, m)
-  val loadData = Access(io.mem, access.reduce(_ || _), memOp)
+  val loadData = Access(io.mem, access.reduce(_ || _), memOp, io.byteWindow)
   val waitMem = io.mem.valid && !io.mem.ready
   val failed = lanes.map(i => mv(i) && (m(i).cause =/= Cause.none || (access(i) && io.mem.error)))
   val stop = !waitMem && failed.reduce(_ || _)
@@ -90,7 +93,7 @@ class InOrder(val width: Int) extends Module {
   // older memory fault wins even if EX is simultaneously resolving a jump.
   val results = lanes.map { i =>
     val op = x(i).op
-    Scalar.execute(op, bypass(op.dec.rs1, x(i).a), bypass(op.dec.rs2, x(i).b))
+    Scalar.execute(op, bypass(op.dec.rs1, x(i).a), bypass(op.dec.rs2, x(i).b), io.byteWindow)
   }
   val cuts = lanes.map(i => xv(i) && (results(i).taken || results(i).cause =/= Cause.none))
   val flush = cuts.reduce(_ || _)

@@ -17,6 +17,7 @@ class SuperscalarSpec extends AnyFlatSpec {
   for (width <- 1 to 4) it should s"issue and retire the oldest legal prefix at width $width" in {
     simulate(new InOrder(width)) { dut =>
       val io = dut.io
+      io.byteWindow.poke(false.B)
       def high(x: Bool): Boolean = x.peek().litToBoolean
       def value(x: UInt): Long = x.peek().litValue.toLong
       val writes = mutable.ArrayBuffer.empty[(Int, Long)]
@@ -55,7 +56,7 @@ class SuperscalarSpec extends AnyFlatSpec {
             io.issued.expect(0.U)
             io.retire.foreach(_.valid.expect(false.B))
           } else if (req && !memError && bits._2 != 0) {
-            assert(bits._1 == 0 && bits._2 == 15)
+            assert(bits._1 == (if (high(io.byteWindow)) 3 else 0) && bits._2 == 15)
             stores += bits._3
           }
           reasons += value(io.block)
@@ -142,6 +143,11 @@ class SuperscalarSpec extends AnyFlatSpec {
       assert(writes.isEmpty)
       run(Seq(0x00700193L, sw, sw), 1, 7, 0, memError = true)
       assert(writes.toList == List(3 -> 7L) && stores.isEmpty)
+
+      // The textbook environment accepts a word spanning two aligned words.
+      io.byteWindow.poke(true.B)
+      run(Seq(0x02900093L, 0x001021a3L, 0x00302103L, ebreak), 3, 3, base + 12)
+      assert(stores.toList == List(41L) && writes.toList == List(1 -> 41L, 2 -> 41L))
     }
   }
 }

@@ -95,7 +95,7 @@ object Scalar {
     op
   }
 
-  def execute(op: Op, a: UInt, b: UInt): Result = {
+  def execute(op: Op, a: UInt, b: UInt, byteWindow: Bool): Result = {
     import RiscvOpcodes._
     val f = RiscvFields(op.inst)
     val c = op.c
@@ -118,7 +118,7 @@ object Scalar {
     res.taken := c.jump || (c.branch && condition)
     res.target := Mux(f.opcode === JALR, addr & "hfffffffe".U, op.pc + op.dec.imm)
     val badTarget = res.taken && res.target(1)
-    val badAddress = op.memory && Mux(f.funct3(1), addr(1, 0).orR, f.funct3(0) && addr(0))
+    val badAddress = op.memory && !byteWindow && Mux(f.funct3(1), addr(1, 0).orR, f.funct3(0) && addr(0))
     res.cause := MuxCase(Cause.none, Seq(
       (op.cause =/= Cause.none) -> op.cause,
       badTarget -> Cause.instructionMisaligned,
@@ -142,17 +142,17 @@ class DataPort extends Bundle {
   val rdata = Input(UInt(32.W))
 }
 
-/** One naturally aligned little-endian access. Stores take effect only on
+/** One little-endian access using the selected scratchpad contract. Stores take effect only on
   * valid && ready && !error. A zero byte mask denotes a read.
   */
 object Access {
-  def apply(port: DataPort, valid: Bool, result: Result): UInt = {
-    val offset = result.data(1, 0)
+  def apply(port: DataPort, valid: Bool, result: Result, byteWindow: Bool): UInt = {
+    val offset = Mux(byteWindow, 0.U, result.data(1, 0))
     val shift = offset << 3
     val size = result.inst(13, 12)
     val lanes = Mux(size === 0.U, 1.U, Mux(size === 1.U, 3.U, 15.U))
     port.valid := valid
-    port.addr := result.data & "hfffffffc".U
+    port.addr := Mux(byteWindow, result.data, result.data & "hfffffffc".U)
     port.mask := Mux(result.store, (lanes << offset)(3, 0), 0.U)
     port.wdata := Mux(result.store, (result.storeData << shift)(31, 0), 0.U)
     val data = port.rdata >> shift
