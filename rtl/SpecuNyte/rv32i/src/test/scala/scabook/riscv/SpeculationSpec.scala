@@ -63,6 +63,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         var issueWhileWaiting = false
         var pending = Option.empty[(Long, Long, Long)]
         var delay = requestDelay
+        var responseCycle = -1
         var outstanding = 0L
         var prfStalls = 0
         var robStalls = 0
@@ -101,6 +102,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
               if (watchWaitIssue && value(io.issued) > 0) issueWhileWaiting = true
               delay -= 1
             } else {
+              if (requests.isEmpty) responseCycle = cycle
               val faultingRequest = requests.size == errorAt
               requests += bits._1 -> bits._2
               if (bits._2 != 0 && !faultingRequest) stores += bits._3
@@ -129,6 +131,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
               val issued = index(value(e.issuePc(lane)))
               if (issued > 0 && issued <= orderedConsumers) {
                 assert(requests.nonEmpty, "load destination woke before response")
+                if (config.retimed && issued == 1)
+                  assert(cycle == responseCycle + 1, "lost the first grant after load wakeup")
                 grants(lane) += issued
                 readyOrder += issued
               }
@@ -182,6 +186,23 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
       val consumers = 3 * width
       run(Seq(load) ++ Seq.fill(consumers)(0x00108113L) ++ Seq(stop),
         consumers + 1, 3, base + 4L * (consumers + 1), requestDelay = 14, orderedConsumers = consumers)
+
+      if (config.retimed) {
+        // The first four consumers read immediately after the deferred
+        // load write. The next four consume those four WB ports in turn.
+        val packed = run(Seq(load, 0x00108113L, 0x00208193L, 0x00308213L, 0x00408293L,
+          0x00110313L, 0x00118393L, 0x00120413L, 0x00128493L, stop),
+          9, 3, base + 36, requestDelay = 11, orderedConsumers = 4)
+        assert(packed.writes == (1 to 9).map(i => i -> (if (i <= 5) 40L + i else 37L + i)))
+
+        // The older load and the misprediction retire on the same edge.
+        // The registered write must survive the squash. Neither the
+        // wrong-path exception nor its store may reach the interface.
+        val squash = run(Seq(load, 0x00000663L, illegal, store, 0x00108113L, stop),
+          5, 3, base + 20, requestDelay = 9, wrongPath = Set(2, 3))
+        assert(squash.redirects == Vector(4) && squash.requests == Vector(0L -> 0L))
+        assert(squash.writes == Vector(1 -> 41L, 2 -> 42L))
+      }
 
       // Reclaim and recycle more names than fit in any tested PRF. Branches
       // repeatedly kill younger writes to the same architectural register.

@@ -16,12 +16,13 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep)
+  deep|retimed)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
-    name=deep
+    name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
+    if [[ $name == retimed ]]; then rtl+="/retimed"; fi
     ;;
   specu|unified|early|combined|balanced)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
