@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 export LIBERTY
 constraints="$PWD/abc.constr"
 case "${1:-}" in
+  deep) project=DeepNyte/rv32i/generated ;;
   specu) project=SpecuNyte/rv32i/generated ;;
   pair32|quad32|quad64) project=QuadReorderNyte/rv32i/generated/$1 ;;
   *) echo "Supply the speculative build name" >&2; exit 1 ;;

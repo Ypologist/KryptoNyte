@@ -16,6 +16,13 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
+  deep)
+    opt=(-MAKEFLAGS "OPT_FAST=-O3")
+    top=RiscvSpeculative
+    name=deep
+    flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
+    rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
+    ;;
   specu)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative

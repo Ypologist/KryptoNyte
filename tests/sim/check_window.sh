@@ -6,6 +6,7 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
+  deep) model=DeepNyte; processor=deepnyte; width=4 ;;
   specu) model=SpecuNyte; processor=specunyte; width=2 ;;
   pair32|quad32|quad64)
     model=QuadReorderNyte

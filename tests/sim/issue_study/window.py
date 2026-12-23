@@ -10,7 +10,7 @@ if len(manifest) != 22 or set(manifest) != set(baseline):
     raise ValueError("Run the complete width study before the reorder comparison")
 
 config = sys.argv[1]
-width = {"specu": 2, "pair32": 2, "quad32": 4, "quad64": 4}[config]
+width = {"specu": 2, "pair32": 2, "quad32": 4, "quad64": 4, "deep": 4}[config]
 results = {}
 with ThreadPoolExecutor(max_workers=int(os.environ.get("JOBS", 4))) as pool:
     jobs = {pool.submit(run, name, width, config + "_sim"): name
