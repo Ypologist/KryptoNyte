@@ -71,7 +71,7 @@ class ControlEvents(p: Window) extends Bundle {
   val excessReady = Bool()
   val imbalanced = Bool()
   val sameBank = if (p.unified) Some(Bool()) else None
-  val retained = if (p.early) Some(UInt((p.slotBits + 1).W)) else None
+  val freeNames = if (p.early) Some(UInt(log2Ceil(p.phys - 32 + 1).W)) else None
   val retiringMiss = Bool()
 }
 
@@ -235,7 +235,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val dispatchMask = RegInit(0.U(width.W))
   val blockedRob = dispatchMask.orR && count === rows.U
   val push = dispatchMask.orR && !blockedRob && !flush
-  val blockedPrf = dMask.orR && PopCount(free) < width.U
+  val freeCount = PopCount(free)
+  val blockedPrf = dMask.orR && freeCount < width.U
   val advance = !blockedRob && !blockedPrf && !halted
   // Four serial priority encoders put physical allocation on the critical
   // path. DeepNyte reserves four candidates before the map lookup. Parallel
@@ -568,7 +569,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val retained = rowsRange.flatMap { r =>
       lanes.map(i => bit(names(r)(i), survivors(i)(r) && names(r)(i) =/= 0.U))
     }.reduce(_ | _)
-    control.get.retained.get := PopCount(retained)
+    // Observe registered ownership, keeping test instrumentation off
+    // the combinational EX-to-recovery path.
+    control.get.freeNames.get := freeCount
     when(repair) {
       assert(PopCount(winner) === 1.U && (usedNext & retained) === 0.U)
       assert((age(cut) >> 1) < count)
