@@ -1,4 +1,5 @@
 """Audit the matched maps, stage reports and optional activity pilots."""
+from collections import Counter
 import csv
 import hashlib
 import json
@@ -24,6 +25,16 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def check_sdc(path, period, inputs, outputs):
+    commands = Counter(line.split(" [", 1)[0] for line in path.read_text().splitlines()
+                       if line and not line.startswith(("#", "current_design ")))
+    expected = {f"create_clock -name clk -period {period}.0000": 1,
+                "set_input_delay 0.0000 -clock": inputs, "set_input_transition 50.0000": inputs,
+                "set_output_delay 0.0000 -clock": outputs, "set_load -pin_load 2.0000": outputs}
+    if commands != expected:
+        raise ValueError(f"Unexpected clock, exception or port constraint: {path}")
+
+
 def maps(args):
     area = report.areas(args.liberty, args.lef)
     clocks, stages = {}, []
@@ -35,10 +46,16 @@ def maps(args):
         if netlist != (folder / "netlist.sha256").read_text().split()[0]:
             raise ValueError(f"Changed netlist at {folder}")
         row = report.row(folder, area, {})
+        log = (folder / "sta.log").read_text()
+        inputs, outputs = map(int, re.search(r"Inventory \d+ registers (\d+) data_inputs (\d+) outputs", log).groups())
+        if " time 1ps" not in log or " capacitance 1fF" not in log:
+            raise ValueError(f"Wrong STA units in {folder}")
+        check_sdc(folder / "constraints.sdc", 1000, inputs, outputs)
         columns = ("name cells flops um2 r2r r2r_from r2r_to overall overall_from overall_to "
                    "memory inputs outputs through electrical hold").split()
         clocks[key] = dict({k: row[k] for k in columns}, r2r_MHz=1e6/row["r2r"],
-                           all_MHz=1e6/row["overall"], rtl_sha256=signature, netlist_sha256=netlist)
+                           all_MHz=1e6/row["overall"], input_pins=inputs, output_pins=outputs,
+                           rtl_sha256=signature, netlist_sha256=netlist)
         if key == "drain":
             continue
         directory = args.budgets / key
@@ -74,9 +91,9 @@ def pilots(folder, results, clocks):
                 raise ValueError(f"Capture changed benchmark {sample}")
             replay = (sample / "replay.log").read_text()
             power = (sample / "power.log").read_text()
-            sdc = (sample / "power.sdc").read_text()
+            check_sdc(sample / "power.sdc", 2000, clocks[key]["input_pins"], clocks[key]["output_pins"])
             if ("Power complete" not in power or "Error" in power or "Power (Watts)" not in power
-                    or " -period 2000.0000 " not in sdc or " time 1ps" not in power
+                    or " time 1ps" not in power or " capacitance 1fF" not in power
                     or float(re.search(r"worst slack max ([-.\d]+)", power)[1]) < 0):
                 raise ValueError(f"Invalid common 2 ns run {sample}")
             total = re.search(r"^Total\s+([\de+.-]+)\s+([\de+.-]+)\s+([\de+.-]+)\s+([\de+.-]+)", power, re.M)
@@ -93,7 +110,8 @@ def pilots(folder, results, clocks):
                 counts = tuple(map(int, f.readline().split()))
                 lines = sum(1 for _ in f)
             unannotated = int(re.search(r"^unannotated\s+(\d+)$", power, re.M)[1])
-            if (verified != (cycles, drivers, clocks[key]["flops"]) or drivers != clocks[key]["cells"] + inputs
+            if (verified != (cycles, drivers, clocks[key]["flops"]) or inputs != clocks[key]["input_pins"]
+                    or drivers != clocks[key]["cells"] + inputs
                     or cycles != json.loads((run / "result.json").read_text())["totals"]["cycles"]
                     or annotation != drivers or lines != drivers or counts != (cycles, drivers)):
                 raise ValueError(f"Coverage or duration mismatch {sample}")
