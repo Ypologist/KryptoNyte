@@ -31,7 +31,9 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         writes: Vector[(Int, Long)],
         requests: Vector[(Long, Long)],
         stores: Vector[Long],
-        issueWhileWaiting: Boolean
+        issueWhileWaiting: Boolean,
+        redirects: Vector[Int],
+        issuePairs: Vector[(Int, Int)]
       )
 
       /** Run one finite program and check its terminal precise trap. `errorAt`
@@ -65,6 +67,9 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         var prfStalls = 0
         var robStalls = 0
         val grants = Array.fill(width)(ArrayBuffer.empty[Int])
+        val redirects = ArrayBuffer.empty[Int]
+        val issuePairs = ArrayBuffer.empty[(Int, Int)]
+        val readyOrder = ArrayBuffer.empty[Int]
 
         io.byteWindow.poke(false.B)
         dut.reset.poke(true.B)
@@ -103,9 +108,11 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
             }
           }
 
-          // Track uncommitted physical destinations independently. Recovery
-          // keeps only the architectural map (including this cycle's prefix).
+          // A retirement redirect retains no pending names. An execute
+          // redirect retains every live writer through the branch.
           val e = dut.events
+          def occupiedNames = dut.p.phys - 32 - value(dut.control.get.freeNames.get)
+          if (config.early) assert(occupiedNames == outstanding)
           val allocated = value(e.allocated)
           if (high(e.blockedPrf)) prfStalls += 1
           if (high(e.blockedRob)) robStalls += 1
@@ -114,13 +121,16 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           assert(outstanding + allocated <= dut.p.phys - 32)
           outstanding += allocated - value(e.freed)
           assert(outstanding >= 0)
-          if (high(e.redirect)) outstanding = 0
+          val redirect = high(e.redirect)
+          if (width == 2 && value(e.issueMask) == 3)
+            issuePairs += index(value(e.issuePc(0))) -> index(value(e.issuePc(1)))
           if (orderedConsumers > 0) {
             for (lane <- 0 until width if (value(e.issueMask) & (1 << lane)) != 0) {
               val issued = index(value(e.issuePc(lane)))
               if (issued > 0 && issued <= orderedConsumers) {
                 assert(requests.nonEmpty, "load destination woke before response")
                 grants(lane) += issued
+                readyOrder += issued
               }
             }
           }
@@ -135,10 +145,19 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
             } else sawGap = true
           }
           dut.clock.step()
+          if (redirect) {
+            val retained = if (config.early) occupiedNames else 0L
+            assert(retained >= 0 && retained <= outstanding)
+            outstanding = retained
+            redirects += index(value(io.fetchPc))
+          }
           cycle += 1
         }
 
-        for (lane <- 0 until width if orderedConsumers > 0)
+        if (config.unified && orderedConsumers > 0)
+          assert(readyOrder.toVector == (1 to orderedConsumers).toVector,
+            "a younger instruction won priority over a ready older one")
+        for (lane <- 0 until width if orderedConsumers > 0 && !config.unified)
           assert(grants(lane).toVector == (1 to orderedConsumers).filter(_ % width == lane).toVector,
             "simultaneously awakened consumers must issue oldest first in each bank")
         if (requirePrfStall) assert(prfStalls >= 8)
@@ -154,7 +173,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           for (lane <- 0 until width) io.retire(lane).valid.expect(false.B)
           dut.clock.step()
         }
-        Outcome(committed.toVector, writes.toVector, requests.toVector, stores.toVector, issueWhileWaiting)
+        Outcome(committed.toVector, writes.toVector, requests.toVector, stores.toVector,
+          issueWhileWaiting, redirects.toVector, issuePairs.toVector)
       }
 
       // Three rows of consumers wake on one load response. The oldest
@@ -227,6 +247,107 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         stop
       ), 3, 3, base + 12, wrongPath = Set(1, 2), forbiddenAddresses = Set(0L))
       assert(redirect.committed == Vector(0) && redirect.requests.isEmpty)
+
+      if (config.unified || config.early) {
+        // x2 and x3 both depend on the delayed load. Their odd-lane
+        // neighbors depend on them. Check service by both ports and
+        // distinct writeback rows in the same physical bank.
+        val packed = run(Seq(load, 0x00108093L, 0x00308113L, 0x00510213L,
+          0x00708193L, 0x00918293L, stop), 6, 3, base + 24, requestDelay = 13)
+        assert(packed.issuePairs.contains(2 -> 4) == config.unified)
+        assert(packed.writes == Vector(1 -> 41L, 1 -> 42L, 2 -> 45L, 4 -> 50L, 3 -> 49L, 5 -> 58L))
+      }
+
+      if (config.early) {
+        // Preserve the lane-zero mapping when the second lane redirects,
+        // including when both wait to retire behind a delayed load.
+        val prefix = run(Seq(load, 0x00b00293L, 0x01100293L, 0x00000663L,
+          0x77700293L, store, 0x00128313L, stop), 7, 3, base + 28,
+          wrongPath = Set(4, 5), requestDelay = 12)
+        assert(prefix.redirects == Vector(6))
+        assert(prefix.writes == Vector(1 -> 41L, 5 -> 11L, 5 -> 17L, 6 -> 18L))
+        assert(prefix.requests == Vector(0L -> 0L))
+
+        // The oldest load errors on the same edge the branch two rows
+        // behind it reaches execute. The trap suppresses the redirect.
+        val tie = run(Seq(load, 0x13L, 0x13L, 0x13L, 0x00000463L, 0x00002023L,
+          stop), 0, 5, 0, errorAt = 0)
+        assert(tie.redirects.isEmpty && tie.stores.isEmpty)
+        assert(tie.issuePairs.contains(4 -> 5))
+
+        // A killed writer may not replace the link value of the redirecting
+        // JALR. The indirect target consumes that surviving physical name.
+        val link = run(Seq(0x00000097L, 0x13L, 0x014082e7L, 0x00700293L,
+          store, 0x00128313L, stop), 6, 3, base + 24, wrongPath = Set(3, 4),
+          forbiddenAddresses = Set(0L))
+        assert(link.redirects == Vector(5))
+        assert(link.writes.takeRight(2) == Vector(5 -> (base + 12), 6 -> (base + 13)))
+
+        // A synchronous fault and a ready taken branch reach EX together.
+        val olderError = run(Seq(illegal, 0x00000463L, store, stop), 0, 2, illegal,
+          forbiddenAddresses = Set(0L))
+        assert(olderError.redirects.isEmpty)
+
+        // Both ready branches issue in this packet. Only the older
+        // redirect may act, even when both predictions are wrong.
+        val dualRedirect = run(Seq(
+          0x00000663L,          // beq x0,x0,+12 -> instruction 3
+          0x00000663L,          // beq x0,x0,+12 -> instruction 4
+          illegal,
+          stop
+        ), 3, 3, base + 12, wrongPath = Set(1, 2))
+        assert(dualRedirect.issuePairs.contains(0 -> 1))
+        assert(dualRedirect.redirects == Vector(3))
+        assert(dualRedirect.committed == Vector(0))
+
+        // The younger ready branch redirects first while the older branch
+        // waits on x1. Once the load wakes it, the older taken branch replaces
+        // that path and kills its target store too.
+        val overridePath = run(Seq(
+          load,                 // x1 = 41
+          0x00009a63L,          // bne x1,x0,+20 -> instruction 6
+          0x00000663L,          // beq x0,x0,+12 -> instruction 5
+          illegal,              // sequential wrong path
+          0x00102223L,          // sequential wrong-path store
+          0x00102223L,          // younger redirect target, later killed
+          stop
+        ), 6, 3, base + 24, wrongPath = Set(2, 3, 4, 5),
+          requestDelay = 8, forbiddenAddresses = Set(4L))
+        assert(overridePath.redirects == Vector(5, 6))
+        assert(overridePath.requests.map(_._1) == Vector(0L))
+        assert(overridePath.committed == Vector(0, 1))
+
+        // A delayed fault at the oldest load masks an already executed younger
+        // redirect. Its target store must not escape to the memory port.
+        val faultMasksRedirect = run(Seq(
+          load,
+          0x00000663L,          // beq x0,x0,+12 -> instruction 4
+          illegal,
+          0x00102223L,
+          0x00102223L
+        ), 0, 5, 0, errorAt = 0, requestDelay = 8,
+          wrongPath = Set(1, 2, 3, 4), forbiddenAddresses = Set(4L))
+        assert(faultMasksRedirect.redirects == Vector(4))
+        assert(faultMasksRedirect.committed.isEmpty && faultMasksRedirect.stores.isEmpty)
+        assert(faultMasksRedirect.requests.map(_._1) == Vector(0L))
+
+        // Each taken branch dispatches beside a younger WAW to x1. Recovery
+        // discards that destination; later iterations must safely reuse names.
+        val wawRecoveryProgram = (1 to 40).flatMap { i =>
+          Seq(
+            (i.toLong << 20) | 0x93L,               // addi x1,x0,i
+            0x00000013L,                             // nop
+            0x00000463L,                             // beq x0,x0,+8: skip next WAW
+            ((1000L + i) << 20) | 0x93L             // wrong-path addi x1,x0,1000+i
+          )
+        } ++ Seq(0x00108113L, stop)                  // addi x2,x1,1
+        val wawRecovery = run(wawRecoveryProgram, 161, 3, base + 644,
+          wrongPath = (3 until 160 by 4).toSet)
+        assert(wawRecovery.writes == (1 to 40).map(i => 1 -> i.toLong).toVector ++
+          Vector(2 -> 41L))
+        // Different branches can alias in the predictor after 64 words.
+        assert(wawRecovery.redirects.take(16) == (0 until 16).map(i => 4 * i + 4).toVector)
+      }
 
       if (width == 4) {
         // A predicted-sequential branch in lane two kills a fault in lane
