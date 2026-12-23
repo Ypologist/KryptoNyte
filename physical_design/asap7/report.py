@@ -36,17 +36,19 @@ def areas(lib, lef):
     return area
 
 
-def ipc(study):
+def ipc(study, cores=CORES):
     load = lambda name: json.loads((study / (name + '.json')).read_text())
     manifest, widths = load('manifest'), load('measurements')
     require(len(manifest) == 22 and
             sum(x['retired'] for x in manifest.values()) == 236802283,
             "Unexpected Chapter 19 suite")
     result = {}
-    for name in CORES:
+    for name in cores:
         runs = ({k: r[name[-1]] for k, r in widths.items()}
                 if name.startswith("issue") else load(name))
         require(runs.keys() == manifest.keys(), f"Missing cases for {name}")
+        if name == "balanced":
+            require(runs == load("combined"), "Balanced counters or traces differ from combined")
         for k, r in runs.items():
             require(r["result"] == manifest[k]["expected"] and
                     r["retired"] == manifest[k]["retired"] and
@@ -105,10 +107,13 @@ if __name__ == "__main__":
     parser.add_argument("liberty", type=Path)
     parser.add_argument("--lef", type=Path)
     parser.add_argument("--study", type=Path, help="verified tests/sim/build/study")
+    parser.add_argument("--balanced", action="store_true",
+                        help="include the register-read recovery experiment")
     args = parser.parse_args()
+    cores = CORES + (["balanced"] if args.balanced else [])
     area = areas(args.liberty, args.lef)
-    rates = ipc(args.study) if args.study else {}
-    rows = [row(args.directory / name, area, rates) for name in SCALARS + CORES]
+    rates = ipc(args.study, cores) if args.study else {}
+    rows = [row(args.directory / name, area, rates) for name in SCALARS + cores]
     output = csv.DictWriter(sys.stdout, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
     output.writeheader()
     output.writerows(rows)

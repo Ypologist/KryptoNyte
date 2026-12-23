@@ -40,3 +40,6 @@ run specu RiscvSpeculative "$SPEC58"
 for n in pair32 quad32 quad64; do run "$n" RiscvSpeculative "$QUAD59/$n"; done
 run deep RiscvSpeculative "$DEEP60"
 for n in unified early combined; do run "$n" RiscvSpeculative "$CTRL61/$n"; done
+if [[ -n ${BALANCED:-} ]]; then
+  run balanced RiscvSpeculative "$BALANCED"
+fi
