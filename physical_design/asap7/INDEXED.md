@@ -92,6 +92,12 @@ In edn 356,488 of 360,800 fold and 845,072 cycles disappear. The
 same 15,053,569 redirects and 9,669 forwarded loads occur in each run.
 Keep this setting optional given the cost.
 
+We linked the controls with GNU RISC-V GCC 14.2.0. Use the named
+object files in the script. An earlier one-step link left a random
+temporary name in the ELF file symbol. Three independent rebuilds
+with named objects gave byte-identical ELFs, identical loadable data
+and identical signatures, instruction traces and grants.
+
 The three separate controls at `0ae3adf` are designed to expose the
 mechanism. Their times are excluded from every suite comparison.
 

@@ -9,8 +9,11 @@ export D7_CALL_COUNTS=1
 for name in index_stream index_chain index_edges; do
   p="$out/$name"
   src="rtl/DeepNyte/rv32i/src/test/resources/$name.S"
-  "${RISCV_TOOLCHAIN_PREFIX:-riscv64-unknown-elf-}gcc" -nostdlib -march=rv32i -mabi=ilp32 \
-    -mno-relax -T tests/riscof/zeronyte/env/link.ld "$src" -o "$p.elf"
+  # An implicit temporary object's random basename leaks into the ELF
+  # FILE symbol. Name it explicitly so whole-file digests reproduce.
+  cc=("${RISCV_TOOLCHAIN_PREFIX:-riscv64-unknown-elf-}gcc" -march=rv32i -mabi=ilp32 -mno-relax)
+  "${cc[@]}" -c "$src" -o "$p.o"
+  "${cc[@]}" -nostdlib -T tests/riscof/zeronyte/env/link.ld "$p.o" -o "$p.elf"
   timeout 30 spike --isa=rv32i --log-commits --log="$p.spike" \
     "+signature=$p.ref" +signature-granularity=4 "$p.elf"
   for wait in 0 6; do
