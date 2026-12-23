@@ -165,6 +165,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val stopping = if (drain) Some(RegInit(false.B)) else None
   val cleanup = recovering.getOrElse(false.B) || stopping.getOrElse(false.B)
   val accept = Wire(lanesOf(Bool()))
+  val fault = Wire(lanesOf(Bool()))
   // Selection sampled the pre-commit live set. Subtract exactly the
   // preceding accepts, or discard the snapshot on a row change. A
   // blocked access is sampled again with identical payload and tag.
@@ -172,15 +173,18 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val discard = RegNext(pop || cleanup, true.B)
     lanes.map { i =>
       val sampled = RegNext(live(i)(head), false.B)
-      val consumed = RegNext(accept(i), false.B)
-      sampled && !consumed && !discard && !cleanup
+      // A fault is terminal just like a miss. Consume that slot in
+      // this snapshot only. No later lane could have been eligible,
+      // so the cleanup signal need not drive every data select.
+      val consumed = RegNext(accept(i) || fault(i), false.B)
+      sampled && !consumed && !discard
     }
   } else lanes.map(i => live(i)(head))
+  val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(head), false.B))) else None
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
   val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
   val readData = Access(io.mem, request.asUInt.orR && !forwarded, mem, io.byteWindow)
-  val fault = Wire(lanesOf(Bool()))
   val miss = Wire(lanesOf(Bool()))
   val conflict = Wire(lanesOf(Bool()))
   val records = Wire(lanesOf(new Commit))
@@ -188,7 +192,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val oldNames = Wire(lanesOf(UInt(phys.W)))
   val retiringLoads = Wire(lanesOf(UInt(phys.W)))
   val nextMap = WireDefault(committed)
-  var prefix: Bool = if (drain) !cleanup else true.B
+  var prefix: Bool = true.B
   var seenMemory: Bool = false.B
   for (i <- lanes) {
     val b = bank(i)
@@ -196,7 +200,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val candidate = if (drain) active(i) && done(i) else prefix && active(i) && done(i)
     val except = r.cause =/= Cause.none
     val portFree = if (drain) true.B else !seenMemory
-    conflict(i) := candidate && r.memory && !portFree
+    // Count a second completed memory operation behind this port user,
+    // even when the prefix deliberately ends at the first transfer.
+    conflict(i) := (if (drain) active(i) && sampledDone.get(i) && r.memory &&
+      request.take(i).foldLeft(false.B)(_ || _) else candidate && r.memory && !portFree)
     request(i) := candidate && r.memory && portFree && !except
     val accessError = request(i) && !b.forwarded && io.mem.ready && io.mem.error
     fault(i) := (candidate && except) || accessError
@@ -225,14 +232,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     if (!retimed) { when(portLoad) { prf(b.dest) := readData } }
     // An EX-corrected row already ends at the branch. Allow that row
     // to pop normally without initiating a second redirect at commit.
-    if (retimed) {
+    if (retimed && !drain) {
       // Local stop conditions are independent of the grant to every
       // older lane. An earlier memory slot counts even when blocked.
       // In that case the older stop already excludes this entire suffix.
       val serviced = !r.memory || (!seenMemory && (b.forwarded || (io.mem.ready && !io.mem.error)))
       prefix = prefix && (!active(i) || (done(i) && !except && !b.miss && serviced))
       seenMemory = seenMemory || (active(i) && r.memory)
-    } else {
+    } else if (!drain) {
       prefix = prefix && (!active(i) || (accept(i) && (early.B || !b.miss)))
       seenMemory = seenMemory || request(i)
     }
@@ -309,7 +316,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val credits = RegInit(capacity.U(log2Ceil(capacity + 1).W))
     val requested = PopCount(lanes.map(i => dMask(i) && d(i).op.writes))
     val taken = Mux(!blockedRob && credits >= width.U && !halted, requested, 0.U)
-    credits := Mux(fullFlush, capacity.U, credits + returned - taken)
+    val returnedNow = if (drain) RegNext(returned, 0.U) else returned
+    credits := Mux(fullFlush, capacity.U, credits + returnedNow - taken)
     assert(credits === PopCount(free) && returned === PopCount(released))
     credits
   } else PopCount(free)
@@ -374,14 +382,38 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val jal = inst(6, 0) === RiscvOpcodes.JAL
     val branch = inst(6, 0) === RiscvOpcodes.BRANCH
     fetchMask(i) := sequential
-    val direction = jal || (branch && counters(addr(7, 2))(1))
+    val prediction = if (drain) {
+      // Rotate the lookup wiring by a constant lane displacement.
+      // No lane waits for a PC increment before reading its counter.
+      Mux1H((0 until 64).map(j => (pc(7, 2) === j.U) -> counters((j + i) % 64)(1)))
+    } else counters(addr(7, 2))(1)
+    val direction = jal || (branch && prediction)
     val displacement = Mux(jal, RiscvImmGen.immJ(inst), RiscvImmGen.immB(inst))
     if (drain) {
       // Sample each lane's prediction and immediate in IF. Prioritize
       // the lanes only after the counter read. No counter retraining.
-      val offset = RegEnable(displacement, advance)
+      // Fold the fixed lane displacement into a carry-save pair.
+      // IF forms four partial sums. Decode resolves their byte carries
+      // and selects the predicted target without a second 32-bit add.
+      val bias = (4 * i).U(32.W)
+      val left = pc ^ displacement ^ bias
+      val right = (((pc & displacement) | ((pc | displacement) & bias)) << 1)(31, 0)
+      val pieces = Wire(Vec(4, UInt(8.W)))
+      var carry: Bool = false.B
+      for (k <- 0 until 4) {
+        val a = left(8*k+7, 8*k)
+        val b = right(8*k+7, 8*k)
+        val zero = RegEnable(a +& b, advance)
+        val one = RegEnable((Cat(a, true.B) +& Cat(b, true.B))(9, 1), advance)
+        val chosen = Mux(carry, one, zero)
+        pieces(k) := chosen(7, 0)
+        carry = chosen(8)
+      }
       predict(i) := sequential && fMask(i) && fTaken(i)
-      target(i) := fPc(i) + offset
+      target(i) := pieces.asUInt
+      val word = fWord(i).inst
+      val disp = Mux(word(6, 0) === RiscvOpcodes.JAL, RiscvImmGen.immJ(word), RiscvImmGen.immB(word))
+      when(fMask(i)) { assert(target(i) === fPc(i) + disp) }
     } else {
       predict(i) := sequential && direction
       target(i) := addr + displacement
@@ -390,7 +422,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val r = records(i)
     val idx = r.pc(7, 2)
     val cnt = counters(idx)
-    when(accept(i) && r.inst(6, 0) === RiscvOpcodes.BRANCH) {
+    when(!drain.B && accept(i) && r.inst(6, 0) === RiscvOpcodes.BRANCH) {
       counters(idx) := Mux(r.taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
     }
     val decoded = Scalar.decode(fPc(i), fWord(i))
@@ -400,6 +432,21 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       fTaken(i) := (if (drain) direction else predict(i))
       d(i).op := decoded
       d(i).predicted := (if (drain) predict(i) else fTaken(i))
+    }
+  }
+  if (drain) {
+    // One row spans at most four distinct counter indices. Compute
+    // saturating successors in place instead of reading the table
+    // through four 64:1 muxes and broadcasting the result back.
+    for (j <- 0 until 64) {
+      val update = lanes.map(i => accept(i) && records(i).inst(6, 0) === RiscvOpcodes.BRANCH &&
+        records(i).pc(7, 2) === j.U)
+      val cnt = counters(j)
+      val taken = Mux1H(update, records.map(_.taken))
+      when(update.reduce(_ || _)) {
+        counters(j) := Mux(taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
+      }
+      assert(PopCount(update) <= 1.U)
     }
   }
   when(advance) {
@@ -441,7 +488,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   }
   when(advance) { dispatch := renamed }
   val allocated = allocation.reduce(_ | _)
-  free := (free & ~allocated) | released
+  // Return old names and credits together, after commitment. Cleanup
+  // restores ownership from the committed map and cancels pending returns.
+  val availableAgain = if (drain) RegNext(released, 0.U(phys.W)) else released
+  free := (free & ~allocated) | availableAgain
   when(fullFlush) {
     speculative := (if (drain) committed else nextMap)
     free := (if (drain) ~used else ~usedNext)
@@ -480,7 +530,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     put.precedingStore := previous
     val candidate = if (retimed) dispatchMask(i) else insert
     previous = Mux(candidate && dispatch(i).decoded.op.c.memWrite, slot(tail, i), previous)
-    when(insert) {
+    // With spare capacity the tail points to an unused row. Only
+    // dispatch may validate the speculative payload. Never overwrite
+    // the head of a full queue, even on a simultaneous pop.
+    when(if (drain) count =/= rows.U else insert) {
       queue(tail) := put
       srcA(tail) := put.u.a
       srcB(tail) := put.u.b
@@ -714,7 +767,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   }
   if (drain) {
     val loads = retiringLoads.reduce(_ | _)
-    val loadValue = Mux1H(retiringLoads.map(_.orR), records.map(_.data))
+    val loadValue = Mux(forwarded, Mux1H(request, bank.map(_.value)), readData)
     val enables = woken.toSeq :+ RegNext(loads, 0.U(phys.W))
     val data = results.map(_.data).toSeq :+ RegNext(loadValue)
     // Unresolved promises are canceled by cleanup. Check the exact mask
