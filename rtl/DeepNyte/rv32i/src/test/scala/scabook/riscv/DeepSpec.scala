@@ -1,0 +1,4 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+class DeepSpec extends WindowChecks(DeepWindow.config)

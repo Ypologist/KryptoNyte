@@ -7,9 +7,10 @@ import chisel3.util._
 /** Each fetch packet occupies one ROB row. The scheduler, completion RAM
   * and LSQ are banked by packet lane. A bank issues its oldest ready op.
   */
-case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0) {
+case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0, deep: Boolean = false) {
   require(isPow2(width) && width >= 2 && width <= 4)
   require(isPow2(entries) && entries >= 4 * width && extraRegisters >= 0)
+  require(!deep || width == 4)
   val rows = entries / width
   val phys = 32 + entries + extraRegisters
   val tagBits = log2Ceil(phys)
@@ -85,7 +86,27 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val pending = RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))
   val complete = RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))
   val completion = lanes.map(_ => Mem(rows, new Completion(p)))
-  val bank = lanes.map(i => completion(i)(head))
+  // DeepNyte adds an array-read stage before retirement. Snapshot both
+  // possible heads so a successful pop need not cause a bubble. A delayed
+  // done bit authorizes exactly the data sampled alongside it. Current
+  // live bits exclude any prefix which has already retired.
+  val (bank, done) = if (deep) {
+    val advanced = RegNext(head) =/= head
+    val next = head + 1.U
+    val rowsRead = lanes.map { i =>
+      val here = RegNext(completion(i)(head))
+      val ahead = RegNext(completion(i)(next))
+      Mux(advanced, ahead, here)
+    }
+    val ready = lanes.map { i =>
+      val here = RegNext(complete(i)(head), false.B)
+      val ahead = RegNext(complete(i)(next), false.B)
+      Mux(advanced, ahead, here)
+    }
+    (rowsRead, ready)
+  } else {
+    (lanes.map(i => completion(i)(head)), lanes.map(i => complete(i)(head)))
+  }
 
   // Physical zero is permanently reserved. A destination becomes reusable
   // only when the instruction replacing it commits, even across multiple WAWs.
@@ -102,7 +123,6 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // In-order commit. Allow a prefix of the head row, stopping at the first
   // incomplete operation, second memory access, redirect or exception.
   val active = lanes.map(i => live(i)(head))
-  val done = lanes.map(i => complete(i)(head))
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
   val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
@@ -184,6 +204,53 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val push = dispatchMask.orR && !blockedRob && !flush
   val blockedPrf = dMask.orR && PopCount(free) < width.U
   val advance = !blockedRob && !blockedPrf && !halted
+  // Four serial priority encoders put physical allocation on the critical
+  // path. DeepNyte reserves four candidates before the map lookup. Parallel
+  // prefix scans find the first two set bits from either end of the list.
+  // With at least four available names the two pairs cannot overlap.
+  def firstTwo(mask: UInt): (UInt, UInt) = {
+    def shift(x: UInt, n: Int) = (x << n)(phys - 1, 0)
+    var one = mask
+    var two = 0.U(phys.W)
+    for (k <- 0 until tagBits) {
+      val n = 1 << k
+      two = two | shift(two, n) | (one & shift(one, n))
+      one = one | shift(one, n)
+    }
+    val lower = shift(one, 1)
+    (mask & ~lower, mask & lower & ~shift(two, 1))
+  }
+  val allocation = Wire(lanesOf(UInt(phys.W)))
+  val (renameOps, renameMask, choices) = if (deep) {
+    val (lo, lo2) = firstTwo(free)
+    val (hi, hi2) = firstTwo(Reverse(free))
+    val candidates = VecInit(Seq(lo, Reverse(hi), lo2, Reverse(hi2)))
+    val reserved = Reg(lanesOf(UInt(phys.W)))
+    val mask = RegInit(0.U(width.W))
+    val payload = RegEnable(d, advance)
+    for (i <- lanes) {
+      val take = advance && !flush && dMask(i) && d(i).op.writes
+      allocation(i) := Mux(take, candidates(i), 0.U)
+      when(take) { assert(PopCount(candidates(i)) === 1.U) }
+    }
+    when(advance) {
+      reserved := candidates
+      mask := dMask
+    }
+    when(flush) { mask := 0.U }
+    (payload, mask, reserved)
+  } else {
+    val candidates = Wire(lanesOf(UInt(phys.W)))
+    var available: UInt = free
+    for (i <- lanes) {
+      val choice = PriorityEncoderOH(available)
+      available = available & ~choice
+      candidates(i) := choice
+      allocation(i) := Mux(advance && !flush && dMask(i) && d(i).op.writes, choice, 0.U)
+    }
+    (d, dMask, candidates)
+  }
+
   val predict = Wire(lanesOf(Bool()))
   val fetchMask = Wire(lanesOf(Bool()))
   val target = Wire(lanesOf(UInt(32.W)))
@@ -216,7 +283,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     pc := Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
     fMask := fetchMask.asUInt
     dMask := fMask
-    dispatchMask := dMask
+    dispatchMask := renameMask
   }.elsewhen(push) { dispatchMask := 0.U }
   when(flush) {
     pc := recoveryPc
@@ -228,20 +295,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // Rename in lane order. Bypass earlier allocations to all three lookups,
   // including the superseded name saved for commit.
   val renamed = Wire(lanesOf(new Renamed(p)))
-  val allocation = Wire(lanesOf(UInt(phys.W)))
-  var available: UInt = free
   for (i <- lanes) {
-    val op = d(i).op
+    val op = renameOps(i).op
     val u = renamed(i)
-    val choice = PriorityEncoderOH(available)
-    available = available & ~choice
-    val allocate = dMask(i) && op.writes && advance && !flush
-    allocation(i) := Mux(allocate, choice, 0.U)
+    val choice = choices(i)
+    val allocate = renameMask(i) && op.writes && advance && !flush
     def lookup(reg: UInt): UInt =
       (0 until i).foldLeft(speculative(reg)) { (old, j) =>
-        Mux(dMask(j) && d(j).op.writes && d(j).op.dec.rd === reg, renamed(j).dest, old)
+        Mux(renameMask(j) && renameOps(j).op.writes && renameOps(j).op.dec.rd === reg, renamed(j).dest, old)
       }
-    u.decoded := d(i)
+    u.decoded := renameOps(i)
     u.a := Mux(op.useA, lookup(op.dec.rs1), 0.U)
     u.b := Mux(op.useB, lookup(op.dec.rs2), 0.U)
     u.old := lookup(op.dec.rd)
@@ -380,7 +443,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   events.redirect := redirect
   events.predictedTaken := PopCount(lanes.map(i => accept(i) && bank(i).result.taken && !miss(i)))
   events.issueMask := issue.asUInt
-  events.allocated := PopCount(allocated)
+  val writing = lanes.map(i => advance && !flush && dMask(i) && d(i).op.writes)
+  events.allocated := (if (deep) PopCount(writing) else PopCount(allocated))
+  assert(PopCount(allocated) === PopCount(writing))
   events.freed := PopCount(released)
   io.issued := PopCount(issue)
   io.block := MuxCase(Block.full, Seq(
