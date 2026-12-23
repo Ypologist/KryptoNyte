@@ -4,7 +4,7 @@ package scabook.riscv
 import chisel3._
 import chisel3.util._
 
-/** One architectural context. Only MEM may use the data port, redirect,
+/** One architectural context. Only MEM may use the data port,
   * retire or report an exception. Keep the teaching comparators separate.
   */
 class RiscvCycle extends Module {
@@ -30,7 +30,8 @@ class RiscvCycle extends Module {
   val loadData = Access(io.mem, request, m, io.byteWindow)
   val waitMem = request && !io.mem.ready
   val stop = mv && (m.cause =/= Cause.none || (request && io.mem.ready && io.mem.error))
-  val redirect = mv && m.taken
+  val result = SlicedExecute.finish(y, io.byteWindow)
+  val redirect = yv && result.taken && result.cause === Cause.none
   val kill = redirect || stop
   val wb = io.retire(0)
   wb.valid := mv && !stop && !waitMem
@@ -49,14 +50,17 @@ class RiscvCycle extends Module {
       Cause.instructionAccess -> m.pc, Cause.breakpoint -> m.pc, Cause.ecall -> 0.U))
   }
 
-  // Issue reads the RF with a single MEM bypass. An EX producer cannot
-  // supply an operand until it reaches MEM. Invalid payloads may change.
+  // EX2 has priority over an older MEM producer of the same name.
+  // A load in either execute stage must wait for the acknowledged data.
+  // No result travels through a bypass mux and EX1 on the same edge.
   val op = Scalar.decode(packetPc, d)
-  def read(rs: UInt): UInt =
-    Mux(mv && m.rd =/= 0.U && m.rd === rs, wb.data, registers(rs))
+  def read(rs: UInt): UInt = {
+    val old = Mux(mv && m.rd =/= 0.U && m.rd === rs, wb.data, registers(rs))
+    Mux(yv && y.op.writes && y.op.dec.rd === rs, result.data, old)
+  }
   val early = xv && x.op.writes && op.reads(x.op.dec.rd)
   val late = yv && y.op.writes && op.reads(y.op.dec.rd)
-  val hazard = early || late
+  val hazard = early || (late && y.op.c.memRead)
   val loadUse = (early && x.op.c.memRead) || (late && y.op.c.memRead)
   val stall = filled && hazard
   val issue = filled && !stall && !waitMem && !kill && !halted
@@ -65,9 +69,9 @@ class RiscvCycle extends Module {
     (halted || stop) -> Block.stop, waitMem -> Block.waitMem, redirect -> Block.redirect,
     !filled -> Block.fill, loadUse -> Block.loadUse, hazard -> Block.raw))
 
-  val result = SlicedExecute.finish(y, io.byteWindow)
   when(!waitMem) {
-    mv := yv && !kill
+    // A redirect must itself reach MEM. An older exception cancels it.
+    mv := yv && !stop
     yv := xv && !kill
     y := SlicedExecute.start(x.op, x.a, x.b)
     m := result
@@ -80,7 +84,7 @@ class RiscvCycle extends Module {
       packetPc := fetchPc
     }
     when(kill) {
-      fetchPc := m.target
+      fetchPc := result.target
       filled := false.B
     }.elsewhen(!stall && !halted) {
       fetchPc := fetchPc + 4.U

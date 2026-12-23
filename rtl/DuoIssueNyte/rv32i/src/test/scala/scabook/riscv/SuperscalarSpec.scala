@@ -17,7 +17,16 @@ class SuperscalarSpec extends AnyFlatSpec {
   val configs = (1 to 4).map(w => (w, false)) :+ (1, true)
   for ((width, staged) <- configs) it should s"retire the oldest legal prefix at width $width (staged=$staged)" in {
     simulate(new InOrder(width, staged)) { dut =>
-      val io = dut.io
+      exercise(width, staged, dut.io, dut.reset, dut.clock)
+    }
+  }
+  it should "preserve precise exceptions and bypasses in the partitioned scalar" in {
+    simulate(new RiscvCycle) { dut =>
+      exercise(1, true, dut.io, dut.reset, dut.clock)
+    }
+  }
+
+  private def exercise(width: Int, staged: Boolean, io: CoreIO, reset: Reset, clock: Clock): Unit = {
       io.byteWindow.poke(false.B)
       def high(x: Bool): Boolean = x.peek().litToBoolean
       def value(x: UInt): Long = x.peek().litValue.toLong
@@ -32,9 +41,9 @@ class SuperscalarSpec extends AnyFlatSpec {
         stores.clear()
         groups.clear()
         reasons.clear()
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
+        reset.poke(true.B)
+        clock.step(2)
+        reset.poke(false.B)
         var delay = 3
         var held = Option.empty[(Long, Long, Long)]
         var cycles = 0
@@ -68,7 +77,7 @@ class SuperscalarSpec extends AnyFlatSpec {
             i
           }.toList
           if (pcs.nonEmpty) groups += pcs
-          dut.clock.step()
+          clock.step()
           cycles += 1
         }
         io.halted.expect(true.B)
@@ -79,7 +88,7 @@ class SuperscalarSpec extends AnyFlatSpec {
         for (_ <- 0 until 3) {
           io.mem.valid.expect(false.B)
           io.retire.foreach(_.valid.expect(false.B))
-          dut.clock.step()
+          clock.step()
         }
       }
 
@@ -164,6 +173,5 @@ class SuperscalarSpec extends AnyFlatSpec {
       io.byteWindow.poke(true.B)
       run(Seq(0x02900093L, 0x001021a3L, 0x00302103L, ebreak), 3, 3, base + 12)
       assert(stores.toList == List(41L) && writes.toList == List(1 -> 41L, 2 -> 41L))
-    }
   }
 }
