@@ -16,14 +16,14 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep|retimed|drain|fusion|fusion2)
+  deep|retimed|drain|fusion|fusion2|indexed)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     if [[ $name != deep ]]; then rtl+="/$name"; fi
-    if [[ $name == drain || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == drain || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
     if [[ $name == fusion || $name == fusion2 ]]; then flags+=" -DD7_FUSION"; fi
     ;;
   specu|unified|early|combined|balanced)
@@ -52,6 +52,12 @@ case "$width" in
 esac
 obj="$sim/build/${name}_obj"
 mkdir -p "$obj"
+if [[ $name == indexed ]]; then
+  # A single internal observation, with no changes to the mapped port list.
+  printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "indexedRetired"' > "$obj/indexed.vlt"
+  opt+=("$obj/indexed.vlt")
+  flags+=" -DD7_INDEXED"
+fi
 verilator --cc --build -j 4 "${opt[@]}" --top-module "$top" --prefix VScalar -I"$rtl" \
   --Mdir "$obj" "$rtl/$top.sv" -CFLAGS "-std=c++17 $flags" \
   --exe "$sim/issue_sim.cpp" "$sim/elf_loader.cpp" "$sim/memory.cpp"
