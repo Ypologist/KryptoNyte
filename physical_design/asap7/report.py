@@ -120,6 +120,7 @@ if __name__ == "__main__":
                         help="include the staged width-one datapath")
     parser.add_argument("--cycle", action="store_true", help="include partitioned scalar")
     parser.add_argument("--drain", action="store_true", help="include registered DeepNyte recovery")
+    parser.add_argument("--trials", action="store_true", help="include the eight intermediate cycle-budget experiments")
     args = parser.parse_args()
     cores = CORES + (["balanced"] if args.balanced else [])
     if args.retimed:
@@ -130,6 +131,8 @@ if __name__ == "__main__":
         cores.append("cycle")
     if args.drain:
         cores.append("drain")
+    if args.trials:
+        cores.extend("cycle1 cycle2 drain1 drain2 drain3 drain4 drain5 drain6".split())
     area = areas(args.liberty, args.lef)
     rates = ipc(args.study, cores) if args.study else {}
     rows = [row(args.directory / name, area, rates) for name in SCALARS + cores]
