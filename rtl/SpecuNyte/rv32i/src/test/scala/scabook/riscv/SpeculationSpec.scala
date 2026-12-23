@@ -218,6 +218,21 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
       ), 3, 3, base + 12, wrongPath = Set(1, 2), forbiddenAddresses = Set(0L))
       assert(redirect.committed == Vector(0) && redirect.requests.isEmpty)
 
+      if (width == 4) {
+        // A predicted-sequential branch in lane two kills a fault in lane
+        // three. The target must read the younger of the prefix's two WAWs.
+        val prefix = run(Seq(0x00100093L, 0x00200093L, 0x00000463L, illegal,
+          0x00108113L, stop), 5, 3, base + 20, wrongPath = Set(3))
+        assert(prefix.writes == Vector(1 -> 1L, 1 -> 2L, 2 -> 3L))
+
+        // The closest store is a byte write. An earlier same-row word
+        // store must never satisfy this wider load through the bypass.
+        val alias = run(Seq(0x00002023L, 0x00000023L, load, stop),
+          3, 3, base + 12, requestDelay = 3, data = 0L)
+        assert(alias.requests == Vector(0L -> 15L, 0L -> 1L, 0L -> 0L))
+        assert(alias.writes == Vector(1 -> 0L))
+      }
+
       // A misaligned taken jump reports its target and suppresses its suffix.
       run(Seq(0x00000163L, store), 0, 0, base + 2, forbiddenAddresses = Set(0L))
     }
