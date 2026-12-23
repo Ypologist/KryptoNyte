@@ -134,3 +134,5 @@ I/O circuitry and system power. The flops and their local internal
 power remain in the mapped design. No extrapolation to the whole suite,
 energy-efficiency ranking on other workloads, or claim about silicon
 follows from these two examples.
+
+See the [measured batches, stage budgets and pilot results](RESULTS.md).
