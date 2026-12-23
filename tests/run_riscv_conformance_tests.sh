@@ -24,6 +24,7 @@ ARCH_TEST_LAYOUT=""
 AVAILABLE_PROCESSORS=(
   "deepnyte|deepnyte|sim/build_issue_sim.sh|deep_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep|i"
   "retimed|deepnyte|sim/build_issue_sim.sh|retimed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/retimed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep retimed|i"
+  "drain|deepnyte|sim/build_issue_sim.sh|drain_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/drain/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep drain|i"
   "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
   "unified|specunyte|sim/build_issue_sim.sh|unified_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/unified/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl unified|i"
   "early|specunyte|sim/build_issue_sim.sh|early_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/early/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl early|i"
@@ -310,7 +311,7 @@ if [[ "$DUT_NAME" == "deepnyte" ]]; then
   ISSUE_MODEL=DeepNyte
   RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
   export ISSUE_WIDTH=deep
-  if [[ "$PROCESSOR" == retimed ]]; then ISSUE_WIDTH=retimed; fi
+  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == drain ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
   rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
 elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte

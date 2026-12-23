@@ -9,7 +9,9 @@ import chisel3.util._
   */
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
-                  balanced: Boolean = false, retimed: Boolean = false) {
+                  balanced: Boolean = false, retimed: Boolean = false,
+                  drain: Boolean = false) {
+  require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
   require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
   require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
   require(!(unified || early) || width == 2, "Issue/recovery controls use the two-wide window")
@@ -146,6 +148,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
 
   // In-order commit. Allow a prefix of the head row, stopping at the first
   // incomplete operation, second memory access, redirect or exception.
+  // On a miss/fault, retire the legal prefix now and clean up next
+  // cycle. No subsequent unit may commit or touch the external port
+  // during cleanup. In-flight speculative work is then discarded.
+  val recovering = if (drain) Some(RegInit(false.B)) else None
+  val stopping = if (drain) Some(RegInit(false.B)) else None
+  val cleanup = recovering.getOrElse(false.B) || stopping.getOrElse(false.B)
   val active = lanes.map(i => live(i)(head))
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
@@ -160,7 +168,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val oldNames = Wire(lanesOf(UInt(phys.W)))
   val retiringLoads = Wire(lanesOf(UInt(phys.W)))
   val nextMap = WireDefault(committed)
-  var prefix: Bool = true.B
+  var prefix: Bool = if (drain) !cleanup else true.B
   var seenMemory: Bool = false.B
   for (i <- lanes) {
     val b = bank(i)
@@ -175,7 +183,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       (!r.memory || (!seenMemory && (b.forwarded || (io.mem.ready && !io.mem.error))))
     miss(i) := accept(i) && b.miss
     when(fault(i)) {
-      halted := true.B
+      if (!drain) halted := true.B
       trap.pc := r.pc
       trap.cause := Mux(except, r.cause, Mux(r.load, Cause.loadAccess, Cause.storeAccess))
       trap.tval := Mux(except, r.tval, r.data)
@@ -215,15 +223,25 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     io.retire(i).valid := (first +& i.U) < width.U && records(first + i.U).valid
   }
   pop := count =/= 0.U && prefix
-  val commitRedirect = !early.B && miss.asUInt.orR
-  val fullFlush = commitRedirect || fault.asUInt.orR
+  if (drain) {
+    recovering.get := miss.asUInt.orR
+    stopping.get := fault.asUInt.orR
+    when(stopping.get) { halted := true.B }
+    when(cleanup) {
+      assert(!io.mem.valid && !accept.asUInt.orR && !pop)
+      assert(!fault.asUInt.orR && !miss.asUInt.orR)
+    }
+  }
+  val commitRedirect = recovering.getOrElse(!early.B && miss.asUInt.orR)
+  val fullFlush = if (drain) cleanup else commitRedirect || fault.asUInt.orR
   val repair = WireDefault(false.B)
   val cut = WireDefault(0.U(slotBits.W))
   val correctedPc = WireDefault(0.U(32.W))
   val redirect = commitRedirect || repair
   val flush = fullFlush || repair
-  val recoveryPc = if (early) correctedPc else Mux1H(miss, bank.map(b =>
+  val restart = Mux1H(miss, bank.map(b =>
     Mux(b.result.taken, b.result.target, b.result.pc + 4.U)))
+  val recoveryPc = if (early) correctedPc else if (drain) RegNext(restart) else restart
 
   // An execution redirect truncates a circular prefix, including the
   // redirecting instruction. A fault at the head always wins.
@@ -378,8 +396,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val allocated = allocation.reduce(_ | _)
   free := (free & ~allocated) | released
   when(fullFlush) {
-    speculative := nextMap
-    free := ~usedNext
+    speculative := (if (drain) committed else nextMap)
+    free := (if (drain) ~used else ~usedNext)
   }
 
   // Dispatch records the exact youngest preceding store, even if its
@@ -481,7 +499,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val a = RegEnable(prf(read.u.a), reading)
     val b = RegEnable(prf(read.u.b), reading)
     val executing = RegNext(reading && retain(location(read, i)), false.B)
-    val result = Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed)
+    // Carry the schedule tag through both arithmetic halves. A stale
+    // partial result cannot survive recovery and target a reused ROB row.
+    val (finishOp, finishing, result) = if (drain) {
+      val partial = RegNext(SlicedExecute.start(x.u.decoded.op, a, b))
+      val atFinish = RegNext(x)
+      val valid = RegNext(executing && !cleanup, false.B)
+      (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
+    } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed))
     if (balanced) {
       // Form the inclusive circular prefix in register read. Retirement
       // can remove its oldest row at the edge, but cannot pass this op.
@@ -511,13 +536,13 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         assert(error || taken === result.taken)
       }
     }
-    ex(i) := x
+    ex(i) := finishOp
     exResult(i) := result
-    exValid(i) := executing
-    wbValid(i) := executing && retain(location(x, i))
-    when(executing) {
+    exValid(i) := finishing
+    wbValid(i) := finishing && retain(location(finishOp, i))
+    when(finishing) {
       results(i) := result
-      atWb(i) := x
+      atWb(i) := finishOp
     }
     val added = Mux(push && dispatchMask(i), UIntToOH(tail, rows), 0.U)
     val removed = Mux(accept(i), UIntToOH(head, rows), 0.U)

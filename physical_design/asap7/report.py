@@ -119,6 +119,7 @@ if __name__ == "__main__":
     parser.add_argument("--staged", action="store_true",
                         help="include the staged width-one datapath")
     parser.add_argument("--cycle", action="store_true", help="include partitioned scalar")
+    parser.add_argument("--drain", action="store_true", help="include registered DeepNyte recovery")
     args = parser.parse_args()
     cores = CORES + (["balanced"] if args.balanced else [])
     if args.retimed:
@@ -127,6 +128,8 @@ if __name__ == "__main__":
         cores.append("staged")
     if args.cycle:
         cores.append("cycle")
+    if args.drain:
+        cores.append("drain")
     area = areas(args.liberty, args.lef)
     rates = ipc(args.study, cores) if args.study else {}
     rows = [row(args.directory / name, area, rates) for name in SCALARS + cores]

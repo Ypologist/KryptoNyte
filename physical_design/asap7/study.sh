@@ -52,3 +52,6 @@ fi
 if [[ -n ${CYCLE:-} ]]; then
   run cycle RiscvCycle "$CYCLE"
 fi
+if [[ -n ${DRAIN:-} ]]; then
+  run drain RiscvSpeculative "$DRAIN"
+fi

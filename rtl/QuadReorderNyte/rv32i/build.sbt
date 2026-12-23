@@ -15,7 +15,7 @@ Compile / unmanagedSources ++= {
   val src = repo / "textbook" / "rv32i" / "src" / "main" / "scala" / "scabook" / "riscv"
   val duo = repo / "rtl" / "DuoIssueNyte" / "rv32i" / "src" / "main" / "scala" / "scabook" / "riscv"
   Seq("RiscvConstants", "RiscvDecoder", "RiscvImmGen", "RiscvALU").map(n => src / (n + ".scala")) ++
-    Seq("Scalar", "RiscvSuperscalar2Way").map(n => duo / (n + ".scala"))
+    Seq("Scalar", "RiscvSuperscalar2Way", "SlicedExecute").map(n => duo / (n + ".scala"))
 }
 
 val specu = settingKey[File]("Shared two-wide sources")
