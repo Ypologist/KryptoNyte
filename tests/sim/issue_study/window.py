@@ -1,0 +1,31 @@
+"""Compare the speculative window with the exact images and streams from the width gate."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+import sys
+from measure import manifest, out, run
+
+baseline = json.loads((out / "measurements.json").read_text())
+if len(manifest) != 22 or set(manifest) != set(baseline):
+    raise ValueError("Run the complete width study before the reorder comparison")
+
+config = sys.argv[1]
+width = {"specu": 2}[config]
+results = {}
+with ThreadPoolExecutor(max_workers=int(os.environ.get("JOBS", 4))) as pool:
+    jobs = {pool.submit(run, name, width, config + "_sim"): name
+            for name in sorted(manifest, key=lambda n: -manifest[n]["retired"])}
+    for future in as_completed(jobs):
+        name = jobs[future]
+        row = future.result()
+        for key in ("trace", "retired", "result", "branches", "taken", "jumps", "loads", "stores"):
+            if row[key] != baseline[name]["1"][key]:
+                raise ValueError(f"{name} disagrees with in-order retirement on {key}")
+        if row["recoveries"] != row["redirects"] or row["peakIssue"] > width:
+            raise ValueError(f"Inconsistent redirect or issue events in {name}")
+        results[name] = row
+        print(name, row["cycles"], row["retired"], row["bypass"], row["trace"][:12], flush=True)
+if not any(row["bypass"] for row in results.values()):
+    raise ValueError("No independent instruction passed a waiting older instruction")
+(out / f"{config}.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
+print("Verified all 22 speculative images and retirement streams.")
