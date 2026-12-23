@@ -27,6 +27,7 @@ AVAILABLE_PROCESSORS=(
   "unified|specunyte|sim/build_issue_sim.sh|unified_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/unified/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl unified|i"
   "early|specunyte|sim/build_issue_sim.sh|early_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/early/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl early|i"
   "combined|specunyte|sim/build_issue_sim.sh|combined_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/combined/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl combined|i"
+  "balanced|specunyte|sim/build_issue_sim.sh|balanced_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/balanced/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl balanced|i"
   "pair32|quadreordernyte|sim/build_issue_sim.sh|pair32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/pair32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad pair32|i"
   "quad32|quadreordernyte|sim/build_issue_sim.sh|quad32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad32|i"
   "quad64|quadreordernyte|sim/build_issue_sim.sh|quad64_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad64/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad64|i"
@@ -284,6 +285,8 @@ RISCOF_CMD=()
 if [[ -x "$VENV_BIN/python3" ]] && "$VENV_BIN/python3" -c "import riscof.cli" >/dev/null 2>&1; then
   RISCOF_CMD=("$VENV_BIN/python3" -m riscof.cli)
 elif command -v riscof >/dev/null 2>&1; then
+  # The console script omits the working directory needed by sibling DUT adapters.
+  export PYTHONPATH="$SCRIPT_DIR/riscof${PYTHONPATH:+:$PYTHONPATH}"
   RISCOF_CMD=(riscof)
 else
   echo "riscof CLI not found. Run 'uv sync' from the repository root, then retry." >&2

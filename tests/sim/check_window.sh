@@ -8,7 +8,7 @@ subdir=
 case "$name" in
   deep) model=DeepNyte; processor=deepnyte; width=4 ;;
   specu) model=SpecuNyte; processor=specunyte; width=2 ;;
-  unified|early|combined)
+  unified|early|combined|balanced)
     model=SpecuNyte
     processor=$name
     width=2
