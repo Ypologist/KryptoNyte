@@ -91,3 +91,10 @@ See [registered writes and parallel commit qualification](../../../physical_desi
 See [D7 call fusion](../../../physical_design/asap7/FUSION.md) for the
 optional `fusion` and `fusion2` generators, precise link retirement, measured
 call opportunities and the cost of the additional completion write.
+
+## Reusing the address of an indexed load
+
+The separate [indexed experiment](../../../physical_design/asap7/INDEXED.md)
+keeps both retirement points and skips a dependent issue grant for a
+same-packet ADD followed by a zero-displacement load. Compare with
+`drain`. Call fusion stays off in both.
