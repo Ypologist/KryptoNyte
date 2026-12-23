@@ -195,13 +195,34 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           9, 3, base + 36, requestDelay = 11, orderedConsumers = 4)
         assert(packed.writes == (1 to 9).map(i => i -> (if (i <= 5) 40L + i else 37L + i)))
 
-        // The older load and the misprediction retire on the same edge.
+        // A load retires before the miss (on the same edge in retimed).
         // The registered write must survive the squash. Neither the
         // wrong-path exception nor its store may reach the interface.
         val squash = run(Seq(load, 0x00000663L, illegal, store, 0x00108113L, stop),
           5, 3, base + 20, requestDelay = 9, wrongPath = Set(2, 3))
         assert(squash.redirects == Vector(4) && squash.requests == Vector(0L -> 0L))
         assert(squash.writes == Vector(1 -> 41L, 2 -> 42L))
+      }
+
+      if (config.drain) {
+        // A late load fault follows a committed prefix. A younger branch
+        // would take the wrong path if allowed to retire during cleanup.
+        val partialFault = run(Seq(0x00700113L, load, 0x00000663L, store, illegal, stop),
+          1, 5, 0, errorAt = 0, requestDelay = 9)
+        assert(partialFault.writes == Vector(2 -> 7L) && partialFault.redirects.isEmpty)
+        assert(partialFault.requests == Vector(0L -> 0L) && partialFault.stores.isEmpty)
+
+        // Three head wraps. Each WAW supersedes a still-live name.
+        // The first dependent pair must read the last writer twice.
+        val chain = (1 to 96).map(i => (i.toLong << 20) | 0x93L)
+        val wraps = run(chain ++ Seq(0x00108133L, 0x002101b3L, stop), 98, 3, base + 392)
+        assert(wraps.writes == chain.indices.map(i => 1 -> (i + 1L)) ++ Seq(2 -> 192L, 3 -> 384L))
+        assert(wraps.requests.isEmpty)
+
+        // Acknowledging one store must not suppress or repeat another.
+        val split = run(Seq(0x00700093L, store, 0x00102223L, store, stop),
+          2, 7, 4, errorAt = 1, requestDelay = 6)
+        assert(split.requests == Vector(0L -> 15L, 4L -> 15L) && split.stores == Vector(7L))
       }
 
       // Reclaim and recycle more names than fit in any tested PRF. Branches
