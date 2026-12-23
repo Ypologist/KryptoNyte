@@ -37,6 +37,7 @@ AVAILABLE_PROCESSORS=(
   "issue3|duoissuenyte|sim/build_issue_sim.sh|issue3_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/3/RiscvSuperscalar3Way.sv|runMain scabook.riscv.GenerateIssue 3|i"
   "issue4|duoissuenyte|sim/build_issue_sim.sh|issue4_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/4/RiscvSuperscalar4Way.sv|runMain scabook.riscv.GenerateIssue 4|i"
   "singleissue|duoissuenyte|sim/build_issue_sim.sh|issue1_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/1/RiscvSingleIssue.sv|runMain scabook.riscv.GenerateIssue 1|i"
+  "staged|duoissuenyte|sim/build_issue_sim.sh|issuestaged_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/staged/RiscvStagedIssue.sv|runMain scabook.riscv.GenerateStaged|i"
   "octonyte|octonyte|sim/build_octonyte_sim.sh|octonyte_sim|octonyte/octonyte_isa.yaml|octonyte/octonyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/OctoNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family OctoNyte --core-variant rv32i --cosimulate|i"
   "tetranyte|tetranyte|sim/build_tetranyte_sim.sh|tetranyte_sim|tetranyte/tetranyte_isa.yaml|tetranyte/tetranyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/TetraNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family TetraNyte --core-variant rv32i --cosimulate|i"
   "tetranyte-im|tetranyte_im|sim/build_tetranyte_im_sim.sh|tetranyte_im_sim|tetranyte_im/tetranyte_im_isa.yaml|tetranyte_im/tetranyte_im_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/TetraNyteRV32IMCore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family TetraNyte --core-variant rv32im --cosimulate|im"
@@ -330,6 +331,7 @@ elif [[ "$DUT_NAME" == "duoissuenyte" ]]; then
   ISSUE_MODEL=DuoIssueNyte
   RTL_PROJECT="$RTL_PROJECT/DuoIssueNyte/rv32i"
   export ISSUE_WIDTH="${RTL_GEN_TASK##* }"
+  if [[ "$PROCESSOR" == staged ]]; then ISSUE_WIDTH=staged; fi
   rm -rf "$SCRIPT_DIR/sim/build/issue${ISSUE_WIDTH}_obj"
 else
   rm -rf "$SCRIPT_DIR/sim/build/${DUT_NAME}_obj"

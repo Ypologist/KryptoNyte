@@ -14,8 +14,9 @@ class SuperscalarSpec extends AnyFlatSpec {
   private val lw = 0x00002103L // lw x2,0(x0)
   private val nop = 0x13L
 
-  for (width <- 1 to 4) it should s"issue and retire the oldest legal prefix at width $width" in {
-    simulate(new InOrder(width)) { dut =>
+  val configs = (1 to 4).map(w => (w, false)) :+ (1, true)
+  for ((width, staged) <- configs) it should s"retire the oldest legal prefix at width $width (staged=$staged)" in {
+    simulate(new InOrder(width, staged)) { dut =>
       val io = dut.io
       io.byteWindow.poke(false.B)
       def high(x: Bool): Boolean = x.peek().litToBoolean
@@ -80,6 +81,21 @@ class SuperscalarSpec extends AnyFlatSpec {
           io.retire.foreach(_.valid.expect(false.B))
           dut.clock.step()
         }
+      }
+
+      if (staged) {
+        // The newest producer supplies both operands. A faulting store
+        // must still report its effective address, even under a wait.
+        run(Seq(0x00500093L, 0x00108093L, 0x00108133L, 0x00212423L, sw),
+          3, 7, 20, memError = true)
+        assert(writes.toList == List(1 -> 5L, 1 -> 6L, 2 -> 12L) && stores.isEmpty)
+        // A bypassed indirect target clears bit zero and skips a
+        // store with an injected fetch fault. An unaligned target instead traps precisely.
+        run(Seq(0x00000097L, 0x01108093L, 0x00008167L, sw, ebreak),
+          4, 3, base + 16, fetchError = 3, skipped = Set(3))
+        assert(writes.last == (2 -> (base + 12)) && stores.isEmpty)
+        run(Seq(0x00300093L, 0x00008167L, sw), 1, 0, 2)
+        assert(writes.toList == List(1 -> 3L) && stores.isEmpty)
       }
 
       // Fill the entire window and test every partial slide length.

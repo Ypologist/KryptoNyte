@@ -46,8 +46,8 @@ int main(int argc, char** argv) try {
       execution << "cycle entries head issue_tag issue_pc bypass_older mem commit_pc\n";
 #endif
     }
-    else if (key == "--wait-cycles") maxWait = std::stoul(argv[i]);
 #endif
+    else if (key == "--wait-cycles") maxWait = std::stoul(argv[i]);
     else if (key == "--signature") signature = argv[i];
     else if (key == "--trace") trace = argv[i];
     else if (key == "--log") log = argv[i];
