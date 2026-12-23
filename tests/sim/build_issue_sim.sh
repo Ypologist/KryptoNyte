@@ -5,7 +5,15 @@ width=${ISSUE_WIDTH:-2}
 name="issue${width}"
 rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
 flags="-DISSUE_WIDTH=$width"
+opt=()
 case "$width" in
+  specu)
+    opt=(-MAKEFLAGS "OPT_FAST=-O3")
+    top=RiscvSpeculative
+    name=specu
+    flags="-DISSUE_WIDTH=2 -DSPECULATIVE"
+    rtl="$sim/../../rtl/SpecuNyte/rv32i/generated"
+    ;;
   ooo)
     top=RiscvOutOfOrder
     name=reorder
@@ -18,7 +26,7 @@ case "$width" in
 esac
 obj="$sim/build/${name}_obj"
 mkdir -p "$obj"
-verilator --cc --build -j 4 --top-module "$top" --prefix VScalar -I"$rtl" \
+verilator --cc --build -j 4 "${opt[@]}" --top-module "$top" --prefix VScalar -I"$rtl" \
   --Mdir "$obj" "$rtl/$top.sv" -CFLAGS "-std=c++17 $flags" \
   --exe "$sim/issue_sim.cpp" "$sim/elf_loader.cpp" "$sim/memory.cpp"
 cp "$obj/VScalar" "$obj/${name}_sim"

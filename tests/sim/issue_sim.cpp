@@ -4,6 +4,7 @@
 #include "elf_loader.h"
 #include "issue_study/cache.h"
 #include <vector>
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -25,7 +26,7 @@ int main(int argc, char** argv) try {
   std::string elf, signature, trace, log, binary;
   uint32_t tohost = 0;
   unsigned maxWait = 0;
-#ifdef REORDER
+#if defined(REORDER) || defined(SPECULATIVE)
   std::ofstream execution;
 #endif
   uint64_t limit = 1000000;
@@ -35,11 +36,15 @@ int main(int argc, char** argv) try {
     if (key == "--elf") elf = argv[i];
     else if (key == "--bin") binary = argv[i];
     else if (key == "--tohost") tohost = std::stoul(argv[i], nullptr, 0);
-#ifdef REORDER
+#if defined(REORDER) || defined(SPECULATIVE)
     else if (key == "--execution") {
       execution.open(argv[i]);
       if (!execution) throw std::runtime_error("cannot open execution log");
+#ifdef SPECULATIVE
+      execution << "cycle rows pending issue_mask issue_pcs allocated freed bypass mem forwarded redirect retire_pcs\n";
+#else
       execution << "cycle entries head issue_tag issue_pc bypass_older mem commit_pc\n";
+#endif
     }
     else if (key == "--wait-cycles") maxWait = std::stoul(argv[i]);
 #endif
@@ -111,6 +116,11 @@ int main(int argc, char** argv) try {
 #ifdef REORDER
   uint64_t outOfOrder = 0;
 #endif
+#ifdef SPECULATIVE
+  uint64_t robFull = 0, prfFull = 0, contention = 0, bypass = 0, memConflict = 0, forwarded = 0;
+  uint64_t pending = 0, occupied = 0, issued = 0, peakIssue = 0, predictedTaken = 0;
+  uint64_t recovering = 0, recoveryBubbles = 0, recoveries = 0, allocations = 0, releases = 0;
+#endif
   std::array<uint64_t, 10> blocks{};
   for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
     FETCH(0);
@@ -164,6 +174,49 @@ int main(int argc, char** argv) try {
       , SLOT(3)
 #endif
     };
+#ifdef SPECULATIVE
+    robFull += cpu.events_blockedRob;
+    prfFull += cpu.events_blockedPrf;
+    contention += cpu.events_contention;
+    bypass += cpu.events_bypass;
+    memConflict += cpu.events_memoryConflict;
+    forwarded += cpu.events_forwarded;
+    pending += cpu.events_pending;
+    occupied += cpu.events_occupiedRows;
+    issued += cpu.io_issued;
+    peakIssue = std::max(peakIssue, uint64_t(cpu.io_issued));
+    predictedTaken += cpu.events_predictedTaken;
+    allocations += cpu.events_allocated;
+    releases += cpu.events_freed;
+    if (recovering && slots[0].valid) {
+      recoveryBubbles += cycle - recovering - 1;
+      ++recoveries;
+      recovering = 0;
+    }
+    if (cpu.events_redirect) recovering = cycle;
+    if (execution.is_open()) {
+      const uint32_t pcs[] = {cpu.events_issuePc_0, cpu.events_issuePc_1
+#if ISSUE_WIDTH == 4
+        , cpu.events_issuePc_2, cpu.events_issuePc_3
+#endif
+      };
+      execution << std::dec << cycle << ' ' << unsigned(cpu.events_occupiedRows)
+                << ' ' << unsigned(cpu.events_pending) << ' ' << unsigned(cpu.events_issueMask) << ' ';
+      for (unsigned i = 0; i < ISSUE_WIDTH; ++i) {
+        if (cpu.events_issueMask & (1u << i)) execution << std::hex << pcs[i];
+        else execution << '-';
+        if (i + 1 != ISSUE_WIDTH) execution << ',';
+      }
+      execution << std::dec << ' ' << unsigned(cpu.events_allocated) << ' ' << unsigned(cpu.events_freed)
+                << ' ' << unsigned(cpu.events_bypass) << ' '
+                << (!cpu.io_mem_valid ? "-" : transfer ? "ack" : "wait")
+                << ' ' << unsigned(cpu.events_forwarded) << ' ' << unsigned(cpu.events_redirect) << ' ';
+      for (const auto& slot : slots)
+        if (slot.valid) execution << std::hex << slot.pc << ',';
+      if (!slots[0].valid) execution << '-';
+      execution << '\n';
+    }
+#endif
     unsigned n = 0;
     for (const auto& s : slots) {
       if (!s.valid) break;
@@ -177,7 +230,11 @@ int main(int argc, char** argv) try {
       stores += opcode == 0x23;
       if (bench) {
         const bool memory = opcode == 3 || opcode == 0x23;
-        if (memory && (!cpu.io_mem_valid || (opcode == 0x23) != bool(cpu.io_mem_mask)))
+        bool internal = false;
+#ifdef SPECULATIVE
+        internal = opcode == 3 && cpu.events_forwarded;
+#endif
+        if (memory && !internal && (!cpu.io_mem_valid || (opcode == 0x23) != bool(cpu.io_mem_mask)))
           throw std::runtime_error("missing or inconsistent retired memory operation");
         // Stream each complete architectural record to the comparison driver.
         const uint32_t record[] = {s.pc, s.inst, s.rd, s.rd ? s.data : 0,
@@ -224,6 +281,14 @@ int main(int argc, char** argv) try {
       }
 #ifdef REORDER
       out << "outOfOrder=" << outOfOrder << " ";
+#endif
+#ifdef SPECULATIVE
+      out << "robFull=" << robFull << " prfFull=" << prfFull << " contention=" << contention
+          << " bypass=" << bypass << " memConflict=" << memConflict << " forwarded=" << forwarded
+          << " pending=" << pending << " occupiedRows=" << occupied << " issued=" << issued
+          << " peakIssue=" << peakIssue << " predictedTaken=" << predictedTaken
+          << " recoveryBubbles=" << recoveryBubbles << " recoveries=" << recoveries
+          << " allocations=" << allocations << " releases=" << releases << ' ';
 #endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]
