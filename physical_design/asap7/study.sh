@@ -49,3 +49,6 @@ fi
 if [[ -n ${STAGED:-} ]]; then
   run staged RiscvStagedIssue "$STAGED"
 fi
+if [[ -n ${CYCLE:-} ]]; then
+  run cycle RiscvCycle "$CYCLE"
+fi
