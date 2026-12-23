@@ -3,11 +3,13 @@ package scabook.riscv
 
 object SpecuControls {
   val configs = Map(
-    "unified" -> Window(unified = true))
+    "unified" -> Window(unified = true),
+    "early" -> Window(early = true),
+    "combined" -> Window(unified = true, early = true))
 }
 
 object GenerateControl extends App {
-  require(args.length == 1 && SpecuControls.configs.contains(args.head), "Expected unified")
+  require(args.length == 1 && SpecuControls.configs.contains(args.head), "Expected unified, early or combined")
   val name = args.head
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
     new RiscvSpeculative(SpecuControls.configs(name)), args = Array("--target-dir", s"generated/$name"),

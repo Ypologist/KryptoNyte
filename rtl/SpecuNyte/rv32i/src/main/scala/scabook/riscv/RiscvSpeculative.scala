@@ -8,8 +8,8 @@ import chisel3.util._
   * and LSQ retain packet order even when both grants come from one bank.
   */
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
-                  deep: Boolean = false, unified: Boolean = false) {
-  require(!unified || width == 2, "Issue/recovery controls use the two-wide window")
+                  deep: Boolean = false, unified: Boolean = false, early: Boolean = false) {
+  require(!(unified || early) || width == 2, "Issue/recovery controls use the two-wide window")
   require(isPow2(width) && width >= 2 && width <= 4)
   require(isPow2(entries) && entries >= 4 * width && extraRegisters >= 0)
   require(!deep || width == 4)
@@ -70,7 +70,8 @@ class Events(p: Window) extends Bundle {
 class ControlEvents(p: Window) extends Bundle {
   val excessReady = Bool()
   val imbalanced = Bool()
-  val sameBank = Bool()
+  val sameBank = if (p.unified) Some(Bool()) else None
+  val retained = if (p.early) Some(UInt((p.slotBits + 1).W)) else None
   val retiringMiss = Bool()
 }
 
@@ -78,7 +79,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   import p._
   val io = IO(new CoreIO(width))
   val events = IO(Output(new Events(p)))
-  val control = if (unified) Some(IO(Output(new ControlEvents(p)))) else None
+  val control = if (unified || early) Some(IO(Output(new ControlEvents(p)))) else None
   private val lanes = 0 until width
   private val rowsRange = 0 until rows
   def lanesOf[T <: Data](gen: => T): Vec[T] = Vec(width, gen)
@@ -187,7 +188,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val portLoad = write && r.load && !b.forwarded
     retiringLoads(i) := bit(b.dest, portLoad)
     when(portLoad) { prf(b.dest) := readData }
-    prefix = prefix && (!active(i) || (accept(i) && !b.miss))
+    // An EX-corrected row already ends at the branch. Allow that row
+    // to pop normally without initiating a second redirect at commit.
+    prefix = prefix && (!active(i) || (accept(i) && (early.B || !b.miss)))
     seenMemory = seenMemory || request(i)
   }
   // Pack a partially retired row for the common Chapter 19 trace interface.
@@ -197,10 +200,23 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     io.retire(i).valid := (first +& i.U) < width.U && records(first + i.U).valid
   }
   val pop = count =/= 0.U && prefix
-  val redirect = miss.asUInt.orR
-  val flush = redirect || fault.asUInt.orR
-  val recoveryPc = Mux1H(miss, bank.map(b =>
+  val commitRedirect = !early.B && miss.asUInt.orR
+  val fullFlush = commitRedirect || fault.asUInt.orR
+  val repair = WireDefault(false.B)
+  val cut = WireDefault(0.U(slotBits.W))
+  val correctedPc = WireDefault(0.U(32.W))
+  val redirect = commitRedirect || repair
+  val flush = fullFlush || repair
+  val recoveryPc = if (early) correctedPc else Mux1H(miss, bank.map(b =>
     Mux(b.result.taken, b.result.target, b.result.pc + 4.U)))
+
+  // An execution redirect truncates a circular prefix, including the
+  // redirecting instruction. A fault at the head always wins.
+  val startSlot = slot(head, 0)
+  def age(tag: UInt): UInt = tag - startSlot
+  def retain(tag: UInt): Bool =
+    if (early) !fullFlush && (!repair || age(tag) <= age(cut)) else !fullFlush
+  val keep = lanes.map(i => bits(rowsRange.map(r => retain(slot(r.U(rowBits.W), i)))))
   val released = oldNames.reduce(_ | _)
   val usedNext = (used | newNames.reduce(_ | _)) & ~released
   committed := nextMap
@@ -331,7 +347,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   when(advance) { dispatch := renamed }
   val allocated = allocation.reduce(_ | _)
   free := (free & ~allocated) | released
-  when(flush) {
+  when(fullFlush) {
     speculative := nextMap
     free := ~usedNext
   }
@@ -411,11 +427,17 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // Same-bank pressure is observable even when both grants can use it.
     e.excessReady := PopCount(ready.asUInt) > width.U
     e.imbalanced := !flush && contended.asUInt.orR && !ready.map(_.orR).reduce(_ && _)
-    e.sameBank := issue.asUInt.andR && location(scheduled(0), 0)(0) === location(scheduled(1), 1)(0)
+    e.sameBank.foreach(_ := issue.asUInt.andR &&
+      location(scheduled(0), 0)(0) === location(scheduled(1), 1)(0))
     e.retiringMiss := miss.asUInt.orR
     if (unified) assert(flush || PopCount(issue) === Mux(e.excessReady, width.U, PopCount(ready.asUInt)))
   }
 
+  val ex = Wire(lanesOf(new Scheduled(p)))
+  val exResult = Wire(lanesOf(new Result))
+  val exValid = Wire(lanesOf(Bool()))
+  val wbLive = lanes.map(i => wbValid(i) && retain(location(atWb(i), i)))
+  val survivors = Wire(lanesOf(UInt(rows.W)))
   for (i <- lanes) {
     events.issuePc(i) := scheduled(i).u.decoded.op.pc
     // Register read, execute and writeback use independent valid bits.
@@ -424,9 +446,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val x = RegEnable(read, reading)
     val a = RegEnable(prf(read.u.a), reading)
     val b = RegEnable(prf(read.u.b), reading)
-    val executing = RegNext(reading && !flush, false.B)
+    val executing = RegNext(reading && retain(location(read, i)), false.B)
     val result = Scalar.execute(x.u.decoded.op, a, b, io.byteWindow)
-    wbValid(i) := executing && !flush
+    ex(i) := x
+    exResult(i) := result
+    exValid(i) := executing
+    wbValid(i) := executing && retain(location(x, i))
     when(executing) {
       results(i) := result
       atWb(i) := x
@@ -437,11 +462,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // into the same completion bank. The rows are necessarily distinct.
     val finished = lanes.map { j =>
       val home = atWb(j).origin.map(_ === i.U).getOrElse((i == j).B)
-      Mux(wbValid(j) && home, UIntToOH(atWb(j).row, rows), 0.U(rows.W))
+      Mux(wbLive(j) && home, UIntToOH(atWb(j).row, rows), 0.U(rows.W))
     }.reduce(_ | _)
-    live(i) := Mux(flush, 0.U, (live(i) & ~removed) | added)
-    pending(i) := Mux(flush, 0.U, (pending(i) & ~granted(i)) | added)
-    complete(i) := Mux(flush, 0.U, (complete(i) & ~removed) | finished)
+    survivors(i) := live(i) & ~removed & keep(i)
+    live(i) := survivors(i) | added
+    pending(i) := (pending(i) & ~granted(i) & keep(i)) | added
+    complete(i) := (complete(i) & ~removed & keep(i)) | finished
     assert((pending(i) & ~live(i)) === 0.U && (complete(i) & ~live(i)) === 0.U)
     assert((finished & ~live(i)) === 0.U)
   }
@@ -456,7 +482,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val w = atWb(i)
     val r = results(i)
     val same = (0 until i).map { j =>
-      wbValid(j) && results(j).store && results(j).cause === Cause.none &&
+      wbLive(j) && results(j).store && results(j).cause === Cause.none &&
         atWb(j).row === w.row && w.precedingStore === location(atWb(j), j)
     }
     val port = io.mem.valid && mem.store && w.precedingStore === portTag
@@ -475,27 +501,84 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     entry.miss := w.u.decoded.predicted =/= r.taken
     entry.forwarded := hit
     entry.value := Mux(hit, extract, r.data)
-    val write = wbValid(i) && !flush && r.rd =/= 0.U && (!r.load || hit)
+    val write = wbLive(i) && r.rd =/= 0.U && (!r.load || hit)
     if (unified) {
       for (j <- lanes) {
-        when(wbValid(i) && !flush && w.origin.get === j.U) { completion(j)(w.row) := entry }
+        when(wbLive(i) && w.origin.get === j.U) { completion(j)(w.row) := entry }
       }
     } else {
-      when(wbValid(i) && !flush) { completion(i)(w.row) := entry }
+      when(wbLive(i)) { completion(i)(w.row) := entry }
     }
     when(write) { prf(w.u.dest) := entry.value }
     woken(i) := bit(w.u.dest, write)
   }
   val wake = woken.reduce(_ | _) | retiringLoads.reduce(_ | _)
-  busy := Mux(flush, 0.U, (busy & ~wake) | allocated)
+  busy := Mux(fullFlush, 0.U, (busy & ~wake) | allocated)
   when(push) { tail := tail + 1.U }
   when(pop) { head := head + 1.U }
   when(push =/= pop) { count := Mux(push, count + 1.U, count - 1.U) }
-  when(flush) {
+  when(fullFlush) {
     head := 0.U
     tail := 0.U
     count := 0.U
     lastStore := 0.U
+  }
+
+  if (early) {
+    // Among simultaneous faults and misses, only the oldest may redirect.
+    // Keep a discovered exception as a barrier until it traps or an older
+    // misprediction squashes it. An unresolved older branch may still win
+    // on a later cycle. No branch trains the predictor until retirement.
+    val known = RegInit(0.U(entries.W))
+    val tags = lanes.map(i => location(ex(i), i))
+    def positions(qualify: Int => Bool): UInt = lanes.map { i =>
+      Mux(exValid(i) && qualify(i), UIntToOH(tags(i), entries), 0.U(entries.W))
+    }.reduce(_ | _)
+    val errors = known | positions(i => exResult(i).cause =/= Cause.none)
+    val misses = positions(i => exResult(i).cause === Cause.none &&
+      ex(i).u.decoded.predicted =/= exResult(i).taken)
+    cut := oldest(errors | misses, startSlot)
+    repair := !fullFlush && misses(cut)
+    val winner = lanes.map(i => exValid(i) && tags(i) === cut)
+    val branch = Mux1H(winner, exResult)
+    correctedPc := Mux(branch.taken, branch.target, branch.pc + 4.U)
+    known := errors & bits(rowsRange.flatMap(r => lanes.map(i => keep(i)(r))))
+
+    // At dispatch the speculative map describes exactly this packet.
+    // A lane-zero redirect undoes the second writer, even on a WAW.
+    val maps = Mem(rows, Vec(32, UInt(tagBits.W)))
+    val suffix = Mem(rows, UInt((5 + tagBits).W))
+    val names = Reg(Vec(rows, lanesOf(UInt(tagBits.W))))
+    when(push) {
+      maps(tail) := speculative
+      val u = dispatch(1)
+      val rd = Mux(dispatchMask(1) && u.decoded.op.writes, u.decoded.op.dec.rd, 0.U)
+      suffix(tail) := Cat(rd, u.old)
+      names(tail) := VecInit(dispatch.map(_.dest))
+    }
+    val row = cut(slotBits - 1, 1)
+    val undo = suffix(row)
+    val rd = undo(4 + tagBits, tagBits)
+    val restored = WireDefault(maps(row))
+    when(!cut(0) && rd =/= 0.U) { restored(rd) := undo(tagBits - 1, 0) }
+
+    // Recompute ownership after concurrent retirement. A saved free list
+    // would lose names released since dispatch. Preserve unfinished writers
+    // and any same-cycle wakeups in the surviving prefix.
+    val retained = rowsRange.flatMap { r =>
+      lanes.map(i => bit(names(r)(i), survivors(i)(r) && names(r)(i) =/= 0.U))
+    }.reduce(_ | _)
+    control.get.retained.get := PopCount(retained)
+    when(repair) {
+      assert(PopCount(winner) === 1.U && (usedNext & retained) === 0.U)
+      assert((age(cut) >> 1) < count)
+      speculative := restored
+      free := ~(usedNext | retained)
+      busy := busy & ~wake & retained
+      tail := row + 1.U
+      count := (row - head) +& 1.U - pop.asUInt
+      lastStore := Mux1H(winner, ex.map(_.precedingStore))
+    }
   }
 
   events.occupiedRows := count
