@@ -63,6 +63,10 @@ class RiscvZmmulSpec extends AnyFlatSpec {
     emit(mul(13, 1, 13, 0))   // immediately consume the load in rs2
     emit(addi(14, 13, 1))
     emit(sw(14, 0, 28))       // expected 43
+    emit(mul(15, 8, 8, 0))    // low word of 0xffffffff squared wraps to 1
+    emit(mul(16, 12, 2, 1))   // high word of INT_MIN * 7 is -4
+    emit(sw(15, 0, 32))
+    emit(sw(16, 0, 36))
     emit(Halt)
 
     words.zipWithIndex.map { case (inst, i) => (Base + i * 4L) -> inst }.toMap
@@ -88,9 +92,10 @@ class RiscvZmmulSpec extends AnyFlatSpec {
 
         val stores = mutable.ArrayBuffer.empty[(Long, Long)]
         var loadUseStalls = 0
+        val products = mutable.ArrayBuffer.empty[Long]
         var rawStalls = 0
         var cycles = 0
-        while (cycles < 180 && stores.length < 7) {
+        while (cycles < 180 && stores.length < 9) {
           val pc = dut.io.imem.addr.peek().litValue.toLong
           dut.io.imem.inst.poke(instructions.getOrElse(pc, Halt).U)
 
@@ -98,6 +103,11 @@ class RiscvZmmulSpec extends AnyFlatSpec {
           val memAddr = dut.io.dmem.addr.peek().litValue.toLong
           dut.io.dmem.readData.poke((if (memRead && memAddr == 64L) 7L else 0L).U)
 
+          if (dut.io.instRetired.peek().litToBoolean &&
+              (dut.io.inst.peek().litValue.toLong & 0xfe00007fL) == 0x02000033L) {
+            assert(dut.io.regWrite.peek().litToBoolean)
+            products += dut.io.aluOut.peek().litValue.toLong
+          }
           if (dut.io.isLoadUseStall.peek().litToBoolean) loadUseStalls += 1
           if (dut.io.isRawStall.peek().litToBoolean) rawStalls += 1
           if (dut.io.dmem.memWrite.peek().litToBoolean) {
@@ -112,8 +122,10 @@ class RiscvZmmulSpec extends AnyFlatSpec {
         assert(cycles < 180, "program did not reach all expected stores")
         assert(stores.toList == List(
           (0L, 43L), (4L, 43L), (8L, 43L),
-          (16L, 1L), (20L, 0xfffffffeL), (24L, 0xfffffffeL), (28L, 43L)
+          (16L, 1L), (20L, 0xfffffffeL), (24L, 0xfffffffeL), (28L, 43L),
+          (32L, 1L), (36L, 0xfffffffcL)
         ))
+        assert(products.toList == List(42L, 42L, 42L, 1L, 0xfffffffeL, 0xfffffffeL, 42L, 1L, 0xfffffffcL))
         assert(loadUseStalls == (if (forwarding) 1 else 0),
           s"expected one load-use stall only with forwarding, saw $loadUseStalls")
         assert(if (forwarding) rawStalls == 0 else rawStalls > 0,
