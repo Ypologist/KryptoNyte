@@ -12,7 +12,14 @@ case "${1:-}" in
   *) echo "Supply the speculative build name" >&2; exit 1 ;;
 esac
 export TOP=RiscvSpeculative
-out="$PWD/../build/study/synth-$1"
+# Preserve the established ABC flow. A second, fixed mapper isolates
+# structural path changes without a potentially long equivalence sweep.
+case "${2:-}" in
+  "") flow=; script= ;;
+  --direct) flow=preview-; script="-script \"$PWD/window.abc\"" ;;
+  *) echo "Expected an optional --direct" >&2; exit 1 ;;
+esac
+out="$PWD/../build/study/synth-${flow}$1"
 mkdir -p "$out"
 export NETLIST="$out/netlist.v"
 (
@@ -22,7 +29,7 @@ export NETLIST="$out/netlist.v"
     hierarchy -check -top $TOP
     synth -top $TOP -flatten -noabc
     dfflibmap -liberty \"$LIBERTY\"
-    abc -constr \"$constraints\" -D 10000 -liberty \"$LIBERTY\"
+    abc $script -constr \"$constraints\" -D 10000 -liberty \"$LIBERTY\"
     clean
     stat -liberty \"$LIBERTY\"
     write_verilog -simple-lhs -noattr -noexpr -nodec \"$NETLIST\"
@@ -34,11 +41,18 @@ sta -no_init -exit timing.tcl > "$out/sta.log" 2>&1
 if grep -E '^Error:|No paths found' "$out/sta.log"; then exit 1; fi
 if grep -q '^Warning:' "$out/sta.log"; then
   [[ ( $1 == specu || $1 == pair32 ) && $(grep -c '^Warning:' "$out/sta.log") == 1 ]]
-  grep -Fx 'Warning: There are 4 unconstrained endpoints.' "$out/sta.log"
-  for pin in events_allocated events_freed events_predictedTaken io_issued; do
-    grep -Fx "  ${pin}[2]" "$out/sta.log"
-    grep -Fx "  assign ${pin}[2] = 1'h0;" "$NETLIST"
-  done
+  # The two ABC scripts prove different subsets of the two-wide count
+  # high bits constant. Check every reported endpoint and its actual tie.
+  pins=$(sed -n '/^Warning: There .*unconstrained endpoint/,/^Overall setup path/{ /^  /p; }' "$out/sta.log")
+  count=$(grep -c '^  ' <<<"$pins")
+  grep -Fx "Warning: There are $count unconstrained endpoints." "$out/sta.log"
+  while read -r pin; do
+    case "$pin" in
+      'events_allocated[2]'|'events_freed[2]'|'events_predictedTaken[2]'|'io_issued[2]') ;;
+      *) echo "Unexpected unconstrained endpoint $pin" >&2; exit 1 ;;
+    esac
+    grep -Fx "  assign $pin = 1'h0;" "$NETLIST"
+  done <<<"$pins"
 fi
 grep -E 'Warning:|Startpoint:|Endpoint:|worst slack' "$out/sta.log"
 grep -E 'Number of cells:|Chip area' "$out/map.log"
