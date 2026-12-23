@@ -16,6 +16,8 @@ class RiscvCycle extends Module {
   val registers = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
   val x = Reg(new Operands)
   val xv = RegInit(false.B)
+  val y = Reg(new PartialResult)
+  val yv = RegInit(false.B)
   val m = Reg(new Result)
   val mv = RegInit(false.B)
   val halted = RegInit(false.B)
@@ -52,17 +54,22 @@ class RiscvCycle extends Module {
   val op = Scalar.decode(packetPc, d)
   def read(rs: UInt): UInt =
     Mux(mv && m.rd =/= 0.U && m.rd === rs, wb.data, registers(rs))
-  val hazard = xv && x.op.writes && op.reads(x.op.dec.rd)
+  val early = xv && x.op.writes && op.reads(x.op.dec.rd)
+  val late = yv && y.op.writes && op.reads(y.op.dec.rd)
+  val hazard = early || late
+  val loadUse = (early && x.op.c.memRead) || (late && y.op.c.memRead)
   val stall = filled && hazard
   val issue = filled && !stall && !waitMem && !kill && !halted
   io.issued := issue
   io.block := MuxCase(Block.full, Seq(
     (halted || stop) -> Block.stop, waitMem -> Block.waitMem, redirect -> Block.redirect,
-    !filled -> Block.fill, (hazard && x.op.c.memRead) -> Block.loadUse, hazard -> Block.raw))
+    !filled -> Block.fill, loadUse -> Block.loadUse, hazard -> Block.raw))
 
-  val result = Scalar.execute(x.op, x.a, x.b, io.byteWindow, parallel = true)
+  val result = SlicedExecute.finish(y, io.byteWindow)
   when(!waitMem) {
-    mv := xv && !kill
+    mv := yv && !kill
+    yv := xv && !kill
+    y := SlicedExecute.start(x.op, x.a, x.b)
     m := result
     xv := issue
     x.op := op
@@ -81,7 +88,7 @@ class RiscvCycle extends Module {
     }
   }
   assert(registers(0) === 0.U)
-  assert(!halted || (!mv && !xv))
+  assert(!halted || (!mv && !yv && !xv))
 }
 
 object GenerateCycle extends App {
