@@ -121,8 +121,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // (memory, redirect or trap) ends the packet. Its successors can be
   // reconsidered only after the terminal operation leaves the live set.
   val terminal = if (drain) Some(lanes.map(_ => Reg(Vec(rows, Bool())))) else None
+  // A fault-free branch cannot need the memory handshake. Preclassify
+  // it alongside the head read, while the row is still speculative.
+  // Only the live retirement prefix may authorize training.
+  val plan = if (drain) Some(lanes.map(i => completion(i)(head))) else None
+  val trainable = plan.map(_.map { entry =>
+    val r = entry.result
+    RegNext(r.inst(6, 0) === RiscvOpcodes.BRANCH && r.cause === Cause.none, false.B)
+  })
   val (bank, done) = if (drain) {
-    val snapshot = lanes.map(i => RegNext(completion(i)(head)))
+    val snapshot = plan.get.map(entry => RegNext(entry))
     val stops = lanes.map(i => live(i)(head) && (!complete(i)(head) || terminal.get(i)(head)))
     val eligible = lanes.map(i =>
       RegNext(live(i)(head) && complete(i)(head) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
@@ -465,9 +473,13 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // One row spans at most four distinct counter indices. Compute
     // saturating successors in place instead of reading the table
     // through four 64:1 muxes and broadcasting the result back.
+    val train = lanes.map { i =>
+      val enable = active(i) && done(i) && trainable.get(i)
+      assert(enable === (accept(i) && records(i).inst(6, 0) === RiscvOpcodes.BRANCH))
+      enable
+    }
     for (j <- 0 until 64) {
-      val update = lanes.map(i => accept(i) && records(i).inst(6, 0) === RiscvOpcodes.BRANCH &&
-        records(i).pc(7, 2) === j.U)
+      val update = lanes.map(i => train(i) && records(i).pc(7, 2) === j.U)
       val cnt = counters(j)
       val taken = Mux1H(update, records.map(_.taken))
       when(update.reduce(_ || _)) {
