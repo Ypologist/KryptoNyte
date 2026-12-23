@@ -83,3 +83,5 @@ ports. Unused two-wide counter bits must be tied low if OpenSTA reports
 them as unconstrained. A clock estimate multiplied by measured IPC gives
 a pre-layout throughput estimate. It excludes routing, a clock tree and
 external memory timing.
+
+See [registered writes and parallel commit qualification](../../../physical_design/asap7/RETIMING.md) for the optional `retimed` setting and its matched timing and execution tests.
