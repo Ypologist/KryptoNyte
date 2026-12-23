@@ -220,7 +220,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     newNames(i) := bit(b.dest, write)
     oldNames(i) := bit(b.old, write)
     when(write) { nextMap(r.rd) := b.dest }
-    val portLoad = write && r.load && !b.forwarded
+    val portLoad = write && r.load && (if (drain) true.B else !b.forwarded)
     retiringLoads(i) := bit(b.dest, portLoad)
     if (!retimed) { when(portLoad) { prf(b.dest) := readData } }
     // An EX-corrected row already ends at the branch. Allow that row
@@ -370,13 +370,22 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val addr = pc + (4 * i).U
     // Predict from the registered packet. A predicted transfer discards
     // one sequential fetch. Keep counters and the update point unchanged.
-    val predPc = if (drain) fPc(i) else addr
-    val inst = if (drain) fWord(i).inst else io.fetch(i).inst
+    val inst = io.fetch(i).inst
     val jal = inst(6, 0) === RiscvOpcodes.JAL
     val branch = inst(6, 0) === RiscvOpcodes.BRANCH
     fetchMask(i) := sequential
-    predict(i) := sequential && (if (drain) fMask(i) else true.B) && (jal || (branch && counters(predPc(7, 2))(1)))
-    target(i) := predPc + Mux(jal, RiscvImmGen.immJ(inst), RiscvImmGen.immB(inst))
+    val direction = jal || (branch && counters(addr(7, 2))(1))
+    val displacement = Mux(jal, RiscvImmGen.immJ(inst), RiscvImmGen.immB(inst))
+    if (drain) {
+      // Sample each lane's prediction and immediate in IF. Prioritize
+      // the lanes only after the counter read. No counter retraining.
+      val offset = RegEnable(displacement, advance)
+      predict(i) := sequential && fMask(i) && fTaken(i)
+      target(i) := fPc(i) + offset
+    } else {
+      predict(i) := sequential && direction
+      target(i) := addr + displacement
+    }
     sequential = sequential && !predict(i)
     val r = records(i)
     val idx = r.pc(7, 2)
@@ -388,7 +397,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     when(advance) {
       fPc(i) := addr
       fWord(i) := io.fetch(i)
-      fTaken(i) := predict(i)
+      fTaken(i) := (if (drain) direction else predict(i))
       d(i).op := decoded
       d(i).predicted := (if (drain) predict(i) else fTaken(i))
     }
@@ -484,7 +493,28 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     contended(i) := PopCount(ready(i)) > 1.U
   }
   val granted = Wire(lanesOf(UInt(rows.W)))
-  if (unified) {
+  if (drain) {
+    // Keep a local thermometer code for circular priority. Both
+    // searches run in parallel and a single one-hot grant reads data.
+    val suffix = RegInit((~0.U(rows.W)).asUInt)
+    when(pop) { suffix := Mux(suffix(rows-2), (suffix << 1)(rows-1, 0), ~0.U(rows.W)) }
+    when(cleanup) { suffix := ~0.U(rows.W) }
+    assert(suffix === (~0.U(rows.W) << head)(rows-1, 0))
+    def select(mask: UInt): UInt = {
+      val upper = mask & suffix
+      Mux(upper.orR, PriorityEncoderOH(upper), PriorityEncoderOH(mask))
+    }
+    for (i <- lanes) {
+      val one = select(ready(i))
+      issue(i) := ready(i).orR && !cleanup
+      scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
+      skipped(i) := issue(i) && one =/= select(pending(i))
+      granted(i) := one
+      when(issue(i)) {
+        assert(PopCount(one) === 1.U && scheduled(i).row === oldest(ready(i), head))
+      }
+    }
+  } else if (unified) {
     // Both ports can read either queue, including two different rows
     // from the same queue. Remove the first grant before choosing again.
     def interleave(m: Vec[UInt]) = bits(rowsRange.flatMap(r => lanes.map(i => m(i)(r))))
@@ -531,10 +561,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val fastMiss = if (balanced) Some(Wire(lanesOf(Bool()))) else None
   val wbLive = lanes.map(i => wbValid(i) && retain(location(atWb(i), i)))
   val survivors = Wire(lanesOf(UInt(rows.W)))
+  val announce = if (drain) Some(Wire(lanesOf(UInt(phys.W)))) else None
   for (i <- lanes) {
     events.issuePc(i) := scheduled(i).u.decoded.op.pc
     // Register read, execute and writeback use independent valid bits.
-    val read = RegEnable(scheduled(i), issue(i))
+    val read = if (drain) RegNext(scheduled(i)) else RegEnable(scheduled(i), issue(i))
     val reading = RegNext(issue(i), false.B)
     val x = RegEnable(read, reading)
     val a = RegEnable(prf(read.u.a), reading)
@@ -543,7 +574,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // Carry the schedule tag through both arithmetic halves. A stale
     // partial result cannot survive recovery and target a reused ROB row.
     val (finishOp, finishing, result) = if (drain) {
-      val partial = RegNext(SlicedExecute.start(x.u.decoded.op, a, b))
+      // A fixed-latency ALU instruction can promise its WB value two
+      // edges in advance. During EX2 sample readiness, during WB grant,
+      // then read the file after the physical write. Loads never promise.
+      val op = x.u.decoded.op
+      announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead && !cleanup)
+      val partial = RegNext(SlicedExecute.start(op, a, b))
       val atFinish = RegNext(x)
       val valid = RegNext(executing && !cleanup, false.B)
       (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
@@ -674,9 +710,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     }
     if (retimed) writeData.get(i) := entry.value
     else { when(write) { prf(w.u.dest) := entry.value } }
-    woken(i) := bit(w.u.dest, write)
+    woken(i) := bit(w.u.dest, if (drain) write && !r.load else write)
   }
-  if (retimed) {
+  if (drain) {
+    val loads = retiringLoads.reduce(_ | _)
+    val loadValue = Mux1H(retiringLoads.map(_.orR), records.map(_.data))
+    val enables = woken.toSeq :+ RegNext(loads, 0.U(phys.W))
+    val data = results.map(_.data).toSeq :+ RegNext(loadValue)
+    // Unresolved promises are canceled by cleanup. Check the exact mask
+    // at WB, including simultaneous four-lane writes and back-to-back WAWs.
+    val due = RegNext(announce.get.asUInt, 0.U)
+    val expected = RegNext(Mux(cleanup, 0.U, due), 0.U)
+    when(!cleanup) { assert(expected === woken.asUInt) }
+    for (q <- 1 until phys) {
+      val writers = enables.map(_(q))
+      assert(PopCount(writers) <= 1.U)
+      when(writers.reduce(_ || _)) { prf(q) := Mux1H(writers, data) }
+    }
+  } else if (retimed) {
     // Wake at WB, grant in the following cycle, read one cycle later.
     // The physical write at the grant edge is visible to that read.
     // Capture a retiring external load independently: it can commit
@@ -691,7 +742,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       when(writers.reduce(_ || _)) { prf(q) := Mux1H(writers, data) }
     }
   }
-  val wake = woken.reduce(_ | _) | retiringLoads.reduce(_ | _)
+  val wake = announce.getOrElse(woken).reduce(_ | _) | retiringLoads.reduce(_ | _)
   busy := Mux(fullFlush, 0.U, (busy & ~wake) | allocated)
   when(push) { tail := tail + 1.U }
   when(pop) { head := head + 1.U }
