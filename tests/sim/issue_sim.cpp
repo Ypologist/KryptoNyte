@@ -6,6 +6,7 @@
 #include <vector>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -30,6 +31,10 @@ int main(int argc, char** argv) try {
   std::ofstream execution;
 #endif
   uint64_t limit = 1000000;
+#ifdef REGISTERED_RECOVERY
+  const bool trackCalls = std::getenv("D7_CALL_COUNTS") != nullptr;
+  uint64_t fetchEdges = 0, fusedCalls = 0;
+#endif
   for (int i = 1; i < argc; ++i) {
     std::string key(argv[i]);
     if (++i == argc) throw std::runtime_error("missing value for " + key);
@@ -179,6 +184,12 @@ int main(int argc, char** argv) try {
     };
 #ifdef SPECULATIVE
     robFull += cpu.events_blockedRob;
+#ifdef REGISTERED_RECOVERY
+    // D7 asserts advance == !blockedRob && !blockedPrf && !halted.
+    // A recovery overrides that advance. Count real fetch opportunities,
+    // including speculative packets subsequently discarded by prediction.
+    fetchEdges += !cpu.events_blockedRob && !cpu.events_blockedPrf && !cpu.events_redirect;
+#endif
     prfFull += cpu.events_blockedPrf;
     contention += cpu.events_contention;
     bypass += cpu.events_bypass;
@@ -244,6 +255,18 @@ int main(int argc, char** argv) try {
       if (events.is_open()) events << std::dec << cycle << ' ' << n << ' ' << std::hex
         << s.pc << ' ' << s.inst << ' ' << s.rd << ' ' << (s.rd ? s.data : 0) << '\n';
       unsigned opcode = s.inst & 0x7f;
+#ifdef D7_FUSION
+      // The core asserts the equivalence in BOTH directions. A single
+      // commit group never crosses rows and every eligible pair within
+      // one row commits together. Never infer fusion across cycles.
+      if (n && (s.inst & 0x707f) == 0x67) {
+        const auto& u = slots[n - 1];
+        const unsigned link = u.inst >> 7 & 31, op = u.inst & 127;
+        if ((op == 0x17 || op == 0x37) && (link == 1 || link == 5) &&
+            u.pc + 4 == s.pc && s.rd == link && (s.inst >> 15 & 31) == link)
+          ++fusedCalls;
+      }
+#endif
       branches += opcode == 0x63;
       taken += opcode == 0x63 && s.taken;
       jumps += opcode == 0x6f || opcode == 0x67;
@@ -314,6 +337,11 @@ int main(int argc, char** argv) try {
           << " peakIssue=" << peakIssue << " predictedTaken=" << predictedTaken
           << " recoveryBubbles=" << recoveryBubbles << " recoveries=" << recoveries
           << " allocations=" << allocations << " releases=" << releases << ' ';
+#endif
+#ifdef REGISTERED_RECOVERY
+      if (trackCalls)
+        out << "fetchEdges=" << fetchEdges << " fusedCalls=" << fusedCalls
+            << " macros=" << retired - fusedCalls << ' ';
 #endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]
