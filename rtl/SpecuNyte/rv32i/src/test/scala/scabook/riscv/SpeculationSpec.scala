@@ -48,6 +48,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         wrongPath: Set[Int] = Set.empty,
         requestDelay: Int = 0,
         orderedConsumers: Int = 0,
+        requirePrfStall: Boolean = false,
+        requireRobStall: Boolean = false,
         data: Long = 41L,
         watchWaitIssue: Boolean = false,
         forbiddenAddresses: Set[Long] = Set.empty
@@ -60,6 +62,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         var pending = Option.empty[(Long, Long, Long)]
         var delay = requestDelay
         var outstanding = 0L
+        var prfStalls = 0
+        var robStalls = 0
         val grants = Array.fill(width)(ArrayBuffer.empty[Int])
 
         io.byteWindow.poke(false.B)
@@ -103,6 +107,10 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           // keeps only the architectural map (including this cycle's prefix).
           val e = dut.events
           val allocated = value(e.allocated)
+          if (high(e.blockedPrf)) prfStalls += 1
+          if (high(e.blockedRob)) robStalls += 1
+          if (high(e.blockedPrf) || high(e.blockedRob))
+            assert(allocated == 0, "allocated a second time while the packet was held")
           assert(outstanding + allocated <= dut.p.phys - 32)
           outstanding += allocated - value(e.freed)
           assert(outstanding >= 0)
@@ -133,6 +141,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         for (lane <- 0 until width if orderedConsumers > 0)
           assert(grants(lane).toVector == (1 to orderedConsumers).filter(_ % width == lane).toVector,
             "simultaneously awakened consumers must issue oldest first in each bank")
+        if (requirePrfStall) assert(prfStalls >= 8)
+        if (requireRobStall) assert(robStalls >= 8)
         io.halted.expect(true.B)
         io.trap.pc.expect((base + 4L * faultAt).U)
         io.trap.cause.expect(cause.U)
@@ -231,6 +241,18 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           3, 3, base + 12, requestDelay = 3, data = 0L)
         assert(alias.requests == Vector(0L -> 15L, 0L -> 1L, 0L -> 0L))
         assert(alias.writes == Vector(1 -> 0L))
+      }
+
+      if (config.deep) {
+        // Block the head port long enough to exhaust names, then rows.
+        // An operand in the last packet reads the last writer after refill.
+        val changes = (1 to 63).map(i => (i.toLong << 20) | 0x113L)
+        val dense = Seq(load) ++ changes ++ Seq(0x00110193L, stop)
+        val full = run(dense, 65, 3, base + 260, requestDelay = 40, requirePrfStall = true)
+        assert(full.writes == Vector(1 -> 41L) ++ (1L to 63L).map(i => 2 -> i) ++ Vector(3 -> 64L))
+        val sparse = Seq(load) ++ Seq.fill(39)(0x13L) ++ Seq(0x00108113L, stop)
+        val rows = run(sparse, 41, 3, base + 164, requestDelay = 40, requireRobStall = true)
+        assert(rows.writes == Vector(1 -> 41L, 2 -> 42L))
       }
 
       // A misaligned taken jump reports its target and suppresses its suffix.
