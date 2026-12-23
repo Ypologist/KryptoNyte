@@ -5,9 +5,11 @@ import chisel3._
 import chisel3.util._
 
 /** Each fetch packet occupies one ROB row. The scheduler, completion RAM
-  * and LSQ are banked by packet lane. A bank issues its oldest ready op.
+  * and LSQ retain packet order even when both grants come from one bank.
   */
-case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0, deep: Boolean = false) {
+case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
+                  deep: Boolean = false, unified: Boolean = false) {
+  require(!unified || width == 2, "Issue/recovery controls use the two-wide window")
   require(isPow2(width) && width >= 2 && width <= 4)
   require(isPow2(entries) && entries >= 4 * width && extraRegisters >= 0)
   require(!deep || width == 4)
@@ -35,6 +37,7 @@ class Scheduled(p: Window) extends Bundle {
   val u = new Renamed(p)
   val row = UInt(p.rowBits.W)
   val precedingStore = UInt(p.slotBits.W)
+  val origin = if (p.unified) Some(UInt(log2Ceil(p.width).W)) else None
 }
 
 class Completion(p: Window) extends Bundle {
@@ -63,15 +66,29 @@ class Events(p: Window) extends Bundle {
   val freed = UInt(3.W)
 }
 
+/** Control-only outputs keep existing generated interfaces unchanged. */
+class ControlEvents(p: Window) extends Bundle {
+  val excessReady = Bool()
+  val imbalanced = Bool()
+  val sameBank = Bool()
+  val retiringMiss = Bool()
+}
+
 class RiscvSpeculative(val p: Window = Window()) extends Module {
   import p._
   val io = IO(new CoreIO(width))
   val events = IO(Output(new Events(p)))
+  val control = if (unified) Some(IO(Output(new ControlEvents(p)))) else None
   private val lanes = 0 until width
   private val rowsRange = 0 until rows
   def lanesOf[T <: Data](gen: => T): Vec[T] = Vec(width, gen)
   def bits(xs: Seq[Bool]): UInt = VecInit(xs).asUInt
   def slot(row: UInt, lane: Int): UInt = Cat(row, lane.U(log2Ceil(width).W))
+
+  def location(op: Scheduled, port: Int): UInt = op.origin match {
+    case Some(lane) => Cat(op.row, lane)
+    case None => slot(op.row, port)
+  }
 
   val halted = RegInit(false.B)
   val trap = RegInit(0.U.asTypeOf(new Trap))
@@ -331,20 +348,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val results = Reg(lanesOf(new Result))
   val wbValid = RegInit(VecInit(lanes.map(_ => false.B)))
   val woken = Wire(lanesOf(UInt(phys.W)))
-  val atOrAfter = (~0.U(rows.W) << head)(rows - 1, 0)
-  def oldest(mask: UInt): UInt = {
-    val suffix = mask & atOrAfter
+  // Packed slot order is (row, packet lane). Entries before the circular
+  // head are younger than every live entry at or after it.
+  def oldest(mask: UInt, start: UInt): UInt = {
+    val suffix = mask & (~0.U(mask.getWidth.W) << start)(mask.getWidth - 1, 0)
     PriorityEncoder(Mux(suffix.orR, suffix, mask))
   }
+  val queues = lanes.map(_ => Mem(rows, new Scheduled(p)))
+  val ready = Wire(lanesOf(UInt(rows.W)))
 
   for (i <- lanes) {
-    val queue = Mem(rows, new Scheduled(p))
+    val queue = queues(i)
     val srcA = Reg(Vec(rows, UInt(tagBits.W)))
     val srcB = Reg(Vec(rows, UInt(tagBits.W)))
     val insert = push && dispatchMask(i)
     val put = Wire(new Scheduled(p))
     put.u := dispatch(i)
     put.row := tail
+    put.origin.foreach(_ := i.U)
     put.precedingStore := previous
     previous = Mux(insert && dispatch(i).decoded.op.c.memWrite, slot(tail, i), previous)
     when(insert) {
@@ -353,15 +374,50 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       srcB(tail) := put.u.b
     }
 
-    // Wakeup/select. One oldest-ready grant per bank; no crossbar stealing.
-    val ready = pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
-    val chosen = oldest(ready)
-    issue(i) := ready.orR && !flush
-    scheduled(i) := queue(chosen)
-    skipped(i) := issue(i) && chosen =/= oldest(pending(i))
-    contended(i) := PopCount(ready) > 1.U
-    events.issuePc(i) := scheduled(i).u.decoded.op.pc
+    ready(i) := pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
+    contended(i) := PopCount(ready(i)) > 1.U
+  }
+  val granted = Wire(lanesOf(UInt(rows.W)))
+  if (unified) {
+    // Both ports can read either queue, including two different rows
+    // from the same queue. Remove the first grant before choosing again.
+    def interleave(m: Vec[UInt]) = bits(rowsRange.flatMap(r => lanes.map(i => m(i)(r))))
+    var eligible = interleave(ready)
+    var waiting = interleave(pending)
+    val start = slot(head, 0)
+    for (i <- lanes) {
+      val chosen = oldest(eligible, start)
+      val row = chosen(slotBits - 1, 1)
+      issue(i) := eligible.orR && !flush
+      scheduled(i) := Mux(chosen(0), queues(1)(row), queues(0)(row))
+      skipped(i) := issue(i) && chosen =/= oldest(waiting, start)
+      val pick = Mux(issue(i), UIntToOH(chosen, entries), 0.U)
+      eligible = eligible & ~pick
+      waiting = waiting & ~pick
+    }
+    val picks = interleave(pending) & ~waiting
+    for (i <- lanes) granted(i) := bits(rowsRange.map(r => picks(r * width + i)))
+    assert(!issue(1) || location(scheduled(0), 0) =/= location(scheduled(1), 1))
+  } else {
+    for (i <- lanes) {
+      val chosen = oldest(ready(i), head)
+      issue(i) := ready(i).orR && !flush
+      scheduled(i) := queues(i)(chosen)
+      skipped(i) := issue(i) && chosen =/= oldest(pending(i), head)
+      granted(i) := Mux(issue(i), UIntToOH(chosen, rows), 0.U)
+    }
+  }
+  control.foreach { e =>
+    // Same-bank pressure is observable even when both grants can use it.
+    e.excessReady := PopCount(ready.asUInt) > width.U
+    e.imbalanced := !flush && contended.asUInt.orR && !ready.map(_.orR).reduce(_ && _)
+    e.sameBank := issue.asUInt.andR && location(scheduled(0), 0)(0) === location(scheduled(1), 1)(0)
+    e.retiringMiss := miss.asUInt.orR
+    if (unified) assert(flush || PopCount(issue) === Mux(e.excessReady, width.U, PopCount(ready.asUInt)))
+  }
 
+  for (i <- lanes) {
+    events.issuePc(i) := scheduled(i).u.decoded.op.pc
     // Register read, execute and writeback use independent valid bits.
     val read = RegEnable(scheduled(i), issue(i))
     val reading = RegNext(issue(i), false.B)
@@ -375,12 +431,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       results(i) := result
       atWb(i) := x
     }
-    val added = Mux(insert, UIntToOH(tail, rows), 0.U)
+    val added = Mux(push && dispatchMask(i), UIntToOH(tail, rows), 0.U)
     val removed = Mux(accept(i), UIntToOH(head, rows), 0.U)
-    val granted = Mux(issue(i), UIntToOH(chosen, rows), 0.U)
-    val finished = Mux(wbValid(i), UIntToOH(atWb(i).row, rows), 0.U)
+    // Write both results to their original slots, including two writes
+    // into the same completion bank. The rows are necessarily distinct.
+    val finished = lanes.map { j =>
+      val home = atWb(j).origin.map(_ === i.U).getOrElse((i == j).B)
+      Mux(wbValid(j) && home, UIntToOH(atWb(j).row, rows), 0.U(rows.W))
+    }.reduce(_ | _)
     live(i) := Mux(flush, 0.U, (live(i) & ~removed) | added)
-    pending(i) := Mux(flush, 0.U, (pending(i) & ~granted) | added)
+    pending(i) := Mux(flush, 0.U, (pending(i) & ~granted(i)) | added)
     complete(i) := Mux(flush, 0.U, (complete(i) & ~removed) | finished)
     assert((pending(i) & ~live(i)) === 0.U && (complete(i) & ~live(i)) === 0.U)
     assert((finished & ~live(i)) === 0.U)
@@ -397,7 +457,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val r = results(i)
     val same = (0 until i).map { j =>
       wbValid(j) && results(j).store && results(j).cause === Cause.none &&
-        atWb(j).row === w.row && w.precedingStore === slot(w.row, j)
+        atWb(j).row === w.row && w.precedingStore === location(atWb(j), j)
     }
     val port = io.mem.valid && mem.store && w.precedingStore === portTag
     val source = Mux1H(port +: same, mem +: (0 until i).map(j => results(j)))
@@ -416,7 +476,13 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     entry.forwarded := hit
     entry.value := Mux(hit, extract, r.data)
     val write = wbValid(i) && !flush && r.rd =/= 0.U && (!r.load || hit)
-    when(wbValid(i) && !flush) { completion(i)(w.row) := entry }
+    if (unified) {
+      for (j <- lanes) {
+        when(wbValid(i) && !flush && w.origin.get === j.U) { completion(j)(w.row) := entry }
+      }
+    } else {
+      when(wbValid(i) && !flush) { completion(i)(w.row) := entry }
+    }
     when(write) { prf(w.u.dest) := entry.value }
     woken(i) := bit(w.u.dest, write)
   }
