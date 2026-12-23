@@ -19,7 +19,7 @@ for name in pairs no-relax relax; do
   timeout 30 spike --isa=rv32i --log-commits --log="$p.spike" \
     "+signature=$p.ref" +signature-granularity=4 "$p.elf"
   for wait in 0 6; do
-    for model in drain fusion; do
+    for model in drain fusion fusion2; do
       f="$p.$wait.$model"
       "tests/sim/build/${model}_sim" --elf "$p.elf" --wait-cycles "$wait" \
         --signature "$f.sig" --trace "$f.trace" --execution "$f.exec" --log "$f.log"
