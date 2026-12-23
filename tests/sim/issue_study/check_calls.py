@@ -37,10 +37,17 @@ def compare(folder):
                     if rd != dest or value != want or link != pc+4:
                         raise ValueError(f"{f} lost intermediate state at {addr:x}")
                 if name == "pairs":
-                    # The loop-free fixture avoids ambiguity from repeated invocations.
-                    # The JALR entered directly and the split pair both issue independently.
-                    pcs = {int(pc, 16) for line in Path(f"{f}.exec").read_text().splitlines()[1:]
-                           for pc in line.split()[4].split(",") if pc != "-"}
+                    # A PC can have wrong-path grants before an older JALR
+                    # redirects. Restrict each check to its surviving fetch.
+                    # This fixture never revisits a PC on the correct path.
+                    grants, pcs = set(), set()
+                    for line in Path(f"{f}.exec").read_text().splitlines()[1:]:
+                        fields = line.split()
+                        if fields[10] == "1":
+                            grants.clear()
+                        grants.update(int(pc, 16) for pc in fields[4].split(",") if pc != "-")
+                        pcs.update(int(pc, 16) for pc in fields[11].strip(",").split(",")
+                                   if pc != "-" and int(pc, 16) in grants)
                     for off in (0x6c, 0x8c, 0xb0, 0x14, 0x28, 0x3c, 0x50, 0xac, 0xc8):
                         if 0x80000000+off not in pcs:
                             raise ValueError(f"{f} missing grant at +{off:x}")
