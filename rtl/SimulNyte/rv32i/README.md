@@ -58,7 +58,10 @@ grants. The tradeoff is area for extra storage and control.
 regions for fetch and data respectively. A physical byte is identified
 by the pair (hart, RV32 byte address). The host must use both fields.
 The commit tag covers every valid retirement slot. Each hart starts
-at 0x80000000. Sample only valid requests, retirements and issue lanes.
+at 0x80000000. Fetch is a passive, side-effect-free combinational read.
+There is no fetch-valid pin. D7 ignores unused words internally, including
+when no hart gets a packet. Sample only valid data requests, retirements
+and issue lanes.
 `threads.stopped` and `threads.traps` report independent terminal states.
 `io.halted` means every enabled context has stopped. The aggregate trap
 shows the lowest-numbered stopped hart. `threads.active` is a static
