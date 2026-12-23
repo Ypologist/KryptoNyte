@@ -151,3 +151,30 @@ its own terminal store. Count from cycle one after reset through this
 handshake. Every job must match D7's output, retired instruction count
 and SHA-256 of the full 28-byte architectural records. The one-hart
 machine must also match D7's cycles and selected event counts.
+
+## Read one isolation trace
+
+Run `sbt test` in this project. The trace starts at one after the
+in-flight reset. Issue masks are decimal, one per hart, with bank 0 in
+the low bit. The integer after a retiring hart is its local word index
+from 0x80000000. Redirect and stopped are hart masks.
+
+| Cycle | Issue masks h0,h1,h2,h3 | Retirement | Observation |
+|---:|---|---|---|
+| 13 | 0,0,15,0 | h0 word 0 | Older addi writes x1 = 11 |
+| 14 | 0,0,0,15 | h1 words 0,1 | Taken branch skips word 2 |
+| 15 | 15,0,0,0 | h2 word 0 | Only h1 redirects |
+| 16 | 8,0,2,0 | h3 word 0 | h0 uses lane 3, h2 uses lane 1 |
+| 17 | 2,0,13,0 | none | h0 uses lane 1, h2 uses 0, 2 and 3. The data port waits |
+| 18–23 | varies | none | h3 stopped after a fetch error. h0 still owns the stalled port |
+| 24 | 0,15,0,0 | none | h0 store returns an error, cause 7, PC 0x80000004 |
+| 25 | 0,0,15,0 | h2 word 1 | h2 stores 33 at its local address zero |
+| 27 | 0,15,0,0 | h2 word 2 | h2 reads 33 while h0 and h3 are stopped |
+| 30, 32 | 0,15,0,0 | h1 words 3, 4 respectively | h1 stores and reloads 22 in its own region |
+
+An issue grant is speculative. Faulted or squashed work can occupy a
+lane. The trace shows h0's older instruction surviving and h0's store
+and all its successors absent from architectural retirement. The test
+checks trap metadata, bus ownership, ordered writes and continuing
+retirement after a neighbor stops. It also checks that a persistent
+request never loses four service turns in this trace.

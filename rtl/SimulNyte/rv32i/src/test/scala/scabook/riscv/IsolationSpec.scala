@@ -41,7 +41,8 @@ class IsolationSpec extends AnyFlatSpec {
       var waitCycles = 0
       var mixedIssue = false
       var disjointMasks = true
-      var sawRedirect = false
+      val lost = Array.fill(4, 6)(0)
+      var overlap = false
 
       io.byteWindow.poke(false.B)
       threads.active.poke(15.U)
@@ -67,7 +68,8 @@ class IsolationSpec extends AnyFlatSpec {
         val bits = (value(io.mem.addr), value(io.mem.mask), value(io.mem.wdata))
         val tag = value(threads.commitHart).toInt
         val bus = (bits._1, bits._2, bits._3, tag)
-        if (req && waiting.nonEmpty) {
+        if (waiting.nonEmpty) {
+          assert(req, "request withdrawn before an answer")
           assert(waiting.contains(bus), "shared memory request or hart tag changed during wait")
           waitCycles += 1
         }
@@ -92,11 +94,23 @@ class IsolationSpec extends AnyFlatSpec {
         for (a <- masks.indices; b <- a + 1 until masks.size)
           if ((masks(a) & masks(b)) != 0) disjointMasks = false
         if (masks.count(_ != 0) > 1) mixedIssue = true
-        if (value(threads.redirect) != 0) {
-          sawRedirect = true
-          redirects += value(threads.redirect).toInt -> value(io.fetchPc)
+        // A persistent request cannot lose four successive service turns.
+        // A memory wait consumes no new retirement turn.
+        for (h <- 0 until 4) {
+          val denied = value(threads.denied(h)).toInt
+          val demands = (0 until 4).map(i => (denied & (1 << i)) != 0) ++ Seq(
+            (value(threads.fetchWait) & (1 << h)) != 0,
+            (value(threads.commitWait) & (1 << h)) != 0)
+          for (i <- demands.indices) {
+            if (!demands(i)) lost(h)(i) = 0
+            else if (i != 5 || !delay) lost(h)(i) += 1
+            assert(lost(h)(i) < 4, s"hart $h starved on resource $i")
+          }
         }
+        val redirect = value(threads.redirect).toInt
+        if (redirect != 0) redirects += redirect -> cycle.toLong
         val ch = value(threads.commitHart).toInt
+        val pcIndices = ArrayBuffer.empty[Int]
         var gap = false
         for (lane <- 0 until 4) {
           val wb = io.retire(lane)
@@ -104,8 +118,17 @@ class IsolationSpec extends AnyFlatSpec {
             assert(!gap, "retirement slots must be a packed prefix")
             val n = ix(value(wb.pc))
             committed(ch) += n
+            pcIndices += n
             if (value(wb.rd) != 0) writes(ch) += value(wb.rd).toInt -> value(wb.data)
           } else gap = true
+        }
+        val stopped = value(threads.stopped)
+        if ((stopped & 1) != 0 && ch != 0 && pcIndices.nonEmpty) overlap = true
+        if (didReset) {
+          val busState = if (!req) "-" else if (delay) "wait" else if (tag == 0) "error" else "ack"
+          val stream = if (pcIndices.isEmpty) "-" else s"h$ch:" + pcIndices.mkString(",")
+          println(s"SMT cycle=${cycle-7} masks=${masks.mkString(",")} commit=$stream " +
+            s"bus=$busState redirect=$redirect stopped=$stopped")
         }
         dut.clock.step()
         cycle += 1
@@ -126,7 +149,8 @@ class IsolationSpec extends AnyFlatSpec {
           redirects.clear()
           mixedIssue = false
           disjointMasks = true
-          sawRedirect = false
+          lost.foreach(a => java.util.Arrays.fill(a, 0))
+          overlap = false
           for (h <- 0 until 4) { committed(h).clear(); writes(h).clear() }
           didReset = true
         }
@@ -135,7 +159,10 @@ class IsolationSpec extends AnyFlatSpec {
       assert(cycle < 900, "finite programs failed to drain")
       assert(disjointMasks, "one instruction lane was issued by two harts")
       assert(mixedIssue, "never observed simultaneous issue from different harts")
-      assert(sawRedirect, "hart-local taken branch was not observed")
+      assert(redirects.map(_._1).toSeq == Seq(2), "only hart 1 redirects, exactly once")
+      assert(overlap, "a surviving hart must retire after hart 0 stops")
+      assert(requests.count(_._4 == 0) == 1, "hart 0 must not access the bus after its fault")
+      assert(!requests.exists(_._4 == 3), "fetch fault must suppress all data requests")
       assert(waitCycles >= 6, "delayed store did not remain backpressured")
       assert(committed(0).toSeq == Seq(0), "faulting hart retired past its store fault")
       assert(committed(1).toSeq == Seq(0, 1, 3, 4), "hart 1 stream order or branch squash failed")
