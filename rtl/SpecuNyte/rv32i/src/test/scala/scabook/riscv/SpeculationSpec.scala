@@ -7,7 +7,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Black-box precision and recovery checks for the speculative core. */
-class SpeculationSpec extends AnyFlatSpec {
+class SpeculationSpec extends WindowChecks(Window())
+
+abstract class WindowChecks(config: Window) extends AnyFlatSpec {
   private val base = 0x80000000L
   private val stop = 0x00100073L
   private val illegal = 0xffffffffL
@@ -15,10 +17,10 @@ class SpeculationSpec extends AnyFlatSpec {
   private val store = 0x00102023L      // sw x1,0(x0)
 
   it should "retire only precise prefixes, recover redirects, and keep issuing independent work" in {
-    simulate(new RiscvSpeculative()) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val width = io.retire.length
-      assert(width == 2)
+      assert(width == config.width)
 
       def high(x: Bool): Boolean = x.peek().litToBoolean
       def value(x: UInt): Long = x.peek().litValue.toLong
