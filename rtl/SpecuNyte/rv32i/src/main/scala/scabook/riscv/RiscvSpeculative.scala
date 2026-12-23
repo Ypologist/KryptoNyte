@@ -629,9 +629,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     }
     for (i <- lanes) {
       val one = select(ready(i))
-      val eligible = ready(i).orR && !cleanup
-      link.foreach(_.ready(i) := eligible)
-      issue(i) := link.map(_.grant(i)).getOrElse(eligible)
+      if (shared) {
+        val eligible = ready(i).orR && !cleanup
+        link.get.ready(i) := eligible
+        issue(i) := link.get.grant(i)
+      } else issue(i) := ready(i).orR && !cleanup
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       skipped(i) := issue(i) && one =/= select(pending(i))
       // Losing arbitration must never dequeue an instruction.
@@ -711,13 +713,16 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
       // then read the file after the physical write. Loads never promise.
       val op = x.u.decoded.op
       announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead && !cleanup)
-      val value = link.map(_.result(i)).getOrElse {
+      if (shared) {
+        val atFinish = RegNext(x)
+        val valid = RegNext(executing && !cleanup, false.B)
+        (atFinish, valid, link.get.result(i))
+      } else {
         val partial = RegNext(SlicedExecute.start(op, a, b))
-        SlicedExecute.finish(partial, io.byteWindow)
+        val atFinish = RegNext(x)
+        val valid = RegNext(executing && !cleanup, false.B)
+        (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
       }
-      val atFinish = RegNext(x)
-      val valid = RegNext(executing && !cleanup, false.B)
-      (atFinish, valid, value)
     } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed))
     if (balanced) {
       // Form the inclusive circular prefix in register read. Retirement
