@@ -9,3 +9,6 @@ class DrainSpec extends WindowChecks(DeepWindow.config.copy(retimed = true, drai
 
 class FusionSpec extends WindowChecks(
   DeepWindow.config.copy(retimed = true, drain = true, fusion = true))
+
+class Fusion2Spec extends WindowChecks(
+  DeepWindow.config.copy(retimed = true, drain = true, fusion = true, splitTarget = true))

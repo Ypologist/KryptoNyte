@@ -6,10 +6,13 @@ import chisel3.simulator.EphemeralSimulator._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
-class FusionPrecisionSpec extends AnyFlatSpec {
+class FusionPrecisionSpec extends CallPrecisionChecks(false)
+class Fusion2PrecisionSpec extends CallPrecisionChecks(true)
+
+abstract class CallPrecisionChecks(split: Boolean) extends AnyFlatSpec {
   it should "preserve both link writes or take a precise exception at the original PC" in {
     simulate(new RiscvSpeculative(DeepWindow.config.copy(
-      retimed = true, drain = true, fusion = true))) { dut =>
+      retimed = true, drain = true, fusion = true, splitTarget = split))) { dut =>
       val io = dut.io
       val base = 0x80000000L
       val stop = 0x00100073L
@@ -117,6 +120,59 @@ class FusionPrecisionSpec extends AnyFlatSpec {
       run("faultTarget", 1, 13, badFetch = 5)
       run("olderStoreFault", 5, 13, busError = true)
       run("illegalFunction", 1, 13, illegal = true)
+
+      // An older taken branch kills an already decoded pair. Then a JAL
+      // starts a packet at +0xffc. Its first pair crosses a *natural*
+      // 16-byte boundary but stays in the packet. Check both directions
+      // of carry across bit 12 and read both links after recovery.
+      val code = Map(
+        0 -> 0x00000863L, 4 -> 0x00000097L, 8 -> 0x00c080e7L, 12 -> 0x00202223L,
+        16 -> 0x7ed0006fL, // jal x0,+0xfec
+        0xffc -> 0x00000297L, 0x1000 -> 0x00d282e7L, 0x1004 -> 0x00202223L,
+        0x1008 -> 0x00000097L, 0x100c -> 0x800080e7L,
+        0x808 -> 0x00028113L, 0x80c -> 0x00008193L)
+      val retired = ArrayBuffer.empty[(Int, Long, Long)]
+      val issued = ArrayBuffer.empty[(Int, Int)]
+      var epoch = 0
+      dut.reset.poke(true.B)
+      dut.clock.step(2)
+      dut.reset.poke(false.B)
+      io.mem.ready.poke(true.B)
+      io.mem.error.poke(false.B)
+      for (_ <- 0 until 110 if !high(io.halted)) {
+        val pc = (value(io.fetchPc) - base).toInt
+        for (lane <- 0 until 4) {
+          io.fetch(lane).inst.poke(code.getOrElse(pc + 4*lane, stop).U)
+          io.fetch(lane).error.poke(false.B)
+        }
+        io.mem.valid.expect(false.B)
+        for (lane <- 0 until 4) {
+          val rec = io.retire(lane)
+          if (high(rec.valid)) {
+            val off = (value(rec.pc) - base).toInt
+            val rd = value(rec.rd)
+            rec.inst.expect(code(off).U)
+            retired += ((off, rd, if (rd == 0) 0L else value(rec.data)))
+          }
+          if ((value(dut.events.issueMask) & (1 << lane)) != 0)
+            issued += ((epoch, (value(dut.events.issuePc(lane)) - base).toInt))
+        }
+        if (high(dut.events.redirect)) epoch += 1
+        dut.clock.step()
+      }
+      io.halted.expect(true.B)
+      io.trap.pc.expect((base + 0x810).U)
+      io.trap.cause.expect(3.U)
+      // The same PC can have a separate grant along an earlier wrong
+      // path whose packet boundary differed. Count each redirect epoch.
+      assert(epoch == 3)
+      for ((e, pc) <- Seq(0 -> 4, 1 -> 0xffc, 2 -> 0x1008)) {
+        assert(issued.contains((e, pc)) && !issued.contains((e, pc+4)))
+      }
+      assert(retired.toVector == Vector((0, 0L, 0L), (16, 0L, 0L),
+        (0xffc, 5L, base+0xffc), (0x1000, 5L, base+0x1004),
+        (0x1008, 1L, base+0x1008), (0x100c, 1L, base+0x1010),
+        (0x808, 2L, base+0x1004), (0x80c, 3L, base+0x1010)))
     }
   }
 }

@@ -10,7 +10,8 @@ import chisel3.util._
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
                   balanced: Boolean = false, retimed: Boolean = false,
-                  drain: Boolean = false, fusion: Boolean = false) {
+                  drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false) {
+  require(!splitTarget || fusion)
   require(!fusion || drain, "Call fusion uses D7's terminal prefix and delayed load port")
   require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
   require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
@@ -547,8 +548,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     dispatchMask := 0.U
   }
 
-  // D7-F. Carry the upper result alongside reservation, then add the
-  // signed low displacement during rename. A stall holds both registers
+  // D7-F. Form target and link over reservation and rename.
+  // A stall holds both registers
   // with their original words. The dispatch mask kills stale plans.
   // Fetch always constructs consecutive PCs within a row. Never look
   // into the next row, even if its first PC happens to match.
@@ -561,11 +562,23 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         CallPair.encoding(u.inst, j.inst)
       when(valid) { assert(j.pc === u.pc + 4.U && u.writes && j.writes) }
       val fromPc = u.inst(6, 0) === RiscvOpcodes.AUIPC
-      val base = Mux(fromPc, u.pc, 0.U) + Cat(u.inst(31, 12), 0.U(12.W))
-      val word = renameOps(i).op.inst
-      val target = RegEnable(base, advance) + Cat(Fill(20, word(31)), word(31, 20))
+      val pcBase = Mux(fromPc, u.pc, 0.U)
+      if (splitTarget) {
+        // F2. Use reservation for two parallel sums. The signed low
+        // result spans -2048..6142, so bits 13:12 encode -1, 0 or +1.
+        // Only that page correction crosses into the high adder at rename.
+        val hi = RegEnable(pcBase(31, 12) + u.inst(31, 12), advance)
+        val lo = RegEnable(Cat(0.U(2.W), pcBase(11, 0)) +
+          Cat(Fill(2, j.inst(31)), j.inst(31, 20)), advance)
+        val delta = Cat(Fill(19, lo(13)), lo(12))
+        next.target := Cat(hi + delta, lo(11, 1), false.B)
+      } else {
+        val base = pcBase + Cat(u.inst(31, 12), 0.U(12.W))
+        val word = renameOps(i).op.inst
+        val target = RegEnable(base, advance) + Cat(Fill(20, word(31)), word(31, 20))
+        next.target := Cat(target(31, 1), false.B)
+      }
       next.valid := RegEnable(valid, advance) && renameMask(i-1) && renameMask(i)
-      next.target := Cat(target(31, 1), false.B)
       next.link := renameOps(i).op.pc + 4.U
     }
     RegEnable(next, advance)
