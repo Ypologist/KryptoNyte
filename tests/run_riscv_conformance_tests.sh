@@ -24,6 +24,9 @@ ARCH_TEST_LAYOUT=""
 AVAILABLE_PROCESSORS=(
   "deepnyte|deepnyte|sim/build_issue_sim.sh|deep_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep|i"
   "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
+  "unified|specunyte|sim/build_issue_sim.sh|unified_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/unified/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl unified|i"
+  "early|specunyte|sim/build_issue_sim.sh|early_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/early/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl early|i"
+  "combined|specunyte|sim/build_issue_sim.sh|combined_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/combined/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl combined|i"
   "pair32|quadreordernyte|sim/build_issue_sim.sh|pair32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/pair32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad pair32|i"
   "quad32|quadreordernyte|sim/build_issue_sim.sh|quad32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad32|i"
   "quad64|quadreordernyte|sim/build_issue_sim.sh|quad64_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad64/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad64|i"
@@ -305,8 +308,9 @@ if [[ "$DUT_NAME" == "deepnyte" ]]; then
 elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte
   RTL_PROJECT="$RTL_PROJECT/SpecuNyte/rv32i"
-  export ISSUE_WIDTH=specu
-  rm -rf "$SCRIPT_DIR/sim/build/specu_obj"
+  export ISSUE_WIDTH="$PROCESSOR"
+  if [[ "$PROCESSOR" == specunyte ]]; then ISSUE_WIDTH=specu; fi
+  rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
 elif [[ "$DUT_NAME" == "quadreordernyte" ]]; then
   ISSUE_MODEL=QuadReorderNyte
   RTL_PROJECT="$RTL_PROJECT/QuadReorderNyte/rv32i"

@@ -10,7 +10,7 @@ if len(manifest) != 22 or set(manifest) != set(baseline):
     raise ValueError("Run the complete width study before the reorder comparison")
 
 config = sys.argv[1]
-width = {"specu": 2, "pair32": 2, "quad32": 4, "quad64": 4, "deep": 4}[config]
+width = {"specu": 2, "unified": 2, "early": 2, "combined": 2, "pair32": 2, "quad32": 4, "quad64": 4, "deep": 4}[config]
 results = {}
 with ThreadPoolExecutor(max_workers=int(os.environ.get("JOBS", 4))) as pool:
     jobs = {pool.submit(run, name, width, config + "_sim"): name
@@ -21,7 +21,10 @@ with ThreadPoolExecutor(max_workers=int(os.environ.get("JOBS", 4))) as pool:
         for key in ("trace", "retired", "result", "branches", "taken", "jumps", "loads", "stores"):
             if row[key] != baseline[name]["1"][key]:
                 raise ValueError(f"{name} disagrees with in-order retirement on {key}")
-        if row["recoveries"] != row["redirects"] or row["peakIssue"] > width:
+        # An execute-stage redirect can itself be killed by an older miss.
+        retired_misses = row.get("retiredMisses", row["redirects"])
+        if (row["recoveries"] != retired_misses or retired_misses > row["redirects"]
+                or row["peakIssue"] > width):
             raise ValueError(f"Inconsistent redirect or issue events in {name}")
         results[name] = row
         print(name, row["cycles"], row["retired"], row["bypass"], row["trace"][:12], flush=True)

@@ -23,12 +23,17 @@ case "$width" in
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     ;;
-  specu)
+  specu|unified|early|combined)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
-    name=specu
+    name=$width
     flags="-DISSUE_WIDTH=2 -DSPECULATIVE"
     rtl="$sim/../../rtl/SpecuNyte/rv32i/generated"
+    if [[ $name != specu ]]; then
+      flags+=" -DCONTROL"
+      if [[ $name != early ]]; then flags+=" -DUNIFIED"; fi
+      rtl+="/$name"
+    fi
     ;;
   ooo)
     top=RiscvOutOfOrder

@@ -26,8 +26,15 @@ def summary(config, direct=False):
     events = "branches jumps redirects recoveries recoveryBubbles predictedTaken forwarded loads"
     for key in events.split():
         print(key, total(key))
-    print("redirect fraction of control transfers", total("redirects") / (total("branches") + total("jumps")))
-    print("empty retire cycles after redirect", total("recoveryBubbles") / total("recoveries"))
+    misses = total("redirects")
+    if "retiredMisses" in next(iter(data.values())):
+        misses = total("retiredMisses")
+        print("retired prediction misses", misses)
+        print("other redirects including squashed work", total("redirects") - misses)
+        for key in ("excessReady", "imbalanced", "sameBank"):
+            print(key, total(key), f"{total(key)/total('cycles'):.6f}")
+    print("miss fraction of retired control transfers", misses / (total("branches") + total("jumps")))
+    print("empty cycles after a retiring prediction miss", total("recoveryBubbles") / total("recoveries"))
     print("cycle fractions or mean entries, including speculative activity")
     for key in "robFull prfFull contention bypass memConflict pending occupiedRows issued group0 group2 group4".split():
         print(key, total(key), f"{total(key)/total('cycles'):.6f}")
