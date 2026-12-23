@@ -45,6 +45,7 @@ class SpeculationSpec extends AnyFlatSpec {
         fetchErrorAt: Int = -1,
         wrongPath: Set[Int] = Set.empty,
         requestDelay: Int = 0,
+        orderedConsumers: Int = 0,
         data: Long = 41L,
         watchWaitIssue: Boolean = false,
         forbiddenAddresses: Set[Long] = Set.empty
@@ -56,6 +57,8 @@ class SpeculationSpec extends AnyFlatSpec {
         var issueWhileWaiting = false
         var pending = Option.empty[(Long, Long, Long)]
         var delay = requestDelay
+        var outstanding = 0L
+        val grants = Array.fill(width)(ArrayBuffer.empty[Int])
 
         io.byteWindow.poke(false.B)
         dut.reset.poke(true.B)
@@ -63,7 +66,7 @@ class SpeculationSpec extends AnyFlatSpec {
         dut.reset.poke(false.B)
 
         var cycle = 0
-        while (!high(io.halted) && cycle < 400) {
+        while (!high(io.halted) && cycle < 900) {
           val fetchBase = index(value(io.fetchPc))
           for (lane <- 0 until width) {
             val pcIndex = fetchBase + lane
@@ -94,6 +97,23 @@ class SpeculationSpec extends AnyFlatSpec {
             }
           }
 
+          // Track uncommitted physical destinations independently. Recovery
+          // keeps only the architectural map (including this cycle's prefix).
+          val e = dut.events
+          val allocated = value(e.allocated)
+          assert(outstanding + allocated <= dut.p.phys - 32)
+          outstanding += allocated - value(e.freed)
+          assert(outstanding >= 0)
+          if (high(e.redirect)) outstanding = 0
+          if (orderedConsumers > 0) {
+            for (lane <- 0 until width if (value(e.issueMask) & (1 << lane)) != 0) {
+              val issued = index(value(e.issuePc(lane)))
+              if (issued > 0 && issued <= orderedConsumers) {
+                assert(requests.nonEmpty, "load destination woke before response")
+                grants(lane) += issued
+              }
+            }
+          }
           var sawGap = false
           for (lane <- 0 until width) {
             val wb = io.retire(lane)
@@ -108,6 +128,9 @@ class SpeculationSpec extends AnyFlatSpec {
           cycle += 1
         }
 
+        for (lane <- 0 until width if orderedConsumers > 0)
+          assert(grants(lane).toVector == (1 to orderedConsumers).filter(_ % width == lane).toVector,
+            "simultaneously awakened consumers must issue oldest first in each bank")
         io.halted.expect(true.B)
         io.trap.pc.expect((base + 4L * faultAt).U)
         io.trap.cause.expect(cause.U)
@@ -121,6 +144,21 @@ class SpeculationSpec extends AnyFlatSpec {
         }
         Outcome(committed.toVector, writes.toVector, requests.toVector, stores.toVector, issueWhileWaiting)
       }
+
+      // Three rows of consumers wake on one load response. The oldest
+      // ready operation in each bank must win each grant.
+      val consumers = 3 * width
+      run(Seq(load) ++ Seq.fill(consumers)(0x00108113L) ++ Seq(stop),
+        consumers + 1, 3, base + 4L * (consumers + 1), requestDelay = 14, orderedConsumers = consumers)
+
+      // Reclaim and recycle more names than fit in any tested PRF. Branches
+      // repeatedly kill younger writes to the same architectural register.
+      val recycle = (1 to 32).flatMap { i =>
+        Seq.fill(4)((i.toLong << 20) | 0x93L) ++ Seq(0x00000463L, 0x7ff00093L)
+      }
+      val recovered = run(recycle ++ Seq(0x00108113L, stop), recycle.size + 1, 3,
+        base + 4L * (recycle.size + 1), wrongPath = (5 until recycle.size by 6).toSet)
+      assert(recovered.writes.size == 129 && recovered.writes.last == (2 -> 33L))
 
       // A blocked head load does not prevent an independent younger operation
       // from issuing. The dependent operation still receives the loaded value,
