@@ -3,17 +3,29 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 name=${1:-specu}
+testTask=test
+subdir=
 case "$name" in
   specu) model=SpecuNyte; processor=specunyte; width=2 ;;
+  pair32|quad32|quad64)
+    model=QuadReorderNyte
+    processor=$name
+    width=4
+    if [[ $name == pair32 ]]; then width=2; fi
+    subdir="/$name"
+    testTask="testOnly *${name^}Spec"
+    ;;
   *) echo "Unknown speculative configuration" >&2; exit 1 ;;
 esac
 core="rtl/$model/rv32i"
 sim="tests/sim/build/${name}_sim"
-out="$core/target"
+out="$core/target$subdir"
+rtl="$core/generated$subdir"
 export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
-(cd "$core" && sbt clean test)
+(cd "$core" && sbt "$testTask")
+mkdir -p "$out"
 tests/run_riscv_conformance_tests.sh --processor "$processor"
-verilator --lint-only -I"$core/generated" --top-module RiscvSpeculative "$core/generated/RiscvSpeculative.sv"
+verilator --lint-only -I"$rtl" --top-module RiscvSpeculative "$rtl/RiscvSpeculative.sv"
 # Replay every architectural ELF with variable response latency as well.
 suite=tests/output/conformance/"$processor"
 count=0

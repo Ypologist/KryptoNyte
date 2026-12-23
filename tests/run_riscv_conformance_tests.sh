@@ -23,6 +23,9 @@ ARCH_TEST_LAYOUT=""
 
 AVAILABLE_PROCESSORS=(
   "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
+  "pair32|quadreordernyte|sim/build_issue_sim.sh|pair32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/pair32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad pair32|i"
+  "quad32|quadreordernyte|sim/build_issue_sim.sh|quad32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad32|i"
+  "quad64|quadreordernyte|sim/build_issue_sim.sh|quad64_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad64/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad64|i"
   "reordernyte|reordernyte|sim/build_issue_sim.sh|reorder_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/ReorderNyte/rv32i/generated/RiscvOutOfOrder.sv|runMain scabook.riscv.GenerateReorder|i"
   "duoissuenyte|duoissuenyte|sim/build_issue_sim.sh|issue2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/2/RiscvSuperscalar2Way.sv|runMain scabook.riscv.GenerateIssue 2|i"
   "issue3|duoissuenyte|sim/build_issue_sim.sh|issue3_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/3/RiscvSuperscalar3Way.sv|runMain scabook.riscv.GenerateIssue 3|i"
@@ -298,6 +301,11 @@ if [[ "$DUT_NAME" == "specunyte" ]]; then
   RTL_PROJECT="$RTL_PROJECT/SpecuNyte/rv32i"
   export ISSUE_WIDTH=specu
   rm -rf "$SCRIPT_DIR/sim/build/specu_obj"
+elif [[ "$DUT_NAME" == "quadreordernyte" ]]; then
+  ISSUE_MODEL=QuadReorderNyte
+  RTL_PROJECT="$RTL_PROJECT/QuadReorderNyte/rv32i"
+  export ISSUE_WIDTH="$PROCESSOR"
+  rm -rf "$SCRIPT_DIR/sim/build/${PROCESSOR}_obj"
 elif [[ "$DUT_NAME" == "reordernyte" ]]; then
   ISSUE_MODEL=ReorderNyte
   RTL_PROJECT="$RTL_PROJECT/ReorderNyte/rv32i"
