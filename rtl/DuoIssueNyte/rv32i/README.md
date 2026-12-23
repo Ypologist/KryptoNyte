@@ -98,4 +98,4 @@ on the same edge from the sample. Compare the cycle and slot columns in
 `dut/retirement.log`, `ref/spike.log` and HTML reports under
 `tests/output/conformance/<target>`. All build and run products are ignored.
 
-See [staged width-one forwarding](../../../physical_design/asap7/RETIMING.md) for the optional @staged@ configuration and its Spike and timing checks.
+See [staged width-one forwarding](../../../physical_design/asap7/RETIMING.md) for the optional `staged` configuration and its Spike and timing checks.
