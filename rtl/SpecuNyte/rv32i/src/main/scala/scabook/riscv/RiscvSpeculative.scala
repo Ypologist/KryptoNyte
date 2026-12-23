@@ -116,7 +116,17 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // A successful pop is the exact selector for the next pair of snapshots.
   // A redirect empties the window, so neither candidate can retire then.
   val pop = Wire(Bool())
-  val (bank, done) = if (deep) {
+  // Prepare a prefix alongside one row read. A terminal operation
+  // (memory, redirect or trap) ends the packet. Its successors can be
+  // reconsidered only after the terminal operation leaves the live set.
+  val terminal = if (drain) Some(lanes.map(_ => Reg(Vec(rows, Bool())))) else None
+  val (bank, done) = if (drain) {
+    val snapshot = lanes.map(i => RegNext(completion(i)(head)))
+    val stops = lanes.map(i => live(i)(head) && (!complete(i)(head) || terminal.get(i)(head)))
+    val eligible = lanes.map(i =>
+      RegNext(live(i)(head) && complete(i)(head) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
+    (snapshot, eligible)
+  } else if (deep) {
     val advanced = if (retimed) RegNext(pop, false.B) else RegNext(head) =/= head
     val next = head + 1.U
     val rowsRead = lanes.map { i =>
@@ -154,12 +164,22 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val recovering = if (drain) Some(RegInit(false.B)) else None
   val stopping = if (drain) Some(RegInit(false.B)) else None
   val cleanup = recovering.getOrElse(false.B) || stopping.getOrElse(false.B)
-  val active = lanes.map(i => live(i)(head))
+  val accept = Wire(lanesOf(Bool()))
+  // Selection sampled the pre-commit live set. Subtract exactly the
+  // preceding accepts, or discard the snapshot on a row change. A
+  // blocked access is sampled again with identical payload and tag.
+  val active = if (drain) {
+    val discard = RegNext(pop || cleanup, true.B)
+    lanes.map { i =>
+      val sampled = RegNext(live(i)(head), false.B)
+      val consumed = RegNext(accept(i), false.B)
+      sampled && !consumed && !discard && !cleanup
+    }
+  } else lanes.map(i => live(i)(head))
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
   val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
   val readData = Access(io.mem, request.asUInt.orR && !forwarded, mem, io.byteWindow)
-  val accept = Wire(lanesOf(Bool()))
   val fault = Wire(lanesOf(Bool()))
   val miss = Wire(lanesOf(Bool()))
   val conflict = Wire(lanesOf(Bool()))
@@ -173,14 +193,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   for (i <- lanes) {
     val b = bank(i)
     val r = b.result
-    val candidate = prefix && active(i) && done(i)
+    val candidate = if (drain) active(i) && done(i) else prefix && active(i) && done(i)
     val except = r.cause =/= Cause.none
-    conflict(i) := candidate && r.memory && seenMemory
-    request(i) := candidate && r.memory && !seenMemory && !except
+    val portFree = if (drain) true.B else !seenMemory
+    conflict(i) := candidate && r.memory && !portFree
+    request(i) := candidate && r.memory && portFree && !except
     val accessError = request(i) && !b.forwarded && io.mem.ready && io.mem.error
     fault(i) := (candidate && except) || accessError
     accept(i) := candidate && !except &&
-      (!r.memory || (!seenMemory && (b.forwarded || (io.mem.ready && !io.mem.error))))
+      (!r.memory || (portFree && (b.forwarded || (io.mem.ready && !io.mem.error))))
     miss(i) := accept(i) && b.miss
     when(fault(i)) {
       if (!drain) halted := true.B
@@ -222,7 +243,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     io.retire(i) := records(first + i.U)
     io.retire(i).valid := (first +& i.U) < width.U && records(first + i.U).valid
   }
-  pop := count =/= 0.U && prefix
+  if (drain) {
+    pop := lanes.map(i => accept(i) && !active.drop(i+1).foldLeft(false.B)(_ || _)).reduce(_ || _)
+    assert(PopCount(request) <= 1.U)
+    for (i <- lanes) {
+      when(accept(i) || fault(i) || request(i)) {
+        assert(complete(i)(head) && live(i)(head))
+        for (j <- 0 until i) { assert(!live(j)(head) || accept(j)) }
+      }
+    }
+  } else pop := count =/= 0.U && prefix
   if (drain) {
     recovering.get := miss.asUInt.orR
     stopping.get := fault.asUInt.orR
@@ -338,12 +368,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   var sequential: Bool = true.B
   for (i <- lanes) {
     val addr = pc + (4 * i).U
-    val inst = io.fetch(i).inst
+    // Predict from the registered packet. A predicted transfer discards
+    // one sequential fetch. Keep counters and the update point unchanged.
+    val predPc = if (drain) fPc(i) else addr
+    val inst = if (drain) fWord(i).inst else io.fetch(i).inst
     val jal = inst(6, 0) === RiscvOpcodes.JAL
     val branch = inst(6, 0) === RiscvOpcodes.BRANCH
     fetchMask(i) := sequential
-    predict(i) := sequential && (jal || (branch && counters(addr(7, 2))(1)))
-    target(i) := addr + Mux(jal, RiscvImmGen.immJ(inst), RiscvImmGen.immB(inst))
+    predict(i) := sequential && (if (drain) fMask(i) else true.B) && (jal || (branch && counters(predPc(7, 2))(1)))
+    target(i) := predPc + Mux(jal, RiscvImmGen.immJ(inst), RiscvImmGen.immB(inst))
     sequential = sequential && !predict(i)
     val r = records(i)
     val idx = r.pc(7, 2)
@@ -357,13 +390,18 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       fWord(i) := io.fetch(i)
       fTaken(i) := predict(i)
       d(i).op := decoded
-      d(i).predicted := fTaken(i)
+      d(i).predicted := (if (drain) predict(i) else fTaken(i))
     }
   }
   when(advance) {
     pc := Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
-    fMask := fetchMask.asUInt
-    dMask := fMask
+    if (drain) {
+      fMask := Fill(width, sequential)
+      dMask := fMask & fetchMask.asUInt
+    } else {
+      fMask := fetchMask.asUInt
+      dMask := fMask
+    }
     dispatchMask := renameMask
   }.elsewhen(push) { dispatchMask := 0.U }
   when(flush) {
@@ -439,7 +477,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       srcB(tail) := put.u.b
     }
 
-    ready(i) := pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
+    val awake = pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
+    // A sampled grant candidate must still be pending. A row whose
+    // pending bit fell cannot be reallocated until after retirement.
+    ready(i) := (if (drain) pending(i) & RegNext(awake, 0.U(rows.W)) else awake)
     contended(i) := PopCount(ready(i)) > 1.U
   }
   val granted = Wire(lanesOf(UInt(rows.W)))
@@ -574,7 +615,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       wbLive(j) && results(j).store && results(j).cause === Cause.none &&
         atWb(j).row === w.row && w.precedingStore === location(atWb(j), j)
     }
-    val (hit, store) = if (retimed) {
+    val (hit, store) = if (drain) {
+      // A port store held over an edge is still the oldest access.
+      // Compare against that registered copy or a same-row producer.
+      // A store accepted on its first cycle needs no additional bypass.
+      val held = RegNext(io.mem.valid && !io.mem.ready && mem.store, false.B)
+      val prior = RegNext(mem)
+      val tag = RegNext(portTag)
+      when(held) {
+        assert(io.mem.valid && mem.store && portTag === tag && prior.asUInt === mem.asUInt)
+      }
+      val sources = prior +: (0 until i).map(j => results(j))
+      val eligible = (held && tag === w.precedingStore) +: same
+      val matches = eligible.zip(sources).map { case (ok, source) =>
+        ok && source.data === r.data && source.inst(13, 12) >= r.inst(13, 12)
+      }
+      when(wbLive(i) && r.load) { assert(PopCount(matches) <= 1.U) }
+      (r.load && matches.reduce(_ || _), Mux1H(matches, sources.map(_.storeData)))
+    } else if (retimed) {
       // Compare each candidate in parallel with arbitration. The late
       // port grant qualifies a match, never a second address comparison.
       val ports = lanes.map(j => request(j) && bank(j).result.store &&
@@ -610,6 +668,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       }
     } else {
       when(wbLive(i)) { completion(i)(w.row) := entry }
+    }
+    if (drain) {
+      when(wbLive(i)) { terminal.get(i)(w.row) := r.memory || entry.miss || r.cause =/= Cause.none }
     }
     if (retimed) writeData.get(i) := entry.value
     else { when(write) { prf(w.u.dest) := entry.value } }

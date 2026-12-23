@@ -132,7 +132,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
               if (issued > 0 && issued <= orderedConsumers) {
                 assert(requests.nonEmpty, "load destination woke before response")
                 if (config.retimed && issued == 1)
-                  assert(cycle == responseCycle + 1, "lost the first grant after load wakeup")
+                  assert(cycle == responseCycle + (if (config.drain) 2 else 1), "lost the first grant after load wakeup")
                 grants(lane) += issued
                 readyOrder += issued
               }
