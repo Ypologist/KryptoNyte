@@ -1,0 +1,114 @@
+"""Verify the mapped reports before tabulating delays in ps and area in um^2."""
+import argparse
+import csv
+from hashlib import sha256
+import json
+from math import isclose, prod
+from pathlib import Path
+import re
+import sys
+
+from library import EXPECTED
+
+SCALARS = "fe nofwd pipe btfn gshare".split()
+CORES = ("issue1 issue2 issue3 issue4 reorder specu pair32 quad32 quad64 "
+         "deep unified early combined").split()
+CLASSES = "r2r inputs outputs through".split()
+SUBSETS = "memory control rename issue writeback".split()
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def areas(lib, lef):
+    data = lib.read_bytes()
+    require(sha256(data).hexdigest() == EXPECTED, "Unexpected TT library")
+    area = {k: float(v) for k, v in re.findall(
+        r'^  cell \((\w+)\) \{\s+area\s*:\s*([\d.]+)', data.decode(), re.M)}
+    require(len(area) == 126, "Incomplete cell areas")
+    if lef:
+        sizes = {k: float(w) * float(h) for k, w, h in re.findall(
+            r'^MACRO (\w+)\s+.*?  SIZE ([\d.]+) BY ([\d.]+) ;', lef.read_text(), re.M | re.S)}
+        for k, a in area.items():
+            require(isclose(sizes[k], a), f"LEF dimensions disagree for {k}")
+    return area
+
+
+def ipc(study):
+    load = lambda name: json.loads((study / (name + '.json')).read_text())
+    manifest, widths = load('manifest'), load('measurements')
+    require(len(manifest) == 22 and
+            sum(x['retired'] for x in manifest.values()) == 236802283,
+            "Unexpected Chapter 19 suite")
+    result = {}
+    for name in CORES:
+        runs = ({k: r[name[-1]] for k, r in widths.items()}
+                if name.startswith("issue") else load(name))
+        require(runs.keys() == manifest.keys(), f"Missing cases for {name}")
+        for k, r in runs.items():
+            require(r["result"] == manifest[k]["expected"] and
+                    r["retired"] == manifest[k]["retired"] and
+                    r["trace"] == widths[k]["1"]["trace"] and r["cycles"] > 0,
+                    f"Validation failed for {name}/{k}")
+        result[name] = prod(r["retired"] / r["cycles"] for r in runs.values()) ** (1/22)
+    return result
+
+
+def timing(folder, name, regs):
+    path = folder / (name + ".rpt")
+    if name in SUBSETS[1:] and not (folder / (name + ".cells")).read_text().strip():
+        return {}
+    text = path.read_text()
+    if "No paths found" in text:
+        require(name not in ["r2r", "overall", "hold"], f"No path in {path}")
+        return {}
+    start, end = re.findall(r'^(?:Startpoint|Endpoint): (\S+)', text, re.M)
+    slack, = re.findall(r'([-\d.]+)\s+slack \(', text)
+    if name in ["r2r", "hold"] + SUBSETS[1:]:
+        require(start in regs and end in regs, f"Unknown register in {path}")
+    value = float(slack) if name == "hold" else 1000 - float(slack)
+    return {name: round(value, 4), name + '_from': regs.get(start, start),
+            name + '_to': regs.get(end, end)}
+
+
+def row(folder, area, rates):
+    read = lambda name: (folder / name).read_text()
+    log = read("sta.log")
+    require("Analysis complete" in log and not read("setup.rpt").strip(),
+            f"Incomplete or unconstrained design in {folder}")
+    regs, counts = json.loads(read("registers.json")), json.loads(read("cells.json"))
+    require(len(regs) == int(re.search(r'Inventory (\d+) registers', log)[1]),
+            f"Register inventory mismatch at {folder}")
+    require(not any(c.startswith(('FAx', 'HAx')) for c in counts),
+            "Inspect output-origin arcs before using half/full adders")
+    footprint = sum(area[k] * count for k, count in counts.items())
+    stat = re.findall(r'Chip area for module .*?:\s+([\d.]+)', read("map.log"))[-1]
+    require(isclose(footprint, float(stat), abs_tol=1e-6), f"Area mismatch in {folder}")
+    r = dict(name=folder.name, cells=sum(counts.values()), flops=len(regs),
+             um2=round(footprint, 6), electrical=read("violations.rpt").count("(VIOLATED)"))
+    for category in ["overall", "hold"] + CLASSES + SUBSETS:
+        r.update(timing(folder, category, regs))
+    require(r["overall"] == max(r.get(k, 0) for k in CLASSES),
+            f"Inconsistent worst path across classes at {folder}")
+    r["proxy_MHz"] = round(1e6 / r["overall"], 3)
+    if folder.name in rates:
+        rate = rates[folder.name]
+        r.update(ipc=round(rate, 6), proxy_MIPS=round(rate * 1e6 / r["overall"], 3))
+    return r
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("liberty", type=Path)
+    parser.add_argument("--lef", type=Path)
+    parser.add_argument("--study", type=Path, help="verified tests/sim/build/study")
+    args = parser.parse_args()
+    area = areas(args.liberty, args.lef)
+    rates = ipc(args.study) if args.study else {}
+    rows = [row(args.directory / name, area, rates) for name in SCALARS + CORES]
+    output = csv.DictWriter(sys.stdout, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
+    output.writeheader()
+    output.writerows(rows)

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Usage: map.sh name TOP generated-directory
+set -euo pipefail
+: "${ASAP7_LIB:?absolute path to the prepared TT Liberty}"
+: "${ASAP7_OUT:?absolute path to a scratch directory}"
+[[ $# == 3 && $1 =~ ^[a-z0-9]+$ && $2 =~ ^[a-zA-Z0-9_]+$ ]]
+here=$(cd "$(dirname "$0")" && pwd)
+out=$ASAP7_OUT/$1
+# Yosys tee needs a single filename token. Use a symlink for mount names with spaces.
+[[ $out =~ ^/[a-zA-Z0-9_./+-]+$ && $ASAP7_LIB == /* ]] || {
+  echo "Use an absolute path without spaces or special characters for ASAP7_OUT" >&2
+  exit 2
+}
+mkdir -p "$out"
+cd "$3"
+sha256sum *.sv > "$out/rtl.sha256"
+printf '%s\n' "$2" > "$out/top"
+yosys -p "
+  read_verilog -sv *.sv
+  hierarchy -check -top $2
+  synth -top $2 -flatten -noabc
+  dfflibmap -liberty \"$ASAP7_LIB\"
+  tee -q -o $out/dff.il dump t:DFF* t:\$_NOT_
+  abc -script \"$here/core.abc\" -liberty \"$ASAP7_LIB\" -constr \"$here/load.constr\" -D 1000
+  clean
+  stat -liberty \"$ASAP7_LIB\"
+  write_verilog -simple-lhs -noattr -noexpr -nodec \"$out/netlist.v\"
+  write_verilog -norename -noattr -noexpr -simple-lhs -nodec \"$out/names.v\"
+" > "$out/map.log" 2>&1
+grep -E 'Chip area|ABC: .*Delay =|Number of cells:' "$out/map.log" |tail -3
+(cd "$out" && sha256sum netlist.v > netlist.sha256)
