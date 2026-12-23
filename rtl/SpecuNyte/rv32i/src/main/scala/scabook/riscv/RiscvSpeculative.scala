@@ -496,7 +496,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   if (drain) {
     // Keep a local thermometer code for circular priority. Both
     // searches run in parallel and a single one-hot grant reads data.
-    val suffix = RegInit((~0.U(rows.W)).asUInt)
+    val suffix = RegInit(UInt(rows.W), ~0.U(rows.W))
     when(pop) { suffix := Mux(suffix(rows-2), (suffix << 1)(rows-1, 0), ~0.U(rows.W)) }
     when(cleanup) { suffix := ~0.U(rows.W) }
     assert(suffix === (~0.U(rows.W) << head)(rows-1, 0))
