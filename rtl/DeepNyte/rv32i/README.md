@@ -1,0 +1,85 @@
+# DeepNyte RV32I
+
+DeepNyte takes the [four-wide, 32-entry design](../../QuadReorderNyte/rv32i/README.md)
+and changes two register boundaries. Both machines fetch four words, use
+four integer pipelines, a 64-entry physical register file, a 64-counter
+bimodal predictor, an eight-row ROB and the same single ordered data port.
+They run one thread. All SpecuNyte ISA and scratchpad restrictions apply.
+
+## Why these two cuts?
+
+The default mapped QuadReorderNyte path started at the completion-array
+read address and ended at the fetch PC. The path included choice of the
+oldest result, permission to retire and redirect recovery. Its setup
+estimate was 3.9231 ns. A second ABC script exposed a different weakness.
+The free bitmap fed four serial priority selections and then map updates.
+That register path took 5.5788 ns. The corresponding instrumentation output
+took 6.1621 ns. Mapping choices matter, so compare only like flows.
+
+| Stage | Work |
+|---:|---|
+| 1 | Fetch a packet and predict the next PC |
+| 2 | Decode instructions and identify actual sources |
+| 3 | Reserve physical names from both ends of the free list |
+| 4 | Look up and bypass architectural mappings in packet order |
+| 5 | Dispatch into the banked window and record the preceding store |
+| 6 | Wake and select the oldest ready operation per bank |
+| 7 | Read the physical operands |
+| 8 | Execute, generate addresses and resolve control |
+| 9 | Write back results, forward covered loads and wake dependents |
+| 10 | Register completion data and valid bits for two possible heads |
+| Commit | Retire an ordered prefix, serve memory and recover precise state |
+
+**Reservation.** A parallel prefix scan records whether a group contains
+at least one or at least two free names. Merging groups adds a second
+name if both contain one. Scanning in both directions finds the lowest
+two and highest two names in parallel. Accepting a packet requires at
+least four free names, so the pairs cannot overlap. Only writing lanes
+reserve a name. Backpressure holds packet and candidates together.
+Recovery discards outstanding reservations and restores the committed map
+and free names, including the retiring prefix.
+
+**Reading ahead.** The next cycle may continue a partially retired row
+or start the next row. Read both rows and their completion bits in
+parallel. Select the saved result based on head movement. A lane also
+needs its current live bit. Thus a retired prefix cannot reappear and a
+write arriving at the sampling edge waits for a later snapshot. No
+extra memory port is visible outside the processor.
+
+There are ten stages through the completion read, then independent
+in-order commit. The added registers separate the two measured paths.
+A misprediction still recovers at retirement, so the longer pipeline
+charges two more empty retirement cycles on the directed loop.
+
+## Check the comparison
+
+From this project run `sbt 'runMain scabook.riscv.GenerateDeep' test`.
+Use [the same 22 images and toolchain](../../DuoIssueNyte/rv32i/STUDY.md).
+From the repository root, after the original width study, run
+
+```sh
+for name in specu pair32 quad32 quad64 deep; do
+  tests/sim/check_window.sh "$name"
+  python3 tests/sim/issue_study/window.py "$name"
+  tests/sim/issue_study/map_window.sh "$name" --direct
+  python3 tests/sim/issue_study/report_window.py "$name" --direct
+done
+```
+
+The ELF gate uses `--processor deepnyte` and requires the same 40 Spike
+comparisons at immediate and variable latency. The Chapter 19 run uses
+the byte-window scratchpad. It checks the result, retired count and
+SHA-256 of the entire seven-word architectural stream for each image.
+
+The direct mapping option selects the checked-in window.abc sequence
+for every design and stores results in synth-preview-NAME. It runs
+structural hashing, ABC technology mapping and buffering. Omit the flag
+from both commands for the longer default optimization flow in synth-NAME.
+Both use Nangate45 typical, a 10 ns constraint, ideal clock, zero I/O delays,
+0.05 ns input transition and 5 fF output load. Memories inside the core
+are built from registers and gates. The scratchpad is external. The report
+separates register-to-register and worst overall paths, including output
+ports. Unused two-wide counter bits must be tied low if OpenSTA reports
+them as unconstrained. A clock estimate multiplied by measured IPC gives
+a pre-layout throughput estimate. It excludes routing, a clock tree and
+external memory timing.
