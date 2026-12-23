@@ -7,6 +7,12 @@ the 18 original ASAP7 configurations. All physical comparisons here
 use ASAP7. The archived Nangate45 numbers are historical diagnostics.
 Use scratch directories outside the source tree.
 
+See [the scalar feedback study](CYCLE.md) and [the DeepNyte change
+record](DRAIN.md) for the 666.667 ps engineering budget. The latter
+also includes reproduction commands, exact trial revisions, rejected
+partitions, and the eight optional intermediate inputs for
+`study.sh` and `report.py --trials`.
+
 ## Recreate the inputs
 
 The public [ASAP7 cell library](https://github.com/The-OpenROAD-Project/asap7sc7p5t_28/tree/f970bd3c3292b79ae4d022a3ec80533534614066)
