@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from smt_records import check, stats
+
 WAITS = (0, 6)
 
 
@@ -36,9 +38,6 @@ def main():
     cases = sorted(suite.glob("*/src/*/dut/test.elf"))
     if len(cases) != 40 or len(set(cases)) != 40:
         raise ValueError(f"expected exactly 40 distinct dut/test.elf cases, found {len(cases)}")
-    issue_trace = Path("tests/riscof/issue_trace.py").resolve()
-    if not issue_trace.is_file():
-        raise FileNotFoundError(issue_trace)
     output.mkdir(parents=True, exist_ok=False)
     checked = 0
     manifest = []
@@ -50,8 +49,9 @@ def main():
             dest = output / tag
             dest.mkdir(parents=True, exist_ok=True)
             run([sim, "--out", dest, "--wait-cycles", wait, *sum((["--elf", p] for p in batch), [])])
+            rows = stats(dest, wait, n)
             for hart, elf in enumerate(batch):
-                dut, ref = elf.parent, elf.parent.parent / "ref"
+                ref = elf.parent.parent / "ref"
                 sig, trace = dest / f"h{hart}.sig", dest / f"h{hart}.trace"
                 expected, log = ref / "Reference-Spike.signature", ref / "spike.log"
                 for evidence in (sig, trace, expected, log):
@@ -59,7 +59,7 @@ def main():
                         raise FileNotFoundError(f"missing/empty evidence: {evidence}")
                 if sig.read_bytes() != expected.read_bytes():
                     raise ValueError(f"signature mismatch: {sig} vs {expected}")
-                run([sys.executable, issue_trace, trace, log, elf])
+                check(dest, hart, rows[hart], log, elf)
                 if solo:
                     archived_dir = elf.parent.parent
                     archived = archived_dir / "dut" / ("retirement.trace" if wait == 0 else "wait.trace")

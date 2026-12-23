@@ -41,7 +41,7 @@ for n in 1 2 4; do
       for ((h=0; h<n; h++)); do
         name="$fixtures/${programs[first+h]}"
         cmp "$name.ref" "$batch/h$h.sig"
-        python3 tests/riscof/issue_trace.py "$batch/h$h.trace" "$name.spike" "$name.elf"
+        python3 "$sim/smt_records.py" "$batch" "$h" "$name.spike" "$name.elf" "$wait" "$n"
         if [[ $n == 1 ]]; then cmp "$name.$wait.trace" "$batch/h$h.trace"; fi
       done
     done
