@@ -385,7 +385,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val prediction = if (drain) {
       // Rotate the lookup wiring by a constant lane displacement.
       // No lane waits for a PC increment before reading its counter.
-      Mux1H((0 until 64).map(j => (pc(7, 2) === j.U) -> counters((j + i) % 64)(1)))
+      // Express the rotation as a balanced indexed read. Reducing
+      // all 64 masked bits produced a serial OR chain in the mapper.
+      val banks = VecInit((0 until 8).map { j =>
+        VecInit((0 until 8).map(k => counters((8*j + k + i) % 64)(1)))(pc(4, 2))
+      })
+      val prediction = banks(pc(7, 5))
+      assert(prediction === counters(addr(7, 2))(1))
+      prediction
     } else counters(addr(7, 2))(1)
     val direction = jal || (branch && prediction)
     val displacement = Mux(jal, RiscvImmGen.immJ(inst), RiscvImmGen.immB(inst))
