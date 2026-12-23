@@ -1,6 +1,9 @@
 // Licensed under the Solderpad Hardware License v 2.1
 // Tagged direct memory, using the Chapter 19 issue_sim.cpp record format.
 #include "VSimul.h"
+#ifdef SIMUL_ACTIVITY
+#include "capture.h"
+#endif
 #include "elf_loader.h"
 #include <openssl/evp.h>
 #include <algorithm>
@@ -126,6 +129,9 @@ int main(int argc, char** argv) try {
   cpu.io_mem_error = false;
   cpu.io_mem_ready = true;
   auto edge = [&]() {
+#ifdef SIMUL_ACTIVITY
+    sample(cpu);
+#endif
     cpu.clock = 1; cpu.eval();
     cpu.clock = 0; cpu.threads_active = active; cpu.eval();
   };
