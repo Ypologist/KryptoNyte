@@ -109,7 +109,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val pending = RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))
   val complete = RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))
   val completion = lanes.map(_ => Mem(rows, new Completion(p)))
-  // DeepNyte adds an array-read stage before retirement. Snapshot both
+  // DeepNyte adds an array-read stage before retirement. The original
+  // and retimed pipelines snapshot both
   // possible heads so a successful pop need not cause a bubble. A delayed
   // done bit authorizes exactly the data sampled alongside it. Current
   // live bits exclude any prefix which has already retired.
@@ -156,8 +157,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val free = RegInit(UInt(phys.W), ~initial)
   def bit(tag: UInt, enable: Bool): UInt = Mux(enable, UIntToOH(tag, phys), 0.U)
 
-  // In-order commit. Allow a prefix of the head row, stopping at the first
-  // incomplete operation, second memory access, redirect or exception.
+  // In-order commit. Stop on an incomplete operation, redirect, fault or
+  // unavailable port. The prepared prefix also ends at its first memory op.
   // On a miss/fault, retire the legal prefix now and clean up next
   // cycle. No subsequent unit may commit or touch the external port
   // during cleanup. In-flight speculative work is then discarded.
@@ -311,18 +312,25 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // same-packet WAWs. Count writers instead of reducing the 64-bit map
   // on the front-end enable path. Check against both maps every cycle.
   val returned = PopCount(lanes.map(i => accept(i) && bank(i).result.rd =/= 0.U))
+  val running = if (drain) Some(RegInit(true.B)) else None
+  val shortage = if (drain) Some(Wire(Bool())) else None
   val freeCount = if (retimed) {
     val capacity = phys - 32
     val credits = RegInit(capacity.U(log2Ceil(capacity + 1).W))
     val requested = PopCount(lanes.map(i => dMask(i) && d(i).op.writes))
-    val taken = Mux(!blockedRob && credits >= width.U && !halted, requested, 0.U)
+    val debit = running.getOrElse(!blockedRob && credits >= width.U && !halted)
+    val taken = Mux(debit, requested, 0.U)
     val returnedNow = if (drain) RegNext(returned, 0.U) else returned
-    credits := Mux(fullFlush, capacity.U, credits + returnedNow - taken)
+    val next = credits + returnedNow - taken
+    credits := Mux(fullFlush, capacity.U, next)
+    shortage.foreach(_ := next < width.U)
     assert(credits === PopCount(free) && returned === PopCount(released))
     credits
   } else PopCount(free)
   val blockedPrf = dMask.orR && freeCount < width.U
-  val advance = !blockedRob && !blockedPrf && !halted
+  val permitted = !blockedRob && !blockedPrf && !halted
+  val advance = running.getOrElse(permitted)
+  if (drain) assert(advance === permitted)
   // Four serial priority encoders put physical allocation on the critical
   // path. DeepNyte reserves four candidates before the map lookup. Parallel
   // prefix scans find the first two set bits from either end of the list.
@@ -368,6 +376,18 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       allocation(i) := Mux(advance && !flush && dMask(i) && d(i).op.writes, choice, 0.U)
     }
     (d, dMask, candidates)
+  }
+
+  if (drain) {
+    // Predict the exact next stall from local capacity changes. The
+    // registered decision drives payload enables. Head movement cannot
+    // retroactively authorize a push into a full queue. The first fetch
+    // lane is always present in a valid packet, even if it redirects.
+    val nextFull = !pop && (count === rows.U || (count === (rows-1).U && push))
+    val nextDispatch = Mux(advance, renameMask.orR, dispatchMask.orR && !push)
+    val nextDecode = Mux(advance, fMask(0), dMask.orR)
+    val stall = (nextFull && nextDispatch) || (nextDecode && shortage.get)
+    running.get := !halted && !stopping.get && (cleanup || !stall)
   }
 
   val predict = Wire(lanesOf(Bool()))
@@ -698,7 +718,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   }
   if (retimed) { when(push) { lastStore := previous } } else { lastStore := previous }
 
-  // ROB-resident load/store queue. Two safe sources: the store holding
+  // ROB-resident load/store queue. Two safe sources are the store holding
   // the external port or an earlier store completing in the same row.
   // Both require the nearest older store tag, identical start address
   // and full coverage. All other loads wait for ordered port service.
@@ -708,7 +728,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val w = atWb(i)
     val r = results(i)
     val same = (0 until i).map { j =>
-      wbLive(j) && results(j).store && results(j).cause === Cause.none &&
+      (if (drain) wbValid(j) else wbLive(j)) && results(j).store && results(j).cause === Cause.none &&
         atWb(j).row === w.row && w.precedingStore === location(atWb(j), j)
     }
     val (hit, store) = if (drain) {
@@ -763,7 +783,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         when(wbLive(i) && w.origin.get === j.U) { completion(j)(w.row) := entry }
       }
     } else {
-      when(wbLive(i)) { completion(i)(w.row) := entry }
+      // During cleanup only the inert payload can change. No valid
+      // bit, physical write, wakeup, store or retirement can escape.
+      // Reuse requires a fresh write of the payload and its done bit.
+      when(if (drain) wbValid(i) else wbLive(i)) { completion(i)(w.row) := entry }
     }
     if (drain) {
       when(wbLive(i)) { terminal.get(i)(w.row) := r.memory || entry.miss || r.cause =/= Cause.none }
