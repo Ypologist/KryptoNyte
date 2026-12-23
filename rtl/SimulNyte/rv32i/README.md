@@ -80,3 +80,74 @@ remain. This is a bounded teaching experiment.
 
 From this directory run `sbt 'runMain scabook.riscv.GenerateSimul 4'`.
 Substitute 1 or 2 for the other configurations. Only Chisel is source.
+
+## Reproduce the RV32I checks
+
+From the repository root use the [DuoIssueNyte tools](../../DuoIssueNyte/rv32i/README.md)
+with OpenSSL development headers and libcrypto for the SHA-256 records.
+The hardware project uses sbt, Scala 2.13 and Chisel 7. The scripts below
+use Bash and Python 3.10+ on Linux. The tested harness used Verilator 5.032,
+GCC with C++17, Spike and RISCOF.
+
+~~~bash
+tests/sim/check_simul.sh
+~~~
+
+1. Run `check_window.sh drain` on the unchanged D7 configuration. This
+   builds the strict-alignment ELFs and independent Spike references.
+   Use `--reuse-drain` only with those current artifacts.
+2. Elaborate, lint and compile the three SimulNyte machines. Require
+   exactly four shared lane instances in each. With only hart 0 active
+   on every machine, compare the complete per-cycle retirement files
+   with D7. Exercise 40 architectural cases at both wait settings. The
+   two fence cases load the same bytes.
+3. Run [IsolationSpec](src/test/scala/scabook/riscv/IsolationSpec.scala).
+   Interrupt live work with reset, hold a store then return an error,
+   inject an independent fetch fault, redirect over a store and reload
+   private words with distinct values at the same local address.
+4. Rotate the starting ELF so each hart on each concurrent machine
+   executes every case, with distinct programs in a batch. Check
+   signatures, retirement order and memory records through the terminal
+   store against each program's Spike log. For a delayed run the first
+   transfer waits six cycles. After transfer i the next waits i modulo
+   seven cycles. The held tag, address, mask and store value must remain
+   stable. Each hart has a retirement watchdog.
+5. Replay `speculation`, `pairs`, `rob_wrap` and `width_stress`
+   with the same checks. Event logs must show contested lanes and at
+   least two harts winning on the same clock in the first concurrent
+   batch at each latency. In each `events` file four comma-separated
+   issue fields show hart:PC in bank order. A dash means no issue.
+   A commit owner without a retirement or a request has no significance.
+
+Evidence goes to a fresh `target/check.*` directory printed by the
+script. It contains 240 solo, 480 concurrent and 24 directed hart-runs.
+These are bounded tests of unprivileged RV32I, without any certification
+or universal fairness claim.
+
+## Run the throughput experiment
+
+Reuse the [22-image study](../../DuoIssueNyte/rv32i/STUDY.md#reproduce-the-study)
+through `measure.py` and the D7 reference. Use identical images and the
+same `BOOK` environment variable. The DSP image uses RV32I software
+multiplication. The experiment excludes Zmmul and cache replay.
+
+~~~bash
+# After check_simul.sh and the in-order image/retirement study
+python3 tests/sim/issue_study/window.py drain
+python3 tests/sim/issue_study/simul.py "$scratch/results" --jobs 4
+python3 tests/sim/issue_study/simul.py "$scratch/results" --verify-only
+~~~
+
+Set `scratch` to an external working directory. Use `--resume` to finish
+an interrupted study with the same images and simulator binaries. Use
+`--mix compute` to run just one mixed cohort. `--jobs` controls host
+parallelism. Every launch uses one Verilated core and one clock.
+Simulate one, two and four copies of each image. For a four-copy comparison
+repeat the identical deterministic batch time four, two or one times,
+respectively. Also execute four ordered lists of four different programs.
+For each list launch consecutive groups of one, two or four, waiting for
+the last member of each batch before starting the next. A hart parks on
+its own terminal store. Count from cycle one after reset through this
+handshake. Every job must match D7's output, retired instruction count
+and SHA-256 of the full 28-byte architectural records. The one-hart
+machine must also match D7's cycles and selected event counts.
