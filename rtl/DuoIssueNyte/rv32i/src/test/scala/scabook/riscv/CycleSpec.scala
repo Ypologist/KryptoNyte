@@ -28,6 +28,9 @@ class CycleSpec extends AnyFlatSpec {
         0x01f11413L, // slli x8,x2,31
         0x01f0d493L, // srli x9,x1,31
         0x41f0d513L, // srai x10,x1,31
+        0x00845693L, // srli x13,x8,8: preserve zero above bit 31 through EX1
+        0x41045713L, // srai x14,x8,16: preserve sign above bit 31
+        0x01845793L, // srli x15,x8,24
         0x00700093L, // addi x1,x0,7 (WAW chain begins)
         0x00800093L, // addi x1,x0,8 (WAW, no source dependency)
         0x00108093L, // addi x1,x1,1
@@ -60,7 +63,7 @@ class CycleSpec extends AnyFlatSpec {
         val pc = ((value(io.fetchPc) - base) / 4).toInt
         val word = program.lift(pc).getOrElse(0xffffffffL)
         io.fetch(0).inst.poke(word.U)
-        io.fetch(0).error.poke((pc == 17 || pc >= program.length).B)
+        io.fetch(0).error.poke((pc == 20 || pc >= program.length).B)
 
         val req = flag(io.mem.valid)
         if (req && !wasReq) delayed = if (value(io.mem.mask) == 0) 3 else 2
@@ -92,10 +95,11 @@ class CycleSpec extends AnyFlatSpec {
 
       io.halted.expect(true.B)
       io.trap.cause.expect(3.U)
-      io.trap.pc.expect((base + 18 * 4).U)
+      io.trap.pc.expect((base + 21 * 4).U)
       assert(writes.toList == List(
         1 -> 0xffffffffL, 2 -> 1L, 3 -> 0L, 4 -> 2L, 5 -> 0L, 6 -> 1L,
-        8 -> 0x80000000L, 9 -> 1L, 10 -> 0xffffffffL, 1 -> 7L, 1 -> 8L, 1 -> 9L,
+        8 -> 0x80000000L, 9 -> 1L, 10 -> 0xffffffffL,
+        13 -> 0x00800000L, 14 -> 0xffff8000L, 15 -> 0x80L, 1 -> 7L, 1 -> 8L, 1 -> 9L,
         11 -> 41L, 12 -> 42L))
       assert(stores.toList == List(0L -> 42L), "the younger store after the taken branch must be squashed")
       assert(waits.size == 5, "both load and store should experience backpressure")
