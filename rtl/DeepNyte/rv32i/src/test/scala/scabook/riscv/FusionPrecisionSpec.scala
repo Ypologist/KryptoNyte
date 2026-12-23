@@ -121,6 +121,55 @@ abstract class CallPrecisionChecks(split: Boolean) extends AnyFlatSpec {
       run("olderStoreFault", 5, 13, busError = true)
       run("illegalFunction", 1, 13, illegal = true)
 
+      // Store, load and pair share one ROB row. A memory member,
+      // including a forwarded load, must end the prefix before the link.
+      // Make the two write values distinct and consume BOTH after redirect.
+      for (alias <- Seq(true, false)) {
+        val words = Vector(0x00002023L, if (alias) 0x00002183L else 0x00402183L,
+          0x00000097L, 0x00c080e7L, 0x00102023L, 0x00118233L, stop)
+        val data = if (alias) 0L else 41L
+        val commits = ArrayBuffer.empty[(Int, Long)]
+        val clocks = ArrayBuffer.empty[Int]
+        val transfers = ArrayBuffer.empty[(Long, Long)]
+        var hit = false
+        var delay = 5
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        for (c <- 1 to 90 if !high(io.halted)) {
+          val pc = ((value(io.fetchPc) - base)/4).toInt
+          for (k <- 0 until 4) {
+            io.fetch(k).inst.poke(words.lift(pc+k).getOrElse(stop).U)
+            io.fetch(k).error.poke(false.B)
+          }
+          val req = high(io.mem.valid)
+          io.mem.ready.poke((!req || delay == 0).B)
+          io.mem.error.poke(false.B)
+          io.mem.rdata.poke(41.U)
+          if (req && delay == 0) {
+            transfers += value(io.mem.addr) -> value(io.mem.mask)
+            delay = 5
+          } else if (req) delay -= 1
+          hit ||= high(dut.events.forwarded)
+          for (k <- 0 until 4 if high(io.retire(k).valid)) {
+            val rec = io.retire(k)
+            commits += value(rec.rd).toInt -> (if (value(rec.rd) == 0) 0L else value(rec.data))
+            clocks += c
+          }
+          dut.clock.step()
+        }
+        io.halted.expect(true.B)
+        io.trap.pc.expect((base + 24).U)
+        io.trap.cause.expect(3.U)
+        assert(hit == alias)
+        assert(transfers.toVector == (if (alias) Vector(0L -> 15L)
+          else Vector(0L -> 15L, 4L -> 0L)))
+        assert(commits.toVector == Vector(0 -> 0L, 3 -> data, 1 -> (base+8),
+          1 -> (base+16), 4 -> (base+16+data)))
+        assert(clocks(0) < clocks(1) && clocks(1) < clocks(2) && clocks(2) == clocks(3))
+        println(s"CALL alias=$alias hit=$hit commit clocks=" + clocks.mkString(","))
+      }
+
       // An older taken branch kills an already decoded pair. Then a JAL
       // starts a packet at +0xffc. Its first pair crosses a *natural*
       // 16-byte boundary but stays in the packet. Check both directions
