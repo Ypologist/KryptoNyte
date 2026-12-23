@@ -6,8 +6,11 @@ object DeepWindow {
 }
 
 object GenerateDeep extends App {
+  require(args.isEmpty || args.sameElements(Array("retimed")), "Expected no argument or retimed")
+  val config = DeepWindow.config.copy(retimed = args.nonEmpty)
+  val out = if (config.retimed) "generated/retimed" else "generated"
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvSpeculative(DeepWindow.config), args = Array("--target-dir", "generated"),
+    new RiscvSpeculative(config), args = Array("--target-dir", out),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }
