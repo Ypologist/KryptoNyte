@@ -14,7 +14,11 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   indexed: Boolean = false, stream: Boolean = false,
                   turnover: Boolean = false, btbEntries: Int = 0,
                   classifyInFetch: Boolean = false, returnDepth: Int = 0, steer: Boolean = false,
-                  relay: Boolean = false, tagMatch: Boolean = false) {
+                  relay: Boolean = false, tagMatch: Boolean = false,
+                  routes: Int = 0, probeLoads: Boolean = false, observeBlocks: Boolean = false) {
+  require(routes == 0 || (tagMatch && isPow2(routes) && routes >= 4 && routes <= 128))
+  require(!probeLoads || tagMatch)
+  val blockStudy = routes > 0 || probeLoads || observeBlocks
   require(!tagMatch || relay, "The registered tag match feeds the Relay operand network")
   require(!relay || steer, "Relay changes only the Ahead fixed-latency ALU path")
   require(returnDepth == 0 || (turnover && returnDepth >= 2 && returnDepth <= 32))
@@ -808,10 +812,63 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       assert(PopCount(update) <= 1.U)
     }
   }
+  // One four-word port. Predict B while A is being fetched, then
+  // predict C on B's fetch while A is being decoded. The registered
+  // base and fall-through are the checkpoint for a single tentative
+  // successor. Only the authoritative packet prediction can admit B.
+  val following = WireDefault(false.B)
+  val retried = WireDefault(false.B)
+  val fetchNext = Wire(UInt(32.W))
+  val keepFetch = Wire(Bool())
+  if (routes > 0) {
+    val bits = log2Ceil(routes)
+    def index(x: UInt): UInt = x(bits + 1, 2)
+    def key(x: UInt): UInt = x(31, bits + 2)
+    val routeLive = RegInit(VecInit(Seq.fill(routes)(false.B)))
+    val routeKey = Reg(Vec(routes, UInt((30 - bits).W)))
+    val routeDest = Reg(Vec(routes, UInt(30.W)))
+    val hit = routeLive(index(pc)) && routeKey(index(pc)) === key(pc)
+    val ahead = Mux(hit, Cat(routeDest(index(pc)), 0.U(2.W)), pc + 16.U)
+    val fall = RegEnable(pc + 16.U, sampleFetch)
+    val next = Mux(sequential, fall, Mux1H(predict, target))
+    val retry = fMask(0) && pc =/= next
+    fetchNext := Mux(retry, next, ahead)
+    keepFetch := !retry
+    following := advance && !flush && !parked && fMask(0) && !sequential && !retry
+    retried := advance && !flush && !parked && retry
+
+    // A packet beginning at a misaligned target may be fetched, but
+    // cannot retire. Store only the actual committed transfer. A row
+    // that completes by falling through clears its own stale route.
+    val transfers = lanes.map(i => accept(i) && records(i).taken)
+    val exits = transfers.reduce(_ || _)
+    val selected = PriorityEncoderOH(accept.asUInt)
+    val source = RegNext(Mux1H(selected, records.map(_.pc)))
+    val bias = RegNext(OHToUInt(selected))
+    val routeBase = RegNext(source(31, 2) - bias)
+    val routeTarget = RegNext(RegNext(Mux1H(transfers, bank.map(_.result.target(31, 2)))))
+    val learn = RegNext(RegNext(pop || exits, false.B), false.B)
+    val jump = RegNext(RegNext(exits, false.B), false.B)
+    val origin = Cat(routeBase, 0.U(2.W))
+    val idx = index(origin)
+    when(learn && (jump || routeKey(idx) === key(origin))) {
+      routeLive(idx) := jump
+      routeKey(idx) := key(origin)
+      routeDest(idx) := routeTarget
+    }
+    assert(PopCount(transfers) <= 1.U)
+    when(advance && fMask(0) && !flush && !parked) {
+      assert(fall === fPc(0) + 16.U)
+      assert(Mux(keepFetch, pc, fetchNext) === next)
+    }
+  } else {
+    fetchNext := Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
+    keepFetch := sequential
+  }
   when(advance) {
-    pc := Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
+    pc := fetchNext
     if (drain) {
-      fMask := Fill(width, sequential)
+      fMask := Fill(width, keepFetch)
       dMask := fMask & fetchMask.asUInt
     } else {
       fMask := fetchMask.asUInt
@@ -1516,6 +1573,25 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     events.memoryConflict -> Block.port, blockedRob -> Block.control,
     blockedPrf -> Block.waw, !pending.asUInt.orR -> Block.fill, !issue.asUInt.orR -> Block.raw))
 
+  if (blockStudy) {
+    // These combinational taps are read by Verilator. No extra top
+    // ports, observer registers or counter reductions in the mapped DUT.
+    val watchFront = WireDefault(Cat(retried, following, !parked && advance && !flush,
+      Mux(advance && !flush, fMask & fetchMask.asUInt, 0.U(width.W))))
+    val watchPush = WireDefault(Cat(push, tail, bits(lanes.map(i =>
+      dispatchMask(i) && dispatch(i).decoded.predicted)), bits(lanes.map { i =>
+      val c = dispatch(i).decoded.op.c
+      dispatchMask(i) && (c.jump || c.branch)
+    }), dispatchMask))
+    val watchWrite = WireDefault(Cat(wbValid.asUInt, Cat(atWb.map(_.row).reverse)))
+    val watchReady = WireDefault(Cat(ready.reverse))
+    val watchPop = WireDefault(Cat(cleanup, pop, head))
+    dontTouch(watchFront)
+    dontTouch(watchPush)
+    dontTouch(watchWrite)
+    dontTouch(watchReady)
+    dontTouch(watchPop)
+  }
   assert(count <= rows.U)
   assert(!free(0) && !busy(0) && prf(0) === 0.U)
   assert((used & free) === 0.U && PopCount(used) === 32.U)

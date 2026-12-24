@@ -1,7 +1,7 @@
 // Licensed under the Solderpad Hardware License v 2.1
 // Direct memory adapter for KryptoNyte's existing ELF and signature utilities.
 #include "VScalar.h"
-#ifdef D7_INDEXED
+#if defined(D7_INDEXED) || defined(D7_BLOCKS)
 #include "VScalar___024root.h"
 #endif
 #include "elf_loader.h"
@@ -14,6 +14,10 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+
+#ifdef D7_BLOCKS
+#include "issue_study/block_counters.h"
+#endif
 
 struct Slot {
   bool valid;
@@ -124,6 +128,9 @@ int main(int argc, char** argv) try {
   }
   auto& out = log.empty() ? std::cout : report;
   VScalar cpu;
+#ifdef D7_BLOCKS
+  BlockCounters observations;
+#endif
   auto edge = [&]() {
     cpu.clock = 1;
     cpu.eval();
@@ -177,6 +184,9 @@ int main(int argc, char** argv) try {
     cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
     cpu.io_mem_rdata = read32(cpu.io_mem_addr);
     cpu.eval();
+#ifdef D7_BLOCKS
+    observations.sample(cpu);
+#endif
     if (cpu.io_halted) {
       std::cerr << "trap cause=" << unsigned(cpu.io_trap_cause) << std::hex
                 << " pc=" << cpu.io_trap_pc << " tval=" << cpu.io_trap_tval << "\n";
@@ -484,6 +494,9 @@ int main(int argc, char** argv) try {
       out << "jalr=" << indirects << " btbHit=" << targetHits << " btbWrong=" << wrongTargets
           << " jalrMiss=" << indirectMiss << " branchMiss=" << branchMiss
           << " returns=" << returns << " returnHit=" << returnHits << " returnWrong=" << returnWrong << ' ';
+#endif
+#ifdef D7_BLOCKS
+      observations.report(out);
 #endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]
