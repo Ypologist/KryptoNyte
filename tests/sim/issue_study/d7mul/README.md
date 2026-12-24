@@ -111,3 +111,31 @@ The checker verifies all 1,024 ordered result stores independently. Keep this
 interval, its entire program and the archived 16-sample DSP program separate.
 The archived images have no verified matching source build or optimization.
 Neither archive nor diagnostic contributes to a 21-program mean.
+
+## Rate and dependence diagnostics
+
+Run the following after the two full FIR programs and gate.
+
+```bash
+python3 "$Z/products.py" "$S/d7mul_sim" "$OUT/check" "$OUT/products" --units 1
+```
+
+Each independent test grants 4,096 products on 4,096 consecutive cycles.
+One test uses MUL alone. The other rotates the four signed and unsigned
+low and high operations. Both complete in 4,115 cycles including setup and
+exit. The repeated MUL dependence and alternating MUL/ADD dependence
+each have 4,095 measured adjacent grant gaps of four clocks. Both
+complete 4,103 instructions in 16,399 clocks. The checker compares the
+entire instruction stream against Spike, including signed results.
+
+Two additional arithmetic-only programs use the same 1,027 fixed
+periodic samples and four coefficients as fir.c, resident in registers.
+Each retires 7,168 kernel instructions including 4,096 products. The
+first reduces each four-tap window in a chain. The second keeps four
+independent output accumulators live. All 1,024 outputs in each case
+are checked at retirement. The complete programs take 5,465 and
+4,378 cycles respectively. Keep these schedules separate from the
+compiled load/store-inclusive kernel. In products.csv, grant_span
+includes the first and last product grant. retirement_span includes
+the first and last kernel retirement. The full-program cycles field
+includes setup and termination.
