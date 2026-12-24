@@ -100,6 +100,28 @@ body. The serial control increments x1 using the preceding x1 each time.
 The controls check every PC, instruction, destination, value, store
 address, mask and data. The clock conversion below applies to each row.
 
+### A partial row with a blocked store
+
+The Spike-checked [speculation fixture](../../rtl/SpecuNyte/rv32i/src/test/resources/speculation.S)
+provides a second trace. Read `target/<mode>/speculation.6.exec` under
+the DeepNyte project. The store at 0x80000010 and load at 0x80000014
+issue together at cycle 15. The store waits on cycles 21 through 26,
+then handshakes exactly once at 27. The forwarded load retires at 29
+with no second port request. Its consumer issues at 31. The branch and
+NOP that finish the row retire at 37 in every mode.
+
+| Mode | Row at 0x80000020 | Row at 0x80000030 | Branch at 0x80000040 | Cleanup |
+|---|---:|---:|---:|---:|
+| drain | 39 | 41 | 43 | 44 |
+| stream | 38 | 39 | 40 | 41 |
+| sustained | 38 | 39 | 40 | 41 |
+
+The row containing the store becomes eligible for exchange only after
+the terminal operations have left its live set. The first taken loop
+branch redirects at the retirement boundary and no younger slot
+retires on that edge. The report checks the ordered prefix, the port
+events, the redirect and all intervening cycles against the trace.
+
 ## Measured cycle counts and mapped clock estimates
 
 Use the same public ASAP7 RVT TT Liberty and LEF, 0.70 V, 25 °C,
@@ -187,7 +209,8 @@ images. To recheck those ordinary D7 counters as well, repeat the suite
 command with `name=drain`. For the published comparison, re-use the
 archived D7 mapping after checking every input RTL digest. The other two
 mappings are new. `--timing-only` on the report regenerates the two
-timing tables, controls and the first 33 cycles of each long example.
+timing tables, controls, the first 33 cycles of each long example and
+the blocked-store example in `memory.csv`.
 `--probe-o1` requires the observer built by the script above. It links
 the original Verilator model objects, widens the host's scoreboard
 lookup to 80 bits, and counts guaranteed and actual full-row exchanges.

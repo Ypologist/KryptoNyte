@@ -1,5 +1,6 @@
 """Reconcile D7 row experiments with complete retirements and matched ASAP7 STA."""
 import argparse
+import csv
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -52,6 +53,35 @@ def controls(folder, out):
     write(out / "timeline.csv", trace)
 
 
+def memory_example(targets, out):
+    """Check the first blocked SW, forwarded LW, prefix and redirect against the ELF gate."""
+    table = []
+    for core in HARDWARE:
+        path = targets / core / "speculation.6.exec"
+        with path.open() as f:
+            flow = list(csv.DictReader(f, delimiter=" "))
+        end = next(i for i, r in enumerate(flow) if r["redirect"] == "1")
+        rows = flow[:end + 1]
+        require([int(r["cycle"]) for r in rows] == list(range(1, end + 2)), path)
+        commits = [(int(r["cycle"]), pc) for r in rows for pc in r["retire_pcs"].split(",")
+                   if pc not in ("", "-")]
+        require([int(pc, 16) for _, pc in commits] == list(range(0x80000000, 0x80000044, 4)), path)
+        seq = [cycle for cycle, _ in commits]
+        tail = [39, 41, 43] if core == "drain" else [38, 39, 40]
+        require(seq == [13, 17, 17, 17, 27, 29, 37, 37] + [tail[0]]*4 + [tail[1]]*4 + tail[2:],
+                f"Changed first retirement groups in {path}")
+        mem = [(int(r["cycle"]), r["mem"]) for r in rows if r["mem"] != "-"]
+        require(mem == [(c, "wait") for c in range(21, 27)] + [(27, "ack")], path)
+        require(rows[14]["issue_pcs"].startswith("80000010,80000014,") and
+                rows[28]["forwarded"] == "1" and "80000018" in rows[30]["issue_pcs"].split(",")
+                and end + 1 == tail[-1] + 1, f"Changed forwarding or recovery in {path}")
+        table.append(dict(core=core, issue_pair=15, blocked=len(mem)-1, store=seq[4],
+                          load=seq[5], consumer_issue=31, prefix=seq[6],
+                          row2=seq[8], row3=seq[12], branch=seq[16], cleanup=end+1,
+                          execution_sha256=sha256(path.read_bytes()).hexdigest()))
+    write(out / "memory.csv", table)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for k in ("mapped", "budgets", "liberty", "lef", "work", "reference", "out"):
@@ -74,6 +104,7 @@ def main():
     write(args.out / "timing.csv", list(timing.values()))
     write(args.out / "stages.csv", stages)
     controls(args.work / "sanity", args.out)
+    memory_example(args.generated.parent / "target", args.out)
     if args.timing_only:
         return
     reference = unique([r for r in read_csv(args.reference) if r["build"] in ("o1", "o3")], 43)
