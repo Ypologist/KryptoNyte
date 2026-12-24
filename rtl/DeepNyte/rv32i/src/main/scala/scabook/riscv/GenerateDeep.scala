@@ -13,13 +13,23 @@ object DeepWindow {
     unit.io.mulOp := fn
     unit.io.result
   })
+  val mul4 = config.copy(retimed = true, drain = true, laneStages = LaneMultiplier.stages,
+    multiply = Some { (a, b, fn) =>
+      val unit = Module(new LaneMultiplier)
+      unit.io.a := a
+      unit.io.b := b
+      unit.io.fn := fn
+      unit.io.result
+    })
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || args.sameElements(Array("retimed")) ||
-    args.sameElements(Array("drain")) || args.sameElements(Array("d7mul")),
-    "Expected no argument, retimed, drain or d7mul")
+    args.sameElements(Array("drain")) || args.sameElements(Array("d7mul")) ||
+    args.sameElements(Array("mul4")),
+    "Expected no argument, retimed, drain, d7mul or mul4")
   val config = if (args.contains("d7mul")) DeepWindow.d7mul
+    else if (args.contains("mul4")) DeepWindow.mul4
     else DeepWindow.config.copy(retimed = args.nonEmpty, drain = args.contains("drain"))
   val out = args.headOption.map(n => s"generated/$n").getOrElse("generated")
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(

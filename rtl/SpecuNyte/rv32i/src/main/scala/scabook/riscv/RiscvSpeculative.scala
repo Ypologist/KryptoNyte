@@ -11,8 +11,12 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
                   balanced: Boolean = false, retimed: Boolean = false,
                   drain: Boolean = false,
-                  multiply: Option[(UInt, UInt, UInt) => UInt] = None) {
-  require(multiply.isEmpty || drain, "The product follows D7's two execute stages")
+                  multiply: Option[(UInt, UInt, UInt) => UInt] = None,
+                  laneStages: Int = 0) {
+  require(laneStages == 0 || (laneStages >= 3 && multiply.nonEmpty && drain))
+  val localProducts = laneStages > 0
+  val sharedProduct = if (localProducts) None else multiply
+  require(multiply.isEmpty || drain, "Products require D7 registered recovery")
   require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
   require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
   require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
@@ -566,6 +570,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   }
   val queues = lanes.map(_ => Mem(rows, new Scheduled(p)))
   val ready = Wire(lanesOf(UInt(rows.W)))
+  // A local multiplier takes more stages than the ordinary ALU. Reserve
+  // exactly its future WB slot in this lane. Dense products can still
+  // issue on consecutive edges. A short operation cannot collide with one.
+  val laneLaunch = if (localProducts) Some(Wire(lanesOf(Bool()))) else None
+  val productRows = if (localProducts) Some(Wire(lanesOf(UInt(rows.W)))) else None
+  def advanceValid(en: Bool): Bool = RegNext(en && !cleanup, false.B)
 
   for (i <- lanes) {
     val queue = queues(i)
@@ -591,7 +601,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val awake = pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
     // A sampled grant candidate must still be pending. A row whose
     // pending bit fell cannot be reallocated until after retirement.
-    ready(i) := (if (drain) pending(i) & RegNext(awake, 0.U(rows.W)) else awake)
+    val sampled = if (drain) pending(i) & RegNext(awake, 0.U(rows.W)) else awake
+    if (localProducts) {
+      val products = Reg(Vec(rows, Bool()))
+      when(insert) { products(tail) := isProduct(put.u.decoded.op.inst) }
+      productRows.get(i) := products.asUInt
+      val reserved = Seq.iterate(laneLaunch.get(i), laneStages - 1)(advanceValid).last
+      ready(i) := sampled & Mux(reserved, products.asUInt, ~0.U(rows.W))
+    } else ready(i) := sampled
     contended(i) := PopCount(ready(i)) > 1.U
   }
   val granted = Wire(lanesOf(UInt(rows.W)))
@@ -609,7 +626,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // Each bank nominates its oldest ready operation. Only products contend
     // for the shared unit. A denied nominee stays pending. Rotate priority
     // past the winning bank so a long stream cannot starve another bank.
-    val requests = multiply.map(_ => Wire(lanesOf(Bool())))
+    val requests = sharedProduct.map(_ => Wire(lanesOf(Bool())))
     val winner = requests.map { req =>
       val priority = RegInit(UInt(width.W), ~0.U(width.W))
       val prioritized = req.asUInt & priority
@@ -626,7 +643,13 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       issue(i) := requests.map(r => candidate && (!r(i) || winner.get(i))).getOrElse(candidate)
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       skipped(i) := issue(i) && one =/= select(pending(i))
-      granted(i) := (if (multiply.isDefined) Mux(issue(i), one, 0.U) else one)
+      granted(i) := (if (sharedProduct.isDefined) Mux(issue(i), one, 0.U) else one)
+      if (localProducts) {
+        laneLaunch.get(i) := candidate && (one & productRows.get(i)).orR
+        when(candidate) {
+          assert(laneLaunch.get(i) === isProduct(scheduled(i).u.decoded.op.inst))
+        }
+      }
       when(issue(i)) {
         assert(PopCount(one) === 1.U && scheduled(i).row === oldest(ready(i), head))
       }
@@ -678,12 +701,21 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val fastMiss = if (balanced) Some(Wire(lanesOf(Bool()))) else None
   val wbLive = lanes.map(i => wbValid(i) && retain(location(atWb(i), i)))
   val survivors = Wire(lanesOf(UInt(rows.W)))
+  // A product read on the edge of its write must see the new value.
+  // Physical names, not architectural rd, distinguish competing WAWs.
+  val bypassProduct = if (localProducts) Some(Wire(lanesOf(Bool()))) else None
+  val laneWake = if (localProducts) Some(Wire(lanesOf(UInt(phys.W)))) else None
+  def operand(tag: UInt): UInt = if (!localProducts) prf(tag) else {
+    val hits = lanes.map(j => bypassProduct.get(j) && atWb(j).u.dest === tag)
+    assert(PopCount(hits) <= 1.U)
+    Mux(hits.reduce(_ || _), Mux1H(hits, results.map(_.data)), prf(tag))
+  }
   val announce = if (drain) Some(Wire(lanesOf(UInt(phys.W)))) else None
   // Only operand data are shared. Preserve the original per-bank valid,
   // row, destination and exception pipeline, including all cleanup kills.
-  val mulPorts = multiply.map(_ => Wire(lanesOf(Bool())))
-  val mulArgs = multiply.map(_ => Wire(lanesOf(UInt(69.W))))
-  val product = multiply.map { pipeline =>
+  val mulPorts = sharedProduct.map(_ => Wire(lanesOf(Bool())))
+  val mulArgs = sharedProduct.map(_ => Wire(lanesOf(UInt(69.W))))
+  val product = sharedProduct.map { pipeline =>
     val chosen = RegNext(Mux1H(mulPorts.get, mulArgs.get))
     assert(PopCount(mulPorts.get) <= 1.U)
     pipeline(chosen(68, 37), chosen(36, 5), chosen(4, 0))
@@ -694,10 +726,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val read = if (drain) RegNext(scheduled(i)) else RegEnable(scheduled(i), issue(i))
     val reading = RegNext(issue(i), false.B)
     val x = RegEnable(read, reading)
-    val a = RegEnable(prf(read.u.a), reading)
-    val b = RegEnable(prf(read.u.b), reading)
+    val a = RegEnable(operand(read.u.a), reading)
+    val b = RegEnable(operand(read.u.b), reading)
     val executing = RegNext(reading && retain(location(read, i)), false.B)
-    if (multiply.isDefined) {
+    if (sharedProduct.isDefined) {
       mulPorts.get(i) := reading && isProduct(read.u.decoded.op.inst)
       mulArgs.get(i) := Cat(prf(read.u.a), prf(read.u.b), read.u.decoded.op.c.aluOp)
     }
@@ -708,11 +740,44 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       // edges in advance. During EX2 sample readiness, during WB grant,
       // then read the file after the physical write. Loads never promise.
       val op = x.u.decoded.op
-      announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead && !cleanup)
       val partial = RegNext(SlicedExecute.start(op, a, b))
       val atFinish = RegNext(x)
       val valid = RegNext(executing && !cleanup, false.B)
-      if (multiply.isEmpty) {
+      val normal = executing && op.writes && !op.c.memRead && !cleanup
+      if (!localProducts) { announce.get(i) := bit(x.u.dest, normal) }
+      if (localProducts) {
+        val isMul = isProduct(op.inst)
+        val tags = Seq.iterate(x, laneStages)(u => RegNext(u))
+        val active = Seq.iterate(executing && isMul, laneStages)(advanceValid)
+        val short = valid && !isProduct(atFinish.u.decoded.op.inst)
+        val long = active.last
+        assert(!(short && long))
+        // The registered product first becomes visible in WB. Promise
+        // operands three edges earlier: sample, grant, then RR with bypass.
+        // A simultaneous ALU promise is an independent mask. The ordinary
+        // two-edge announcement remains the exact WB-port assertion below.
+        def promise(k: Int): UInt = {
+          val u = tags(k).u
+          bit(u.dest, active(k) && u.decoded.op.writes && !cleanup)
+        }
+        val alu = bit(x.u.dest, normal && !isMul)
+        laneWake.get(i) := alu | promise(laneStages - 3)
+        announce.get(i) := alu | promise(laneStages - 2)
+        val late = tags.last.u.decoded.op
+        val value = WireDefault(0.U.asTypeOf(new Result))
+        value.pc := late.pc
+        value.inst := late.inst
+        value.rd := Mux(late.writes, late.dec.rd, 0.U)
+        value.data := multiply.get(a, b, op.inst(13, 12))
+        value.cause := late.cause
+        value.tval := late.pc
+        bypassProduct.get(i) := RegNext(long && late.writes && !cleanup, false.B)
+        when(bypassProduct.get(i)) {
+          assert(wbValid(i) && isProduct(atWb(i).u.decoded.op.inst) && atWb(i).u.dest.orR)
+        }
+        (Mux(long, tags.last, atFinish), short || long,
+          Mux(long, value, SlicedExecute.finish(partial, io.byteWindow)))
+      } else if (multiply.isEmpty) {
         (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
       } else {
         val value = SlicedExecute.finish(partial, io.byteWindow)
@@ -883,7 +948,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       when(writers.reduce(_ || _)) { prf(q) := Mux1H(writers, data) }
     }
   }
-  val wake = announce.getOrElse(woken).reduce(_ | _) | retiringLoads.reduce(_ | _)
+  val wake = laneWake.orElse(announce).getOrElse(woken).reduce(_ | _) | retiringLoads.reduce(_ | _)
   busy := Mux(fullFlush, 0.U, (busy & ~wake) | allocated)
   when(push) { tail := tail + 1.U }
   when(pop) { head := head + 1.U }
