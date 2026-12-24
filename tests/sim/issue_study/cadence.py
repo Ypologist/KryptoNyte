@@ -12,6 +12,7 @@ import subprocess
 from retirement_sanity import BASE, TOHOST, addi, lui, program, sw
 
 WIDTH = {**{f"issue{i}": i for i in range(1, 5)}, "reorder": 1,
+         "unified": 2, "early": 2,
          "specu": 2, "pair32": 2, "balanced": 2, "combined": 2,
          "quad32": 4, "quad64": 4, "deep": 4, "retimed": 4,
          "drain": 4, "sustained": 4, "ahead": 4, "relay": 4, "tag": 4}
@@ -136,8 +137,11 @@ def main():
     p.add_argument("--build", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--smt", action="store_true", help="use the SimulNyte events interface")
+    p.add_argument("--active", type=int, action="append", help="select an SMT hart count (repeatable, default all)")
     p.add_argument("cores", nargs="+")
     args = p.parse_args()
+    if args.active and not args.smt:
+        p.error("--active requires --smt")
     tests = (("independent", 4096, 0), ("independent", 32768, 0), ("dependent", 64, 0),
              ("load", 64, 0), ("load", 64, 6), ("redirect", 32, 0))
     rows = []
@@ -149,7 +153,13 @@ def main():
             p.error(f"Unknown scalar core {core}")
         sim = args.build / (core + "_sim")
         width = 4 if args.smt else WIDTH[core]
-        for h in sorted({1, int(core[-1])}) if args.smt else [0]:
+        counts = [0]
+        if args.smt:
+            capacity = int(core[-1])
+            counts = sorted(set(args.active or range(1, capacity + 1)))
+            if any(h < 1 or h > capacity for h in counts):
+                p.error(f"Use 1 to {capacity} active harts for {core}")
+        for h in counts:
             start = len(rows)
             for kind, n, wait in tests:
                 folder = args.out / core / f"{h}-{kind}-{n}-{wait}"
