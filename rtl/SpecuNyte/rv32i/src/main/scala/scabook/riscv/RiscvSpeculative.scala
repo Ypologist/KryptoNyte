@@ -10,7 +10,9 @@ import chisel3.util._
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
                   balanced: Boolean = false, retimed: Boolean = false,
-                  drain: Boolean = false) {
+                  drain: Boolean = false,
+                  multiply: Option[(UInt, UInt, UInt) => UInt] = None) {
+  require(multiply.isEmpty || drain, "The product follows D7's two execute stages")
   require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
   require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
   require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
@@ -88,6 +90,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   private val lanes = 0 until width
   private val rowsRange = 0 until rows
   def lanesOf[T <: Data](gen: => T): Vec[T] = Vec(width, gen)
+  // Check the complete encoding. Bit 25 alone would also select DIV and REM.
+  private def isProduct(inst: UInt): Bool =
+    inst(6, 0) === RiscvOpcodes.OP && inst(31, 25) === 1.U && !inst(14)
   def bits(xs: Seq[Bool]): UInt = VecInit(xs).asUInt
   def slot(row: UInt, lane: Int): UInt = Cat(row, lane.U(log2Ceil(width).W))
 
@@ -461,6 +466,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       counters(idx) := Mux(r.taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
     }
     val decoded = Scalar.decode(fPc(i), fWord(i))
+    if (multiply.isDefined) {
+      // The public decoder already assigns the register sources, destination
+      // and AluOp. Relax the RV32I legality check only for a fetched product.
+      when(isProduct(fWord(i).inst) && !fWord(i).error) { decoded.cause := Cause.none }
+    }
     when(advance) {
       fPc(i) := addr
       fWord(i) := io.fetch(i)
@@ -596,12 +606,27 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       val upper = mask & suffix
       Mux(upper.orR, PriorityEncoderOH(upper), PriorityEncoderOH(mask))
     }
+    // Each bank nominates its oldest ready operation. Only products contend
+    // for the shared unit. A denied nominee stays pending. Rotate priority
+    // past the winning bank so a long stream cannot starve another bank.
+    val requests = multiply.map(_ => Wire(lanesOf(Bool())))
+    val winner = requests.map { req =>
+      val priority = RegInit(UInt(width.W), ~0.U(width.W))
+      val prioritized = req.asUInt & priority
+      val grant = PriorityEncoderOH(Mux(prioritized.orR, prioritized, req.asUInt))
+      when(req.asUInt.orR) { priority := ~(grant | (grant - 1.U)) }
+      when(cleanup) { priority := ~0.U(width.W) }
+      assert(PopCount(grant) <= 1.U)
+      grant
+    }
     for (i <- lanes) {
       val one = select(ready(i))
-      issue(i) := ready(i).orR && !cleanup
+      val candidate = ready(i).orR && !cleanup
+      requests.foreach(_(i) := candidate && isProduct(scheduled(i).u.decoded.op.inst))
+      issue(i) := requests.map(r => candidate && (!r(i) || winner.get(i))).getOrElse(candidate)
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       skipped(i) := issue(i) && one =/= select(pending(i))
-      granted(i) := one
+      granted(i) := (if (multiply.isDefined) Mux(issue(i), one, 0.U) else one)
       when(issue(i)) {
         assert(PopCount(one) === 1.U && scheduled(i).row === oldest(ready(i), head))
       }
@@ -654,6 +679,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val wbLive = lanes.map(i => wbValid(i) && retain(location(atWb(i), i)))
   val survivors = Wire(lanesOf(UInt(rows.W)))
   val announce = if (drain) Some(Wire(lanesOf(UInt(phys.W)))) else None
+  // Only operand data are shared. Preserve the original per-bank valid,
+  // row, destination and exception pipeline, including all cleanup kills.
+  val mulPorts = multiply.map(_ => Wire(lanesOf(Bool())))
+  val mulArgs = multiply.map(_ => Wire(lanesOf(UInt(69.W))))
+  val product = multiply.map { pipeline =>
+    val chosen = RegNext(Mux1H(mulPorts.get, mulArgs.get))
+    assert(PopCount(mulPorts.get) <= 1.U)
+    pipeline(chosen(68, 37), chosen(36, 5), chosen(4, 0))
+  }
   for (i <- lanes) {
     events.issuePc(i) := scheduled(i).u.decoded.op.pc
     // Register read, execute and writeback use independent valid bits.
@@ -663,6 +697,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val a = RegEnable(prf(read.u.a), reading)
     val b = RegEnable(prf(read.u.b), reading)
     val executing = RegNext(reading && retain(location(read, i)), false.B)
+    if (multiply.isDefined) {
+      mulPorts.get(i) := reading && isProduct(read.u.decoded.op.inst)
+      mulArgs.get(i) := Cat(prf(read.u.a), prf(read.u.b), read.u.decoded.op.c.aluOp)
+    }
     // Carry the schedule tag through both arithmetic halves. A stale
     // partial result cannot survive recovery and target a reused ROB row.
     val (finishOp, finishing, result) = if (drain) {
@@ -674,7 +712,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       val partial = RegNext(SlicedExecute.start(op, a, b))
       val atFinish = RegNext(x)
       val valid = RegNext(executing && !cleanup, false.B)
-      (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
+      if (multiply.isEmpty) {
+        (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
+      } else {
+        val value = SlicedExecute.finish(partial, io.byteWindow)
+        // Select at EX2 before both completion and the PRF write. No second
+        // completion or independent product wakeup can outlive a squash.
+        when(isProduct(atFinish.u.decoded.op.inst)) { value.data := product.get }
+        (atFinish, valid, value)
+      }
     } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed))
     if (balanced) {
       // Form the inclusive circular prefix in register read. Retirement

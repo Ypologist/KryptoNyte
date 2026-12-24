@@ -14,7 +14,8 @@ Compile / unmanagedSources ++= {
   val repo = baseDirectory.value.getParentFile.getParentFile.getParentFile
   val src = repo / "textbook" / "rv32i" / "src" / "main" / "scala" / "scabook" / "riscv"
   val duo = repo / "rtl" / "DuoIssueNyte" / "rv32i" / "src" / "main" / "scala" / "scabook" / "riscv"
-  Seq("RiscvConstants", "RiscvDecoder", "RiscvImmGen", "RiscvALU").map(n => src / (n + ".scala")) ++
+  Seq(src.getParentFile / "multipliers" / "PipelinedMultiplier.scala") ++
+    Seq("RiscvConstants", "RiscvDecoder", "RiscvImmGen", "RiscvALU").map(n => src / (n + ".scala")) ++
     Seq("Scalar", "RiscvSuperscalar2Way", "SlicedExecute").map(n => duo / (n + ".scala"))
 }
 
