@@ -18,4 +18,4 @@ for name, path in actual.items():
     ref = path.parent.parent / "ref/Reference-Spike.signature"
     if not path.stat().st_size or path.read_bytes() != ref.read_bytes():
         sys.exit(f"Missing or mismatched signature for {name}")
-print(f"Verified {len(expected)} of {len(expected)} RV32I signatures and retirement traces against Spike.")
+print(f"Verified {len(expected)} of {len(expected)} architectural signatures and retirement traces against Spike.")

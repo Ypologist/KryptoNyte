@@ -25,6 +25,7 @@ AVAILABLE_PROCESSORS=(
   "deepnyte|deepnyte|sim/build_issue_sim.sh|deep_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep|i"
   "retimed|deepnyte|sim/build_issue_sim.sh|retimed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/retimed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep retimed|i"
   "drain|deepnyte|sim/build_issue_sim.sh|drain_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/drain/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep drain|i"
+  "d7mul|deepnyte|sim/build_issue_sim.sh|d7mul_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/d7mul/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep d7mul|zmmul"
   "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
   "unified|specunyte|sim/build_issue_sim.sh|unified_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/unified/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl unified|i"
   "early|specunyte|sim/build_issue_sim.sh|early_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/early/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl early|i"
@@ -311,7 +312,7 @@ if [[ "$DUT_NAME" == "deepnyte" ]]; then
   ISSUE_MODEL=DeepNyte
   RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
   export ISSUE_WIDTH=deep
-  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == drain ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
+  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == drain || "$PROCESSOR" == d7mul ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
   rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
 elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte
@@ -356,6 +357,12 @@ if [[ -n "$ISSUE_MODEL" ]]; then
   if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
     mkdir -p "$DYN_SUITE/I/src"
     cp "$BASE_SUITE_I/src/"*.S "$DYN_SUITE/I/src/"
+    if [[ "$FEATURE_SET" == zmmul ]]; then
+      # Legacy RISCOF classifies these four files as M. The ELF reference
+      # still runs under RV32I_Zmmul, so DIV and REM cannot pass here.
+      mkdir -p "$DYN_SUITE/M/src"
+      cp "$BASE_SUITE_M/src/"{mul,mulh,mulhsu,mulhu}-01.S "$DYN_SUITE/M/src/"
+    fi
     for test in hints/src/fence-01.S privilege/src/misalign1-jalr-01.S; do
       if [[ -f "$BASE_SUITE_I/../$test" ]]; then
         mkdir -p "$DYN_SUITE/${test%/*}"
@@ -365,6 +372,10 @@ if [[ -n "$ISSUE_MODEL" ]]; then
   else
     mkdir -p "$DYN_SUITE/I"
     cp "$BASE_SUITE_I/"*.S "$DYN_SUITE/I/"
+    if [[ "$FEATURE_SET" == zmmul ]]; then
+      mkdir -p "$DYN_SUITE/M"
+      cp "$BASE_SUITE_M/"*mul*.S "$DYN_SUITE/M/"
+    fi
   fi
 elif [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
   mkdir -p "$DYN_SUITE/I/src"
@@ -413,6 +424,8 @@ if [[ -n "$ISSUE_MODEL" ]]; then
   REPORT_OPTIONS+=(--no-browser)
   REF_PATH="$SCRIPT_DIR/riscof/spike_elf"
 fi
+SPIKE_ELF_ISA=rv32i
+if [[ "$PROCESSOR" == d7mul ]]; then SPIKE_ELF_ISA=rv32i_zmmul; fi
 CONFIG_GENERATED="$SCRIPT_DIR/riscof/.config.${PROCESSOR}.ini"
 cat >"$CONFIG_GENERATED" <<EOF
 [RISCOF]
@@ -434,6 +447,7 @@ pluginpath=$REF_PATH
 ispec=$PLUGIN_ROOT/spike_simple/spike_simple_isa.yaml
 pspec=$PLUGIN_ROOT/spike_simple/spike_simple_platform.yaml
 PATH=$SPIKE_BIN_DIR
+elf_isa=$SPIKE_ELF_ISA
 EOF
 
 # Workaround for Spike signature dumps failing on multi-threaded concurrent simulators
