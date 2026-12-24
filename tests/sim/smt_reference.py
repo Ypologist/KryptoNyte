@@ -23,8 +23,11 @@ def sha(path):
 
 
 def main():
+    alternate = sys.argv[-1] == "--solo-mode"
+    if alternate:
+        sys.argv.pop()
     if len(sys.argv) < 5 or len(sys.argv) > 6 or sys.argv[4] not in ("1", "2", "4"):
-        raise ValueError("usage: smt_reference.py <suite> <build> <output> {1,2,4} [--solo]")
+        raise ValueError("usage: smt_reference.py <suite> <build> <output> {1,2,4} [--solo] [--solo-mode]")
     suite, build, output = map(Path, sys.argv[1:4])
     n = int(sys.argv[4])
     solo = len(sys.argv) == 6 and sys.argv[5] == "--solo"
@@ -32,7 +35,8 @@ def main():
         n = 1
     if len(sys.argv) == 6 and not solo:
         raise ValueError("only optional flag is --solo")
-    sim = build / f"simul{sys.argv[4]}_sim"
+    name = "solo" if alternate else "simul"
+    sim = build / f"{name}{sys.argv[4]}_sim"
     if not sim.is_file():
         raise FileNotFoundError(sim)
     cases = sorted(suite.glob("*/src/*/dut/test.elf"))
@@ -60,7 +64,9 @@ def main():
                 if sig.read_bytes() != expected.read_bytes():
                     raise ValueError(f"signature mismatch: {sig} vs {expected}")
                 check(dest, hart, rows[hart], log, elf)
-                if solo:
+                # Baseline D7 also matches cycle and lane. Solo changes
+                # timing, so compare the complete Spike records above.
+                if solo and not alternate:
                     archived_dir = elf.parent.parent
                     archived = archived_dir / "dut" / ("retirement.trace" if wait == 0 else "wait.trace")
                     if trace.read_bytes() != archived.read_bytes():

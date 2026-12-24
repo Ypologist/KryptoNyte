@@ -6,6 +6,13 @@ sim=tests/sim
 project=rtl/SimulNyte/rv32i
 suite=tests/output/conformance/drain
 fixtures=rtl/DeepNyte/rv32i/target/drain
+mode=simul
+variant=()
+if [[ ${1:-} == --solo-mode ]]; then
+  mode=solo
+  variant=(--solo-mode)
+  shift
+fi
 if [[ $# == 0 ]]; then
   "$sim/check_window.sh" drain
 elif [[ $# != 1 || $1 != --reuse-drain ]]; then
@@ -16,15 +23,15 @@ mkdir -p "$project/target"
 out=$(mktemp -d "$project/target/check.XXXXXXXX")
 echo "SimulNyte evidence in $out"
 for n in 1 2 4; do
-  "$sim/build_simul.sh" "$n"
-  rtl="$project/generated/simul$n/RiscvSimul.sv"
+  "$sim/build_simul.sh" "$n" "$mode"
+  rtl="$project/generated/$mode$n/RiscvSimul.sv"
   [[ $(grep -Ec '^  SimulLane ' "$rtl") == 4 ]]
   [[ $(grep -Ec '^  D7Context ' "$rtl") == "$n" ]]
-  python3 "$sim/smt_reference.py" "$suite" "$sim/build" "$out/solo$n" "$n" --solo
+  python3 "$sim/smt_reference.py" "$suite" "$sim/build" "$out/solo$n" "$n" --solo "${variant[@]}"
 done
 (cd "$project" && sbt test)
 for n in 2 4; do
-  python3 "$sim/smt_reference.py" "$suite" "$sim/build" "$out/all$n" "$n"
+  python3 "$sim/smt_reference.py" "$suite" "$sim/build" "$out/all$n" "$n" "${variant[@]}"
 done
 programs=(speculation pairs rob_wrap width_stress)
 for n in 1 2 4; do
@@ -36,13 +43,13 @@ for n in 1 2 4; do
       for ((h=0; h<n; h++)); do
         args+=(--elf "$fixtures/${programs[first+h]}.elf")
       done
-      "$sim/build/simul${n}_sim" --out "$batch" --wait-cycles "$wait" \
+      "$sim/build/$mode${n}_sim" --out "$batch" --wait-cycles "$wait" \
         --events "$batch/events" "${args[@]}"
       for ((h=0; h<n; h++)); do
         name="$fixtures/${programs[first+h]}"
         cmp "$name.ref" "$batch/h$h.sig"
         python3 "$sim/smt_records.py" "$batch" "$h" "$name.spike" "$name.elf" "$wait" "$n"
-        if [[ $n == 1 ]]; then cmp "$name.$wait.trace" "$batch/h$h.trace"; fi
+        if [[ $n == 1 && $mode == simul ]]; then cmp "$name.$wait.trace" "$batch/h$h.trace"; fi
       done
     done
   done
@@ -64,4 +71,4 @@ for n in (2, 4):
             raise ValueError(f"Missing mixed issue or contention at {directory}")
         print(n, wait, mixed, "mixed-hart cycles,", stats["contested"], "contested cycles")
 PY
-echo "SimulNyte passed 240 solo, 480 concurrent and 24 directed hart-runs."
+echo "SimulNyte ($mode) passed 240 solo, 480 concurrent and 24 directed hart-runs."

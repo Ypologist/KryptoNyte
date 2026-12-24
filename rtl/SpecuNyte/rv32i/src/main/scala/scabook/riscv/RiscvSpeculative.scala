@@ -10,7 +10,7 @@ import chisel3.util._
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
                   balanced: Boolean = false, retimed: Boolean = false,
-                  drain: Boolean = false) {
+                  drain: Boolean = false, solo: Boolean = false) {
   require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
   require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
   require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
@@ -84,7 +84,8 @@ class ControlEvents(p: Window) extends Bundle {
   * Only one context per lane can be reading. Its local tag and valid
   * pipeline steer the result back, including across another hart's flush.
   */
-class SharedWindowPort extends Bundle {
+class SharedWindowPort(solo: Boolean) extends Bundle {
+  val exclusive = if (solo) Some(Input(Bool())) else None
   val fetchRequest = Output(Bool())
   val fetchGrant = Input(Bool())
   val commitRequest = Output(Bool())
@@ -98,8 +99,9 @@ class SharedWindowPort extends Bundle {
 
 class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extends Module {
   require(!shared || p.drain)
+  require(!p.solo || shared)
   override def desiredName = if (shared) "D7Context" else "RiscvSpeculative"
-  val link = if (shared) Some(IO(new SharedWindowPort)) else None
+  val link = if (shared) Some(IO(new SharedWindowPort(p.solo))) else None
   import p._
   val io = IO(new CoreIO(width))
   val events = IO(Output(new Events(p)))
@@ -143,16 +145,23 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   // A fault-free branch cannot need the memory handshake. Preclassify
   // it alongside the head read, while the row is still speculative.
   // Only the live retirement prefix may authorize training.
-  val plan = if (drain) Some(lanes.map(i => completion(i)(head))) else None
+  // Solo uses a registered local guarantee, following the public D7
+  // Sustained experiment. Eligibility alone cannot guarantee an SMT
+  // grant. Under contention keep the original arbiter and row read.
+  val promised = if (solo) RegInit(false.B) else false.B
+  val sampleRow = if (solo) Mux(promised, head + 1.U, head) else head
+  val plainRow = if (solo) Some(Wire(Bool())) else None
+  val plan = if (drain) Some(lanes.map(i => completion(i)(sampleRow))) else None
   val trainable = plan.map(_.map { entry =>
     val r = entry.result
     RegNext(r.inst(6, 0) === RiscvOpcodes.BRANCH && r.cause === Cause.none, false.B)
   })
   val (bank, done) = if (drain) {
     val snapshot = plan.get.map(entry => RegNext(entry))
-    val stops = lanes.map(i => live(i)(head) && (!complete(i)(head) || terminal.get(i)(head)))
+    val stops = lanes.map(i => live(i)(sampleRow) && (!complete(i)(sampleRow) || terminal.get(i)(sampleRow)))
+    plainRow.foreach(_ := lanes.map(i => live(i)(sampleRow)).reduce(_ || _) && !stops.reduce(_ || _))
     val eligible = lanes.map(i =>
-      RegNext(live(i)(head) && complete(i)(head) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
+      RegNext(live(i)(sampleRow) && complete(i)(sampleRow) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
     (snapshot, eligible)
   } else if (deep) {
     val advanced = if (retimed) RegNext(pop, false.B) else RegNext(head) =/= head
@@ -192,20 +201,32 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   val recovering = if (drain) Some(RegInit(false.B)) else None
   val stopping = if (drain) Some(RegInit(false.B)) else None
   val cleanup = recovering.getOrElse(false.B) || stopping.getOrElse(false.B)
+  // During the transition to a single active hart an ordinary grant
+  // can still pop the row being sampled. Never promise that stale copy.
+  // The active mask may shrink until reset, never grow.
+  val nextPromise = if (solo) link.get.exclusive.get && plainRow.get &&
+    !cleanup && (promised || !pop) else false.B
+  if (solo) {
+    promised := nextPromise
+    when(promised) { assert(link.get.exclusive.get && link.get.commitGrant && pop && !cleanup) }
+  }
   val accept = Wire(lanesOf(Bool()))
   val fault = Wire(lanesOf(Bool()))
   // Selection sampled the pre-commit live set. Subtract exactly the
   // preceding accepts, or discard the snapshot on a row change. A
   // blocked access is sampled again with identical payload and tag.
   val active = if (drain) {
-    val discard = RegNext(pop || cleanup, true.B)
+    val discard = RegNext((pop && !promised) || cleanup, true.B)
+    val sampledRow = if (solo) Some(RegNext(sampleRow)) else None
     lanes.map { i =>
-      val sampled = RegNext(live(i)(head), false.B)
+      val sampled = RegNext(live(i)(sampleRow), false.B)
       // A fault is terminal just like a miss. Consume that slot in
       // this snapshot only. No later lane could have been eligible,
       // so the cleanup signal need not drive every data select.
-      val consumed = RegNext(accept(i) || fault(i), false.B)
-      sampled && !consumed && !discard
+      val consumed = RegNext((accept(i) || fault(i)) && !promised, false.B)
+      val valid = sampled && !consumed && !discard
+      if (solo) { when(valid) { assert(sampledRow.get === head && live(i)(head)) } }
+      valid
     }
   } else lanes.map(i => live(i)(head))
   // Consume the prepared prefix only when this context owns retirement.
@@ -214,7 +235,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     lanes.map(i => active(i) && done(i)).reduce(_ || _))
   def admitted(eligible: Bool): Bool =
     link.map(port => eligible && port.commitGrant).getOrElse(eligible)
-  val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(head), false.B))) else None
+  val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(sampleRow), false.B))) else None
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
   val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
@@ -339,8 +360,14 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   val dMask = RegInit(0.U(width.W))
   val dispatch = Reg(lanesOf(new Renamed(p)))
   val dispatchMask = RegInit(0.U(width.W))
-  val blockedRob = dispatchMask.orR && count === rows.U
+  val blockedRob = dispatchMask.orR && count === rows.U && !promised
   val push = dispatchMask.orR && !blockedRob && !flush
+  if (solo) {
+    when(push && count === rows.U) {
+      assert(tail === head && promised && pop)
+      for (i <- lanes) { assert(!pending(i)(head) && (!live(i)(head) || accept(i))) }
+    }
+  }
   // A committed writer releases exactly one old name, including
   // same-packet WAWs. Count writers instead of reducing the 64-bit map
   // on the front-end enable path. Check against both maps every cycle.
@@ -412,14 +439,14 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   }
 
   if (drain) {
-    // Predict the exact next stall from local capacity changes. The
-    // registered decision drives payload enables. Head movement cannot
-    // retroactively authorize a push into a full queue. The first fetch
-    // lane is always present in a valid packet, even if it redirects.
-    val nextFull = !pop && (count === rows.U || (count === (rows-1).U && push))
+    // A full row exchange keeps the queue full. Only a new guarantee
+    // can authorize the next such exchange.
+    val nextFull = if (solo) Mux(count === rows.U, !pop || push,
+      count === (rows-1).U && push && !pop)
+    else !pop && (count === rows.U || (count === (rows-1).U && push))
     val nextDispatch = Mux(advance, renameMask.orR, dispatchMask.orR && !push)
     val nextDecode = Mux(advance, fMask(0), dMask.orR)
-    val stall = (nextFull && nextDispatch) || (nextDecode && shortage.get)
+    val stall = (nextFull && nextDispatch && !nextPromise) || (nextDecode && shortage.get)
     running.get := !halted && !stopping.get && (cleanup || !stall)
   }
 
@@ -603,7 +630,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     // With spare capacity the tail points to an unused row. Only
     // dispatch may validate the speculative payload. Never overwrite
     // the head of a full queue, even on a simultaneous pop.
-    when(if (drain) count =/= rows.U else insert) {
+    when(if (drain) count =/= rows.U || (promised && push) else insert) {
       queue(tail) := put
       srcA(tail) := put.u.a
       srcB(tail) := put.u.b
