@@ -7,9 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Black-box checks for the commit-trained, tagged JALR target table. */
-class BtbPrecisionSpec extends AnyFlatSpec {
+class BtbPrecisionSpec extends TargetChecks(DeepWindow.btb(32))
+class BtbifPrecisionSpec extends TargetChecks(DeepWindow.btbIf)
+
+abstract class TargetChecks(config: Window) extends AnyFlatSpec {
   it should "predict committed JALR targets and preserve precise redirects" in {
-    simulate(new RiscvSpeculative(DeepWindow.btb(32))) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val base = 0x80000000L
       val stop = 0x00100073L
@@ -97,7 +100,7 @@ class BtbPrecisionSpec extends AnyFlatSpec {
       }
 
       // The first JALR trains offset 64. The next is correct, then the
-      // target changes to 80. The ALU taken branch between visits forces
+      // target changes to 80. The taken branch between visits forces
       // re-fetch after all prior training. A stale target fetch cannot trap.
       val warmAndRetarget = Map(
         0 -> lui(1, 0x80000),

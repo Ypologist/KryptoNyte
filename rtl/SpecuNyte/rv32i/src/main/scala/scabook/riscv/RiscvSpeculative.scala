@@ -12,7 +12,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   balanced: Boolean = false, retimed: Boolean = false,
                   drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false,
                   indexed: Boolean = false, stream: Boolean = false,
-                  turnover: Boolean = false, btbEntries: Int = 0) {
+                  turnover: Boolean = false, btbEntries: Int = 0,
+                  classifyInFetch: Boolean = false) {
+  require(!classifyInFetch || btbEntries > 0)
   require(btbEntries == 0 || (turnover && isPow2(btbEntries) && btbEntries >= 4 &&
     btbEntries <= 1024), "Use a power-of-two JALR table on the sustained D7 control")
   require(!turnover || stream, "Full-row reuse requires a successor snapshot")
@@ -588,8 +590,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       val tag = RegEnable(tags(select), advance)
       val saved = RegEnable(targets(select), advance)
       val present = RegEnable(valid(select), advance)
-      val w = fWord(i)
-      val applies = w.inst(6, 0) === RiscvOpcodes.JALR && w.inst(14, 12) === 0.U && !w.error
+      // The first map made fWord -> JALR recognition -> priority -> PC
+      // critical. Move the type check to IF beside the tag lookup.
+      def appliesTo(w: FetchWord): Bool =
+        w.inst(6, 0) === RiscvOpcodes.JALR && w.inst(14, 12) === 0.U && !w.error
+      val applies = if (classifyInFetch) {
+        val sampled = RegEnable(appliesTo(io.fetch(i)), advance)
+        when(fMask(i)) { assert(sampled === appliesTo(fWord(i))) }
+        sampled
+      } else appliesTo(fWord(i))
       val matched = present && tag === fPc(i)(31, indexBits + 2) && applies
       (matched, Cat(saved, 0.U(2.W)))
     })

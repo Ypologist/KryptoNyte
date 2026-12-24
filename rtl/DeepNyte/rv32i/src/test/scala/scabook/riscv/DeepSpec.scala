@@ -23,3 +23,5 @@ class SustainedSpec extends WindowChecks(DeepWindow.sustained)
 
 class BtbSpec extends WindowChecks(DeepWindow.btb(32))
 class BtbRowSpec extends RowPrecisionChecks(DeepWindow.btb(32))
+class BtbifSpec extends WindowChecks(DeepWindow.btbIf)
+class BtbifRowSpec extends RowPrecisionChecks(DeepWindow.btbIf)
