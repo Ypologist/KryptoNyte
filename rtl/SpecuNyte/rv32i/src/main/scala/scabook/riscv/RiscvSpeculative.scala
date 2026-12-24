@@ -12,7 +12,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   balanced: Boolean = false, retimed: Boolean = false,
                   drain: Boolean = false,
                   multiply: Option[(UInt, UInt, UInt) => UInt] = None,
-                  laneStages: Int = 0, turnover: Boolean = false) {
+                  laneStages: Int = 0, turnover: Boolean = false,
+                  compound: Option[(UInt, UInt, UInt, UInt) => (UInt, UInt)] = None) {
+  require(compound.isEmpty || (laneStages == 4 && turnover && width == 4))
   require(!turnover || (drain && extraRegisters >= 4 * width),
     "A sustained exchange needs the registered retirement plan and four spare rows of names")
   require(laneStages == 0 || (laneStages >= 3 && multiply.nonEmpty && drain))
@@ -50,10 +52,13 @@ class Scheduled(p: Window) extends Bundle {
   val u = new Renamed(p)
   val row = UInt(p.rowBits.W)
   val precedingStore = UInt(p.slotBits.W)
+  val paired = p.compound.map(_ => Bool())
+  val useB = p.compound.map(_ => Bool())
   val origin = if (p.unified) Some(UInt(log2Ceil(p.width).W)) else None
 }
 
 class Completion(p: Window) extends Bundle {
+  val paired = p.compound.map(_ => Bool())
   val result = new Result
   val dest = UInt(p.tagBits.W)
   val old = UInt(p.tagBits.W)
@@ -73,6 +78,8 @@ class Events(p: Window) extends Bundle {
   val forwarded = Bool()
   val redirect = Bool()
   val predictedTaken = UInt(3.W)
+  val pairGrant = p.compound.map(_ => UInt(2.W))
+  val pairRetire = p.compound.map(_ => UInt(2.W))
   val issueMask = UInt(p.width.W)
   val issuePc = Vec(p.width, UInt(32.W))
   val allocated = UInt(3.W)
@@ -603,6 +610,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // exactly its future WB slot in this lane. Dense products can still
   // issue on consecutive edges. A short operation cannot collide with one.
   val laneLaunch = if (localProducts) Some(Wire(lanesOf(Bool()))) else None
+  // Link only an adjacent, valid low MUL and ADD in one renamed
+  // packet. The ADD retains its own physical name and ROB entry.
+  val linkReady = compound.map(_ => Wire(lanesOf(UInt(rows.W))))
+  val selectedLink = compound.map(_ => Wire(lanesOf(Bool())))
   val productRows = if (localProducts) Some(Wire(lanesOf(UInt(rows.W)))) else None
   def advanceValid(en: Bool): Bool = RegNext(en && !cleanup, false.B)
 
@@ -616,6 +627,33 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     put.row := tail
     put.origin.foreach(_ := i.U)
     put.precedingStore := previous
+    if (compound.isDefined) {
+      put.paired.get := false.B
+      put.useB.get := false.B
+      linkReady.get(i) := 0.U
+      if (i > 0) {
+        val prev = dispatch(i-1)
+        val m = prev.decoded.op
+        val a = put.u.decoded.op
+        val fromA = put.u.a === prev.dest
+        val fromB = put.u.b === prev.dest
+        val matchPair = dispatchMask(i-1) && m.cause === Cause.none && a.cause === Cause.none &&
+          m.writes && a.writes && isProduct(m.inst) && m.inst(14,12) === 0.U &&
+          a.inst(6,0) === RiscvOpcodes.OP && a.inst(31,25) === 0.U &&
+          a.inst(14,12) === 0.U && (fromA ^ fromB)
+        put.useB.get := fromA
+        val link = Reg(Vec(rows, Bool()))
+        val other = Reg(Vec(rows, UInt(tagBits.W)))
+        when(insert) {
+          link(tail) := matchPair
+          other(tail) := Mux(fromA, put.u.b, put.u.a)
+          when(matchPair) { assert(a.pc === m.pc + 4.U) }
+        }
+        val partner = pending(i) & pending(i-1)
+        val readyThird = bits(rowsRange.map(j => link(j) && !busy(other(j))))
+        linkReady.get(i) := partner & RegNext(readyThird & partner, 0.U(rows.W))
+      }
+    }
     val candidate = if (retimed) dispatchMask(i) else insert
     previous = Mux(candidate && dispatch(i).decoded.op.c.memWrite, slot(tail, i), previous)
     // With spare capacity the tail points to an unused row. Only
@@ -667,21 +705,39 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       grant
     }
     for (i <- lanes) {
-      val one = select(ready(i))
-      val candidate = ready(i).orR && !cleanup
+      // Never delay the producer for its third input. If the next
+      // bank is idle, the producer's one-hot grant may also read its
+      // adjacent ADD. Otherwise leave the ADD for normal issue.
+      val join = if (compound.isDefined && i > 0) {
+        val grant = select(ready(i-1))
+        Mux(!ready(i).orR && !cleanup, grant & linkReady.get(i), 0.U(rows.W))
+      } else 0.U(rows.W)
+      val coupled = join.orR
+      val one = if (compound.isDefined) select(ready(i)) | join else select(ready(i))
+      val candidate = (ready(i).orR && !cleanup) || coupled
       requests.foreach(_(i) := candidate && isProduct(scheduled(i).u.decoded.op.inst))
       issue(i) := requests.map(r => candidate && (!r(i) || winner.get(i))).getOrElse(candidate)
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
+      selectedLink.foreach(_(i) := coupled)
+      scheduled(i).paired.foreach(_ := coupled)
+      if (compound.isDefined && i > 0) {
+        when(coupled) {
+          assert(issue(i-1) && !scheduled(i-1).paired.get)
+          assert(scheduled(i-1).row === scheduled(i).row)
+          assert(isProduct(scheduled(i-1).u.decoded.op.inst))
+          assert(scheduled(i).u.decoded.op.pc === scheduled(i-1).u.decoded.op.pc + 4.U)
+        }
+      }
       skipped(i) := issue(i) && one =/= select(pending(i))
       granted(i) := (if (sharedProduct.isDefined) Mux(issue(i), one, 0.U) else one)
       if (localProducts) {
-        laneLaunch.get(i) := candidate && (one & productRows.get(i)).orR
+        laneLaunch.get(i) := candidate && ((one & productRows.get(i)).orR || coupled)
         when(candidate) {
-          assert(laneLaunch.get(i) === isProduct(scheduled(i).u.decoded.op.inst))
+          assert(laneLaunch.get(i) === (isProduct(scheduled(i).u.decoded.op.inst) || coupled))
         }
       }
       when(issue(i)) {
-        assert(PopCount(one) === 1.U && scheduled(i).row === oldest(ready(i), head))
+        assert(PopCount(one) === 1.U && (coupled || scheduled(i).row === oldest(ready(i), head)))
       }
     }
   } else if (unified) {
@@ -740,6 +796,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     assert(PopCount(hits) <= 1.U)
     Mux(hits.reduce(_ || _), Mux1H(hits, results.map(_.data)), prf(tag))
   }
+  val addends = compound.map(_ => Wire(Vec(width-1, UInt(32.W))))
+  val pairedSums = compound.map(_ => Wire(Vec(width-1, UInt(32.W))))
+  def paired(u: Scheduled): Bool = u.paired.getOrElse(false.B)
   val announce = if (drain) Some(Wire(lanesOf(UInt(phys.W)))) else None
   // Only operand data are shared. Preserve the original per-bank valid,
   // row, destination and exception pipeline, including all cleanup kills.
@@ -780,10 +839,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         val normal = executing && op.writes && !op.c.memRead && !cleanup
         // iterate includes x at index 0, then one tag register per
         // internal data cut. The common WB capture completes M4.
-        val isMul = isProduct(op.inst)
+        // A linked ADD uses its own RR and WB capacity but borrows the
+        // previous bank's partial product. Both tags follow the long pipe.
+        val isMul = isProduct(op.inst) || paired(x)
         val tags = Seq.iterate(x, laneStages)(u => RegNext(u))
         val active = Seq.iterate(executing && isMul, laneStages)(advanceValid)
-        val short = valid && !isProduct(atFinish.u.decoded.op.inst)
+        val short = valid && !isProduct(atFinish.u.decoded.op.inst) && !paired(atFinish)
         val long = active.last
         assert(!(short && long))
         // The registered product first becomes visible in WB. Promise
@@ -802,12 +863,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         value.pc := late.pc
         value.inst := late.inst
         value.rd := Mux(late.writes, late.dec.rd, 0.U)
-        value.data := multiply.get(a, b, op.inst(13, 12))
+        val lowOrHigh = if (compound.isDefined && i < width - 1) {
+          val (mul, sum) = compound.get(a, b, op.inst(13, 12), addends.get(i))
+          pairedSums.get(i) := sum
+          mul
+        } else multiply.get(a, b, op.inst(13, 12))
+        if (compound.isDefined && i > 0) {
+          addends.get(i-1) := Mux(x.useB.get, b, a)
+          value.data := Mux(paired(tags.last), pairedSums.get(i-1), lowOrHigh)
+          when(long && paired(tags.last)) {
+            assert(exValid(i-1) && ex(i-1).row === tags.last.row)
+            assert(exResult(i-1).inst(31,25) === 1.U && exResult(i-1).inst(14,12) === 0.U)
+          }
+        } else value.data := lowOrHigh
         value.cause := late.cause
         value.tval := late.pc
         bypassProduct.get(i) := RegNext(long && late.writes && !cleanup, false.B)
         when(bypassProduct.get(i)) {
-          assert(wbValid(i) && isProduct(atWb(i).u.decoded.op.inst) && atWb(i).u.dest.orR)
+          assert(wbValid(i) && (isProduct(atWb(i).u.decoded.op.inst) || paired(atWb(i))) && atWb(i).u.dest.orR)
         }
         (Mux(long, tags.last, atFinish), short || long,
           Mux(long, value, SlicedExecute.finish(partial, io.byteWindow)))
@@ -929,6 +1002,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       1.U -> Cat(Fill(16, signed && store(15)), store(15, 0))))
     val entry = Wire(new Completion(p))
     entry.result := r
+    entry.paired.foreach(_ := paired(w))
     entry.dest := w.u.dest
     entry.old := w.u.old
     entry.miss := w.u.decoded.predicted =/= r.taken
@@ -1090,6 +1164,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   events.forwarded := forwarded
   events.redirect := redirect
   events.predictedTaken := PopCount(lanes.map(i => accept(i) && bank(i).result.taken && !miss(i)))
+  events.pairGrant.foreach(_ := PopCount(selectedLink.get))
+  events.pairRetire.foreach(_ := PopCount(lanes.map(i => accept(i) && bank(i).paired.get)))
   events.issueMask := issue.asUInt
   val writing = lanes.map(i => advance && !flush && dMask(i) && d(i).op.writes)
   events.allocated := (if (deep) PopCount(writing) else PopCount(allocated))
