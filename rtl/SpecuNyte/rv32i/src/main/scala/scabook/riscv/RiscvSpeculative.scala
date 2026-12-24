@@ -601,14 +601,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val awake = pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
     // A sampled grant candidate must still be pending. A row whose
     // pending bit fell cannot be reallocated until after retirement.
-    val sampled = if (drain) pending(i) & RegNext(awake, 0.U(rows.W)) else awake
     if (localProducts) {
+      val sampled = pending(i) & RegNext(awake, 0.U(rows.W))
       val products = Reg(Vec(rows, Bool()))
       when(insert) { products(tail) := isProduct(put.u.decoded.op.inst) }
       productRows.get(i) := products.asUInt
       val reserved = Seq.iterate(laneLaunch.get(i), laneStages - 1)(advanceValid).last
       ready(i) := sampled & Mux(reserved, products.asUInt, ~0.U(rows.W))
-    } else ready(i) := sampled
+    } else ready(i) := (if (drain) pending(i) & RegNext(awake, 0.U(rows.W)) else awake)
     contended(i) := PopCount(ready(i)) > 1.U
   }
   val granted = Wire(lanesOf(UInt(rows.W)))
@@ -740,12 +740,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       // edges in advance. During EX2 sample readiness, during WB grant,
       // then read the file after the physical write. Loads never promise.
       val op = x.u.decoded.op
+      if (!localProducts) {
+        announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead && !cleanup)
+      }
       val partial = RegNext(SlicedExecute.start(op, a, b))
       val atFinish = RegNext(x)
       val valid = RegNext(executing && !cleanup, false.B)
-      val normal = executing && op.writes && !op.c.memRead && !cleanup
-      if (!localProducts) { announce.get(i) := bit(x.u.dest, normal) }
       if (localProducts) {
+        val normal = executing && op.writes && !op.c.memRead && !cleanup
+        // iterate includes x at index 0, then one tag register per
+        // internal data cut. The common WB capture completes M4.
         val isMul = isProduct(op.inst)
         val tags = Seq.iterate(x, laneStages)(u => RegNext(u))
         val active = Seq.iterate(executing && isMul, laneStages)(advanceValid)

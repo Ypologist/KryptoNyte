@@ -244,6 +244,25 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
         assert(got.requests.isEmpty)
       }
 
+      // Rotate the function *within each bank* on consecutive grants.
+      // Distinct high/low results make a one-cycle tag slip observable.
+      if (local) {
+        val count = 128
+        def fn(i: Int): Int = ((i / 4) + i) % 4
+        val expected = Vector(381L, 0L, 0xffffff81L, 0xffffff7eL)
+        val p = Seq(addi(1, 0, -127), addi(2, 0, -3), addi(3, 0, 0), addi(4, 0, 0)) ++
+          Vector.tabulate(count)(i => r(1, 2, 1, fn(i), 5 + (i % 16))) ++ Seq(stop)
+        val got = run(p)
+        assert(got.retired == (0 until 4 + count).toVector)
+        assert(got.writes.drop(4) == Vector.tabulate(count)(i => (5 + (i % 16)) -> expected(fn(i))))
+        for (lane <- 0 until 4) {
+          val grants = got.issueCycles.collect {
+            case (c, i) if i >= 4 && i < 4 + count && i % 4 == lane => (c, fn(i - 4))
+          }
+          assert(grants.zip(grants.drop(1)).exists { case ((t, f), (u, g)) => u == t + 1 && f != g })
+        }
+      }
+
       // Wrap the ROB and reuse destination names while the unit stays full.
       locally {
         val count = 256
