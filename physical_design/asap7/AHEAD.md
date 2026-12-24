@@ -93,6 +93,65 @@ and 172.9948 ps of buffers. The correction registers have a separate
 requests and a single held-address flag. A runtime benefit requires a
 cycle reduction greater than `1 − 658.3589 / 660.4660`, about 0.32%.
 
+## What the earlier address buys
+
+All 43 inputs match the reference image, result, instruction count
+and full seven-word retirement digest. The 22 originals retire
+236,802,283 instructions. The 21 O3 inputs retire 232,590,208. Within
+each build, compare the same programs against the stack-only control.
+
+| Inputs | Cycles before | Cycles after | Total IPC after | GM IPC after | Before ms | After ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Original 22 | 450,043,341 | 438,030,354 | 0.5406 | 0.5259 | 296.290 | 289.304 |
+| Matched O1 21 | 450,035,100 | 438,022,258 | 0.5406 | 0.5153 | 296.285 | 289.299 |
+| Matched O3 21 | 442,877,558 | 431,028,198 | 0.5396 | 0.5136 | 291.572 | 284.679 |
+
+Total IPC divides sums. GM weights each image equally. Estimated elapsed
+time uses measured cycles at each design's mapped register period. Ahead
+reduces total time by 2.36% for both the original and the O3 sets. Three
+programs lose time in both sets, `crc32`, `nettle-aes` and `nettle-sha256`.
+For `crc32` the gain in cycles is too small to cover the 0.32% longer period.
+
+Every one of the 43 runs satisfies the same equation. Cycles saved equal
+the reduction in empty recovery cycles and equal the number of validated
+hints. On the original 22, 12,012,987 hints match and 186,965 give way to
+a different correction. O3 has 11,849,360 matches and 190,075 different
+corrections. Every redirect has a hint on these inputs. Even a long lead
+saves only one edge because the packet cannot enter decode before cleanup.
+
+## Where further work can help
+
+For the original 22, count the 438,030,354 cycles in separate ways.
+
+* **Control occupancy.** Exclude 12,199,952 cleanup edges. The remaining
+  edges average 3.74 incomplete live conditional or indirect transfers,
+  peak 16. At least two are present on 68.95% of those edges. At least
+  two reach WB together on 0.77%. The first figure includes controls in
+  progress whose result has yet to be recorded in the ROB.
+* **Issue.** At least two controls including direct jumps receive grants
+  on 0.90% of all cycles. Four control grants occur 2,552 times. The
+  front end follows at most the first predicted transfer in one packet.
+  A multi-branch execution window does not provide four taken targets.
+* **Slots.** Of 1,752,121,416 issue slots, 48,799,808 are cleanup,
+  200,322,896 have no waiting work, 763,452,236 have pending but no
+  eligible work, 300,209,843 lack enough eligible instructions,
+  61,009,551 are lost to bank conflicts and 141,524,799 are grants in
+  excess of the 236,802,283 useful retirements. This partition sums
+  exactly. No eligible work is a symptom that includes dependency latency.
+* **Backpressure and commit.** A full ROB blocks dispatch on
+  120,502,513 cycles. There are no PRF stalls. Empty intervals between
+  a retiring miss and renewed retirement span 146,586,389 cycles, about
+  33.465% of the run. Memory conflicts occur on 6,895,213 cycles. These
+  measurements overlap the issue partition and each other.
+
+Conditional direction accounts for 12,185,806 of 12,199,952 remaining
+redirects. Another address buffer can do little about these. A distinct
+experiment can begin corrected execution before the miss retires, keeping
+the valid older prefix and restoring rename, memory and return history.
+It must pay for checkpoints, tolerate an older fault or delayed branch
+and remeasure the clock. The present measurements establish no speedup
+for that design.
+
 ## Reproduce
 
 Prepare the [BTB measurements](https://github.com/Ypologist/KryptoNyte/blob/34c53ff132f153c2b5a901b079a2c1fbebb49757/physical_design/asap7/BTB.md#reproduce)
