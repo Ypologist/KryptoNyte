@@ -45,6 +45,10 @@ class RasSpec extends WindowChecks(DeepWindow.ras)
 class RasRowSpec extends RowPrecisionChecks(DeepWindow.ras)
 class RasTargetSpec extends TargetChecks(DeepWindow.ras)
 
+// Exercise the instrumented control through the same testOnly pattern.
+class TagwatchSpec extends WindowChecks(DeepWindow.tagWatch)
+class TagwatchFlightSpec extends BranchFlightChecks(DeepWindow.tagWatch)
+
 class TandemSpec extends WindowChecks(DeepWindow.tandem)
 class TandemRowSpec extends RowPrecisionChecks(DeepWindow.tandem)
 class TandemReturnSpec extends ReturnChecks(DeepWindow.tandem)
