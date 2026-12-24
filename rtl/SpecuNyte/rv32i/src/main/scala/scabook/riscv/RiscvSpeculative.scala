@@ -12,7 +12,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   balanced: Boolean = false, retimed: Boolean = false,
                   drain: Boolean = false,
                   multiply: Option[(UInt, UInt, UInt) => UInt] = None,
-                  laneStages: Int = 0) {
+                  laneStages: Int = 0, turnover: Boolean = false) {
+  require(!turnover || (drain && extraRegisters >= 4 * width),
+    "A sustained exchange needs the registered retirement plan and four spare rows of names")
   require(laneStages == 0 || (laneStages >= 3 && multiply.nonEmpty && drain))
   val localProducts = laneStages > 0
   val sharedProduct = if (localProducts) None else multiply
@@ -133,16 +135,22 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // A fault-free branch cannot need the memory handshake. Preclassify
   // it alongside the head read, while the row is still speculative.
   // Only the live retirement prefix may authorize training.
-  val plan = if (drain) Some(lanes.map(i => completion(i)(head))) else None
+  // Port the sustained exchange from KryptoNyte 26d9f79. Only an
+  // already completed, ordinary row may guarantee next-edge retirement.
+  val promised = if (turnover) RegInit(false.B) else false.B
+  val sampleRow = if (turnover) Mux(promised, head + 1.U, head) else head
+  val plainRow = if (turnover) Some(Wire(Bool())) else None
+  val plan = if (drain) Some(lanes.map(i => completion(i)(sampleRow))) else None
   val trainable = plan.map(_.map { entry =>
     val r = entry.result
     RegNext(r.inst(6, 0) === RiscvOpcodes.BRANCH && r.cause === Cause.none, false.B)
   })
   val (bank, done) = if (drain) {
     val snapshot = plan.get.map(entry => RegNext(entry))
-    val stops = lanes.map(i => live(i)(head) && (!complete(i)(head) || terminal.get(i)(head)))
+    val stops = lanes.map(i => live(i)(sampleRow) && (!complete(i)(sampleRow) || terminal.get(i)(sampleRow)))
+    plainRow.foreach(_ := lanes.map(i => live(i)(sampleRow)).reduce(_ || _) && !stops.reduce(_ || _))
     val eligible = lanes.map(i =>
-      RegNext(live(i)(head) && complete(i)(head) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
+      RegNext(live(i)(sampleRow) && complete(i)(sampleRow) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
     (snapshot, eligible)
   } else if (deep) {
     val advanced = if (retimed) RegNext(pop, false.B) else RegNext(head) =/= head
@@ -182,23 +190,34 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val recovering = if (drain) Some(RegInit(false.B)) else None
   val stopping = if (drain) Some(RegInit(false.B)) else None
   val cleanup = recovering.getOrElse(false.B) || stopping.getOrElse(false.B)
+  val nextPromise = if (turnover) plainRow.get && !cleanup else false.B
+  if (turnover) {
+    promised := nextPromise
+    when(promised) { assert(pop && !cleanup) }
+  }
   val accept = Wire(lanesOf(Bool()))
   val fault = Wire(lanesOf(Bool()))
-  // Selection sampled the pre-commit live set. Subtract exactly the
-  // preceding accepts, or discard the snapshot on a row change. A
-  // blocked access is sampled again with identical payload and tag.
+  // A resampled row excludes its accepted prefix. In sustained mode a
+  // pop samples a different row, whose lane numbers start afresh.
+  // Blocked transfers retain the same address, data and tag. A miss
+  // invalidates even a prefetched successor, then the cleanup sample.
   val active = if (drain) {
-    val discard = RegNext(pop || cleanup, true.B)
+    val discard = if (turnover) RegNext((pop && !promised) || cleanup, true.B)
+                  else RegNext(pop || cleanup, true.B)
+    val sampledRow = if (turnover) Some(RegNext(sampleRow)) else None
     lanes.map { i =>
-      val sampled = RegNext(live(i)(head), false.B)
-      // A fault is terminal just like a miss. Consume that slot in
-      // this snapshot only. No later lane could have been eligible,
-      // so the cleanup signal need not drive every data select.
-      val consumed = RegNext(accept(i) || fault(i), false.B)
-      sampled && !consumed && !discard
+      val sampled = RegNext(live(i)(sampleRow), false.B)
+      val same = if (turnover) !promised else true.B
+      val consumed = if (turnover) RegNext((accept(i) || fault(i)) && same, false.B)
+                     else RegNext(accept(i) || fault(i), false.B)
+      val valid = sampled && !consumed && !discard
+      if (turnover) {
+        when(valid) { assert(sampledRow.get === head && live(i)(head)) }
+      }
+      valid
     }
   } else lanes.map(i => live(i)(head))
-  val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(head), false.B))) else None
+  val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(sampleRow), false.B))) else None
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
   val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
@@ -323,8 +342,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val dMask = RegInit(0.U(width.W))
   val dispatch = Reg(lanesOf(new Renamed(p)))
   val dispatchMask = RegInit(0.U(width.W))
-  val blockedRob = dispatchMask.orR && count === rows.U
+  val blockedRob = dispatchMask.orR && count === rows.U && !promised
   val push = dispatchMask.orR && !blockedRob && !flush
+  if (turnover) {
+    when(push && count === rows.U) {
+      assert(tail === head && promised && pop)
+      for (i <- lanes) {
+        assert(!pending(i)(head) && (!live(i)(head) || accept(i)))
+      }
+    }
+  }
   // A committed writer releases exactly one old name, including
   // same-packet WAWs. Count writers instead of reducing the 64-bit map
   // on the front-end enable path. Check against both maps every cycle.
@@ -397,13 +424,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
 
   if (drain) {
     // Predict the exact next stall from local capacity changes. The
-    // registered decision drives payload enables. Head movement cannot
-    // retroactively authorize a push into a full queue. The first fetch
-    // lane is always present in a valid packet, even if it redirects.
-    val nextFull = !pop && (count === rows.U || (count === (rows-1).U && push))
+    // registered decision drives payload enables. A simultaneous pop
+    // and push into a full ROB leaves it full. Only a registered
+    // promise may authorize the *next* such exchange.
+    val nextFull = if (turnover) Mux(count === rows.U, !pop || push,
+      count === (rows-1).U && push && !pop)
+    else !pop && (count === rows.U || (count === (rows-1).U && push))
     val nextDispatch = Mux(advance, renameMask.orR, dispatchMask.orR && !push)
     val nextDecode = Mux(advance, fMask(0), dMask.orR)
-    val stall = (nextFull && nextDispatch) || (nextDecode && shortage.get)
+    val stall = (nextFull && nextDispatch && !nextPromise) || (nextDecode && shortage.get)
     running.get := !halted && !stopping.get && (cleanup || !stall)
   }
 
@@ -590,9 +619,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val candidate = if (retimed) dispatchMask(i) else insert
     previous = Mux(candidate && dispatch(i).decoded.op.c.memWrite, slot(tail, i), previous)
     // With spare capacity the tail points to an unused row. Only
-    // dispatch may validate the speculative payload. Never overwrite
-    // the head of a full queue, even on a simultaneous pop.
-    when(if (drain) count =/= rows.U else insert) {
+    // dispatch may validate the speculative payload. In a full queue
+    // the old head has already been captured and must retire on this
+    // edge before the new tail can replace it.
+    when(if (drain) count =/= rows.U || (promised && push) else insert) {
       queue(tail) := put
       srcA(tail) := put.u.a
       srcB(tail) := put.u.b

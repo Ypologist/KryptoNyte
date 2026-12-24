@@ -21,14 +21,18 @@ object DeepWindow {
       unit.io.fn := fn
       unit.io.result
     })
+  // Arithmetic and bypass are identical to mul4. A guaranteed exchange
+  // covers a full ROB together with the rename and delayed-release groups.
+  val mulflow = mul4.copy(turnover = true, extraRegisters = 16)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || args.sameElements(Array("retimed")) ||
     args.sameElements(Array("drain")) || args.sameElements(Array("d7mul")) ||
-    args.sameElements(Array("mul4")),
-    "Expected no argument, retimed, drain, d7mul or mul4")
+    args.sameElements(Array("mul4")) || args.sameElements(Array("mulflow")),
+    "Expected no argument, retimed, drain, d7mul, mul4 or mulflow")
   val config = if (args.contains("d7mul")) DeepWindow.d7mul
+    else if (args.contains("mulflow")) DeepWindow.mulflow
     else if (args.contains("mul4")) DeepWindow.mul4
     else DeepWindow.config.copy(retimed = args.nonEmpty, drain = args.contains("drain"))
   val out = args.headOption.map(n => s"generated/$n").getOrElse("generated")
