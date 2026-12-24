@@ -316,14 +316,16 @@ The resulting `select.csv` covers only final product selection. Use
 `comparison/timing.csv` for whole-core clock and interface estimates.
 
 Use Verilator 5.032 with the per-core build directories produced above.
-If a directory has been cleaned, run
-`ISSUE_WIDTH=mulflow bash tests/sim/build_issue_sim.sh` with the relevant core name
-to rebuild that archive first. The probe binds to the internal names
+The loop rebuilds any missing archive from its generated RTL.
+The probe binds to the internal names
 of this elaboration. It requires neither new ports nor a different
 synthesis build.
 
 ```bash
 for core in mulflow flow64 muladd pair64; do
+  if ! test -s "$S/${core}_obj/VScalar__ALL.a"; then
+    ISSUE_WIDTH="$core" bash tests/sim/build_issue_sim.sh
+  fi
   mkdir -p "$W/probe/$core"
   make -C "$S/${core}_obj" -f VScalar.mk -f "$Z/window_probe.mk" window-probe \
     DRIVER="$PWD/tests/sim/issue_sim.cpp" OBS="$W/probe/$core/observer"
