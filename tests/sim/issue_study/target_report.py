@@ -5,6 +5,7 @@ from statistics import geometric_mean
 
 from call_report import ROOT, areas, physical, read_csv, require, write
 from report import row
+import steering
 from retirement_report import COUNTERS, HARDWARE as CONTROLS, unique
 
 # Digest of sorted RTL input manifests, distinct from a netlist digest.
@@ -13,8 +14,9 @@ HARDWARE = {
     "btbif": "a0a8469418aa53e8a4e5dd09c6e3aabf9e12bc6387af242df794ead37cce5182",
     "ras": "400ad97bd3171f3d67b5e7dc7059751a0bbd4c90589a19a8c9b370532389a354",
     "stack": "a72d389d67fb76cbfbee6b8522bf72a317cf0cfc7f8d6f9f2102e4a792c58f29",
+    "ahead": "0276dc05b8883766d63e11d305ca4761f367e5344f3ada81119027205b574489",
 }
-PORTS = {"btb": 749, "btbif": 749, "ras": 751, "stack": 749}
+PORTS = {"btb": 749, "btbif": 749, "ras": 751, "stack": 749, "ahead": 751}
 TARGETS = ("conditional jal jalr returns branchMiss jalrMiss btbHit btbWrong returnHit "
            "returnWrong rasHit rasWrong").split()
 BASES = ("drain", "sustained")
@@ -82,10 +84,12 @@ def main():
     for k in ("mapped", "budgets", "liberty", "lef", "work", "reference", "controls", "out"):
         p.add_argument("--" + k, type=Path, required=True)
     p.add_argument("--generated", type=Path, default=ROOT / "rtl/DeepNyte/rv32i/generated")
+    p.add_argument("--targets", type=Path, default=ROOT / "rtl/DeepNyte/rv32i/target")
     p.add_argument("--timing-only", action="store_true")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     times = timing(args)
+    steering.directed(args.targets, args.out)
     if args.timing_only:
         return
     def matched(rows):
@@ -108,9 +112,9 @@ def main():
             require(r["result"] == expect["expected"] and all(r[k] == expect[k] for k in
                     ("retired", "trace_sha256", "image_sha256", "taken")), f"{c} stream {key}")
             a = counters(r, baseline[key], c in BASES)
-            if c in {"ras", "stack"}:
+            if c in {"ras", "stack", "ahead"}:
                 require("rasHit" in r and "rasWrong" in r, "missing return observations")
-                if c == "stack":
+                if c in {"stack", "ahead"}:
                     require(a["btbHit"] == 0, "unexpected fallback")
             base = int(results["sustained"][key]["cycles"])
             suite.append(dict(core=c, build=key[0], name=key[1], result=r["result"],
@@ -125,6 +129,7 @@ def main():
             gm = geometric_mean(r["retired"]/r["cycles"] for r in rows)
             summary.append(dict(core=c, build=build, images=size, **sums,
                                 **metrics(sums, times, c, base), gm_ipc=f"{gm:.9f}"))
+    steering.accounts(results, times, args.out)
     write(args.out / "suite.csv", suite)
     write(args.out / "summary.csv", summary)
 

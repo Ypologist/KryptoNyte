@@ -59,7 +59,10 @@ def main():
     for name in ("images", "reference", "sim", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=2)
-    parser.add_argument("--probe-o1", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--probe-all", action="store_true",
+                       help="capture the same observer on all 43 matched images")
+    modes.add_argument("--probe-o1", action="store_true",
                         help="use the Chapter 19 observer binary to classify the 22 original runs")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -71,6 +74,7 @@ def main():
             programs["o1"] - {"rv32i_bench"} == programs["o3"], "Wrong comparison cohorts")
     if args.probe_o1:
         rows = [r for r in rows if r["build"] == "o1"]
+    args.probe_o1 = args.probe_o1 or args.probe_all
     results = []
     with ThreadPoolExecutor(max_workers=args.jobs) as executor:
         tasks = [executor.submit(measure, row, args)
