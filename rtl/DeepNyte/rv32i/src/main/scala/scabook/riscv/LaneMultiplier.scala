@@ -43,9 +43,11 @@ class LaneMultiplier extends Module {
   private def stage(in: Seq[UInt], levels: Int): Seq[UInt] =
     Seq.iterate(in, levels + 1)(reduce).last.map(v => RegNext(v))
 
-  val first = stage(rows, 2)   // 35 -> 24 -> 16
-  val middle = stage(first, 3) // 16 -> 11 -> 8 -> 6
-  val last = stage(middle, 3)  // 6 -> 4 -> 3 -> 2
+  // Move reduction forward into available M1/M2 time. This makes both
+  // byte sums and local propagation available at the M3/M4 boundary.
+  val first = stage(rows, 3)   // 35 -> 24 -> 16 -> 11
+  val middle = stage(first, 4) // 11 -> 8 -> 6 -> 4 -> 3
+  val last = reduce(middle)    // M3 starts with 3 -> 2, then byte sums
   require(last.size == 2)
   val high = ShiftRegister(io.fn.orR, LaneMultiplier.stages - 1)
   // Every byte forms both sums before the incoming carry is known.
@@ -53,14 +55,16 @@ class LaneMultiplier extends Module {
   // Form all eight carry-ins in parallel from the lower byte ranges.
   val x = last.head.asTypeOf(Vec(8, UInt(8.W)))
   val y = last.last.asTypeOf(Vec(8, UInt(8.W)))
-  val zero = (0 until 8).map(i => x(i) +& y(i))
-  val one = (0 until 8).map(i => ~((~x(i)) + (~y(i))))
-  val propagate = (0 until 8).map(i => (x(i) | y(i)).andR)
+  val chunks0 = RegNext(VecInit((0 until 8).map(i => x(i) +& y(i))))
+  val chunks1 = RegNext(VecInit((0 until 8).map(i => ~((~x(i)) + (~y(i))))))
+  val carryP = RegNext(VecInit((0 until 8).map(i => (x(i) | y(i)).andR)))
+
+  // M4 combines only group carries and the low/high selection.
   val product = VecInit((0 until 8).map { i =>
     val carry = (0 until i).map { j =>
-      ((j+1) until i).foldLeft(zero(j)(8))((c, k) => c && propagate(k))
+      ((j + 1) until i).foldLeft(chunks0(j)(8))((c, k) => c && carryP(k))
     }.foldLeft(false.B)(_ || _)
-    Mux(carry, one(i), zero(i)(7, 0))
+    Mux(carry, chunks1(i), chunks0(i)(7, 0))
   }).asUInt
   io.result := Mux(high, product(63, 32), product(31, 0))
 }
