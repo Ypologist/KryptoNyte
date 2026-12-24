@@ -51,6 +51,11 @@ def main():
     families = {}
     for cell, q in regs.items():
         key = re.split(r'[_\[]', q)[0]
+        # Keep the D7 local multiplier's actual pipeline cuts distinct.
+        # Each cell remains in exactly one family. The timing deck is unchanged.
+        lane = re.match(r"value_data_unit(?:_\d+)?\.(first|middle|last|high|chunks|carry)", q)
+        if lane:
+            key = "products-" + lane.group(1)
         families.setdefault(targets.get(key, key), []).append(cell)
     out = args.out
     out.mkdir(exist_ok=False, parents=True)
