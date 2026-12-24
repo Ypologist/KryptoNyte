@@ -11,6 +11,7 @@ from retirement_report import unique
 from target_report import HARDWARE as CONTROLS, counters
 
 HARDWARE = {
+    "prefix": "a9a8a1c2d9c5d2d06aae2e11eec68a69841acba9fb76a721de6606b5a6667c9c",
     "checkpoint": "d01b536f377e0a14abdb1597e31c4743a9ddfe4b0244f6e28d1dc1f7315164b2",
 }
 COLUMNS = "parked earlyUsed earlyWrong controlIssue0 controlIssue1 controlIssue2 controlIssue3 controlIssue4"
@@ -63,11 +64,12 @@ def main():
     p.add_argument("--generated", type=Path, default=project / "generated")
     p.add_argument("--targets", type=Path, default=project / "target")
     p.add_argument("--timing-only", action="store_true")
+    p.add_argument("--name", choices=tuple(HARDWARE), default="checkpoint")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     area = areas(args.liberty, args.lef)
     times, stages, timeline = {}, [], []
-    for c in HARDWARE:
+    for c in (args.name,):
         entry, groups = physical(c, args, area, HARDWARE, outputs=759)
         full = row(args.mapped / c, area, {})
         for kind in ("inputs", "outputs", "through", "memory", "issue", "rename", "writeback"):
@@ -97,7 +99,7 @@ def main():
     profile = matched(args.work / "profile/baseline.csv")
     require(base.keys() == profile.keys() == reference.keys(), "control cohort")
     suite, summary = [], []
-    for c in HARDWARE:
+    for c in (args.name,):
         runs = unique(read_csv(args.work / c / "runs.csv"), 43)
         require(runs.keys() == base.keys(), "program set")
         ps = times[c]["r2r"]
