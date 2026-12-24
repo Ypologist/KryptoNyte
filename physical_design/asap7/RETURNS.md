@@ -109,6 +109,41 @@ at 55.9627 + 583.6910 + 18.7050 ps. The 666.667 ps engineering target
 is met only in the stack-only row of these three maps. No placement,
 routing, power or silicon measurement is implied.
 
+## Actual returns and elapsed time
+
+The full 43-image RTL runs agree with the depth-eight replay on **every**
+image. Neither implementation used a stale stack address on these inputs.
+The original 22 have 2,853,617 correct returns from the stack, while O3
+has 2,819,209. Both cohorts have the same 123 empty returns in
+`sglib-combined`. The stale-target test remains important because software
+can modify a link register or use it for a different purpose.
+
+| Inputs | Design | Cycles | Total IPC | GM IPC | JALR misses | Estimated ms |
+|---|---|---:|---:|---:|---:|---:|
+| Original 22 | btbif | 471,689,718 | 0.5020 | 0.5021 | 1,673,077 | 327.639 |
+| Original 22 | ras | 449,885,339 | 0.5264 | 0.5177 | 5,078 | 340.129 |
+| Original 22 | stack | 450,043,341 | 0.5262 | 0.5169 | 14,146 | 296.290 |
+| O3 21 | btbif | 469,477,803 | 0.4954 | 0.4877 | 2,076,639 | 326.102 |
+| O3 21 | ras | 442,732,515 | 0.5254 | 0.5057 | 5,634 | 334.721 |
+| O3 21 | stack | 442,877,558 | 0.5252 | 0.5048 | 14,146 | 291.572 |
+
+Use 236,802,283 original and 232,590,208 O3 retirements. Total IPC divides
+sums, GM weights each image equally and estimated time uses each design's
+own R2R period. The same 21 at O1 take 327.633, 340.123 and 296.285 ms.
+
+For the original set, the fallback table supplies 9,068 correct targets
+(12,011 hits less 2,943 stale). It saves 158,002 cycles. Its extra delay
+costs 43.839 ms over the stack alone. The stack alone reduces total time
+by 7.57% relative to Sustained without either predictor. All 22 original
+and 21 O3 estimated times improve, although the smallest differences are
+too small to interpret as meaningful physical gains. Keep the eight-entry
+stack alone as the next control.
+
+Both builds preserve image, result, count and full retirement digest
+on each of the 43 programs. In addition to the directed stack cases, both
+passed lint, 40 architectural RV32I ELFs against Spike with and without
+memory waits, and four directed ELFs at both delays.
+
 ## Reproduce
 
 Use the [BTB commands and trace manifest](https://github.com/Ypologist/KryptoNyte/blob/34c53ff132f153c2b5a901b079a2c1fbebb49757/physical_design/asap7/BTB.md#reproduce)
