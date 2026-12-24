@@ -5,6 +5,9 @@ class DeepSpec extends WindowChecks(DeepWindow.config)
 
 class CreditSpec extends WindowChecks(DeepWindow.credit)
 
+class Names72Spec extends WindowChecks(DeepWindow.names72)
+class Names76Spec extends WindowChecks(DeepWindow.names76)
+
 class RetimedSpec extends WindowChecks(DeepWindow.config.copy(retimed = true))
 
 class DrainSpec extends WindowChecks(DeepWindow.config.copy(retimed = true, drain = true))
