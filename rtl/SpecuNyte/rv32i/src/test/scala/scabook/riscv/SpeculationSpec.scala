@@ -124,6 +124,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           outstanding += allocated - value(e.freed)
           assert(outstanding >= 0)
           val redirect = high(e.redirect)
+          val reusedFetch = e.earlyUsed.exists(x => high(x))
+          assert(!reusedFetch || redirect)
           if (width == 2 && value(e.issueMask) == 3)
             issuePairs += index(value(e.issuePc(0))) -> index(value(e.issuePc(1)))
           if (orderedConsumers > 0) {
@@ -153,7 +155,11 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
             val retained = if (config.early) occupiedNames else 0L
             assert(retained >= 0 && retained <= outstanding)
             outstanding = retained
-            redirects += index(value(io.fetchPc))
+            // A reused packet was already on the port at cleanup.
+            // Its successor must be on the port after that same edge.
+            val after = index(value(io.fetchPc))
+            if (reusedFetch) assert(after == fetchBase + width)
+            redirects += (if (reusedFetch) fetchBase else after)
           }
           cycle += 1
         }
