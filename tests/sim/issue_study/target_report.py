@@ -11,8 +11,10 @@ from retirement_report import COUNTERS, HARDWARE as CONTROLS, unique
 HARDWARE = {
     "btb": "e849a4ac7b9aecae76a30f354b95bdab4bfbe09199ef22363fd77b72fd98c14a",
     "btbif": "a0a8469418aa53e8a4e5dd09c6e3aabf9e12bc6387af242df794ead37cce5182",
+    "ras": "400ad97bd3171f3d67b5e7dc7059751a0bbd4c90589a19a8c9b370532389a354",
+    "stack": "a72d389d67fb76cbfbee6b8522bf72a317cf0cfc7f8d6f9f2102e4a792c58f29",
 }
-PORTS = {"btb": 749, "btbif": 749}
+PORTS = {"btb": 749, "btbif": 749, "ras": 751, "stack": 749}
 TARGETS = ("conditional jal jalr returns branchMiss jalrMiss btbHit btbWrong returnHit "
            "returnWrong rasHit rasWrong").split()
 BASES = ("drain", "sustained")
@@ -106,6 +108,10 @@ def main():
             require(r["result"] == expect["expected"] and all(r[k] == expect[k] for k in
                     ("retired", "trace_sha256", "image_sha256", "taken")), f"{c} stream {key}")
             a = counters(r, baseline[key], c in BASES)
+            if c in {"ras", "stack"}:
+                require("rasHit" in r and "rasWrong" in r, "missing return observations")
+                if c == "stack":
+                    require(a["btbHit"] == 0, "unexpected fallback")
             base = int(results["sustained"][key]["cycles"])
             suite.append(dict(core=c, build=key[0], name=key[1], result=r["result"],
                               trace=r["trace_sha256"], image_sha256=r["image_sha256"],
