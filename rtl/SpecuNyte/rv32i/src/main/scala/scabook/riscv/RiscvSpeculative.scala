@@ -16,9 +16,10 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   classifyInFetch: Boolean = false, returnDepth: Int = 0, steer: Boolean = false,
                   relay: Boolean = false, tagMatch: Boolean = false,
                   routes: Int = 0, probeLoads: Boolean = false, observeBlocks: Boolean = false) {
-  require(routes == 0 || (tagMatch && isPow2(routes) && routes >= 4 && routes <= 128))
-  require(!probeLoads || tagMatch)
+  require(routes == 0 || (isPow2(routes) && routes >= 4 && routes <= 128))
   val blockStudy = routes > 0 || probeLoads || observeBlocks
+  require(!blockStudy || (tagMatch && width == 4 && drain && entries == 32),
+    "The packet study uses Tag, four-word fetch and three-bit observer row indices")
   require(!tagMatch || relay, "The registered tag match feeds the Relay operand network")
   require(!relay || steer, "Relay changes only the Ahead fixed-latency ALU path")
   require(returnDepth == 0 || (turnover && returnDepth >= 2 && returnDepth <= 32))

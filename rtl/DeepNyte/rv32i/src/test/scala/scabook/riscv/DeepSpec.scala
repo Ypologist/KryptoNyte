@@ -67,3 +67,15 @@ class CoupledPrecisionSpec extends SteeringChecks(DeepWindow.coupled)
 class CoupledBypassSpec extends BypassChecks(DeepWindow.coupled)
 class CoupledFlightSpec extends BranchFlightChecks(DeepWindow.coupled)
 class CoupledPreviewSpec extends PreviewChecks(DeepWindow.coupled)
+
+class CoupledConfigSpec extends org.scalatest.flatspec.AnyFlatSpec {
+  it should "bind packet observers to the measured four-bank, eight-row Tag control" in {
+    for (n <- Seq(4, 8, 16, 32, 64, 128))
+      assert(DeepWindow.tag.copy(routes = n).routes == n)
+    for (n <- Seq(-1, 2, 12, 256))
+      assertThrows[IllegalArgumentException](DeepWindow.tag.copy(routes = n))
+    assertThrows[IllegalArgumentException](DeepWindow.tandem.copy(entries = 64))
+    assertThrows[IllegalArgumentException](Window(observeBlocks = true))
+    assertThrows[IllegalArgumentException](DeepWindow.relay.copy(probeLoads = true))
+  }
+}
