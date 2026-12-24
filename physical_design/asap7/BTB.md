@@ -176,6 +176,40 @@ This includes 193.3061 ps of buffers, 16 levels and maximum fanout 10.
 The overrun against 666.667 ps fell from 90.87 to 27.94 ps. Moving the
 type check bought time until the table read became limiting.
 
+## Hardware result on the same programs
+
+Each configuration passed the three sbt tests, lint, 40 architectural
+ELFs at each of two memory settings against Spike and four additional
+ELFs at each setting. All 43 workload runs matched the original image,
+mailbox, count and seven-word retirement stream. The two hardware
+placements produced byte-identical `runs.csv` files, SHA-256
+`04918aa2895f1cd389f5ae548c4d5dbe28670e11ed83ed492db8e709b4fb5c3a`.
+Here the cold replay also predicted the actual hit and stale-hit counts
+on **each** image. The replay policy alone does not guarantee this.
+
+| Inputs | Core | Cycles | Total IPC | GM IPC | Redirects/kI | Estimated ms | Speedup |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Original 22 | Sustained | 486,878,624 | 0.4864 | 0.4815 | 63.570 | 320.543 | 1.000 |
+| Original 22 | btb | 471,689,718 | 0.5020 | 0.5021 | 58.525 | 357.323 | 0.897 |
+| Original 22 | btbif | 471,689,718 | 0.5020 | 0.5021 | 58.525 | 327.639 | 0.978 |
+| O3 21 | Sustained | 479,467,489 | 0.4851 | 0.4703 | 63.883 | 315.664 | 1.000 |
+| O3 21 | btb | 469,477,803 | 0.4954 | 0.4877 | 60.630 | 355.648 | 0.888 |
+| O3 21 | btbif | 469,477,803 | 0.4954 | 0.4877 | 60.630 | 326.102 | 0.968 |
+
+The original 22 retire 236,802,283 instructions including the RV32I
+DSP image. The separate O3 set retires 232,590,208 and excludes that
+binary-only image. For the same 21 at O1, the three times are 320.537,
+357.317 and 327.633 ms. All time ratios compare identical builds.
+
+On the original set both BTBs eliminate 1,194,686 indirect redirects.
+They leave all 12,185,806 conditional misses in place. Of 470,595 hits
+on `cubic`, only 1,844 deliver the right target. On `matmult-int`,
+377,596 of 377,692 are right. Many calls can share one return PC.
+Moving the type check into IF helps nine of 22 programs beat Sustained,
+up from two. The suite still costs 2.21% more time, and the O3 set
+costs 3.31% more. Retain both implementations for teaching and test
+return context separately before paying for a larger target array.
+
 ## Reproduce
 
 Use [the control replay](RETIREMENT.md#reproduce) and the same toolchain.
