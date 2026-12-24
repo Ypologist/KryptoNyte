@@ -1,6 +1,9 @@
 // Licensed under the Solderpad Hardware License v 2.1
 // Direct memory adapter for KryptoNyte's existing ELF and signature utilities.
 #include "VScalar.h"
+#ifdef PRODUCT_WINDOW_TRACE
+#include "issue_study/d7mul/window_probe.h"
+#endif
 #include "elf_loader.h"
 #include "issue_study/cache.h"
 #include <vector>
@@ -41,7 +44,11 @@ int main(int argc, char** argv) try {
       execution.open(argv[i]);
       if (!execution) throw std::runtime_error("cannot open execution log");
 #ifdef SPECULATIVE
-      execution << "cycle rows pending issue_mask issue_pcs allocated freed bypass mem forwarded redirect retire_pcs\n";
+      execution << "cycle rows pending issue_mask issue_pcs allocated freed bypass mem forwarded redirect retire_pcs"
+#ifdef PRODUCT_WINDOW_TRACE
+                   " rob_block prf_block free_names cleanup awake eligible banks joined linked"
+#endif
+                   "\n";
 #else
       execution << "cycle entries head issue_tag issue_pc bypass_older mem commit_pc\n";
 #endif
@@ -242,6 +249,9 @@ int main(int argc, char** argv) try {
       for (const auto& slot : slots)
         if (slot.valid) execution << std::hex << slot.pc << ',';
       if (!slots[0].valid) execution << '-';
+#ifdef PRODUCT_WINDOW_TRACE
+      observeWindow(execution, cpu);
+#endif
       execution << '\n';
     }
 #endif
