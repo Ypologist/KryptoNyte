@@ -8,6 +8,44 @@ on one cycle. The front end follows just the first predicted transfer
 and masks its suffix. A taken prediction also discards a sequential fetch.
 More resolution units do not provide multiple fetch streams.
 
+## Reading four issue slots
+
+Run [issue_account.py](../../tests/sim/issue_study/issue_account.py)
+on the original 22 D7 and Sustained observer runs. Use these commands
+after the control study, before changing the replay workspace.
+
+```sh
+python3 tests/sim/issue_study/issue_account.py --reference "$ILP/observations.csv" \
+  --observed "$W/observed/runs.csv" --controls "$W/retirement" --out "$W/slots.csv"
+```
+
+Count four opportunities for every cycle, including the redirect cleanup
+edge. For any other edge, intersect each bank's pending bits with its
+registered eligibility bits, then cap the total at four. The difference
+between this capped count and actual grants measures lost slots in the
+banked selector. Finally split actual grants into useful retirements and
+excess work, which includes wrong-path execution and unfinished work at
+the signature. These single-operation cores have no fusion or retries.
+
+| Disjoint slots | D7 | Sustained | Sustained share |
+|---|---:|---:|---:|
+| Redirect cleanup edge | 60,214,276 | 60,214,276 | 3.09% |
+| No pending operations | 306,436,216 | 305,255,812 | 15.67% |
+| Waiting, none eligible | 797,161,764 | 780,437,424 | 40.07% |
+| Missing slots with one to three eligible | 330,881,562 | 316,598,642 | 16.26% |
+| Ready operations in the same bank | 65,707,481 | 65,563,868 | 3.37% |
+| Grants in excess of retirements | 186,307,510 | 182,642,191 | 9.38% |
+| Retired instructions | 236,802,283 | 236,802,283 | 12.16% |
+
+In Sustained, control transfers waited 9.85 cycles on average from
+dispatch to grant and 8.13 more from grant to retirement. These
+intervals overlap. The 13 empty **retirement cycles** per redirect
+include useful issue work. They occupy 40.19% of cycles, a different
+denominator from the slot table. Avoid summing the percentages.
+Underutilization with zero eligible operations includes operand readiness,
+registered wakeup and speculation. The bucket does not attribute all of
+that time to true data dependencies.
+
 ## Which target is missing?
 
 The 64 two-bit conditional counters, initially weakly not taken, train
