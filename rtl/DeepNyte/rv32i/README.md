@@ -87,3 +87,14 @@ a pre-layout throughput estimate. It excludes routing, a clock tree and
 external memory timing.
 
 See [registered writes and parallel commit qualification](../../../physical_design/asap7/RETIMING.md) for the optional `retimed` setting and its matched timing and execution tests.
+
+## Optional RV32I_Zmmul configurations
+
+Use `bash tests/sim/check_window.sh d7mul` or
+`bash tests/sim/check_window.sh mul4` from the repository root.
+[One shared unit](../../../physical_design/asap7/D7MUL.md) and
+[four pipelined units](../../../physical_design/asap7/MUL4.md)
+are separate D7 experiments. Both implement the four integer products.
+They leave division in software. See the
+[matched study instructions](../../../tests/sim/issue_study/d7mul/README.md)
+for the tests, programs, measured cycles and ASAP7 TT estimates.
