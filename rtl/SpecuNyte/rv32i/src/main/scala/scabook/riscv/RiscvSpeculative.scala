@@ -828,8 +828,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // successor. Only the authoritative packet prediction can admit B.
   val following = WireDefault(false.B)
   val retried = WireDefault(false.B)
-  val fetchNext = Wire(UInt(32.W))
-  val keepFetch = Wire(Bool())
+  def decodeNext = Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
+  val fetchNext = WireDefault(0.U(32.W))
+  val keepFetch = WireDefault(false.B)
   if (routes > 0) {
     val bits = log2Ceil(routes)
     def index(x: UInt): UInt = x(bits + 1, 2)
@@ -871,14 +872,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       assert(fall === fPc(0) + 16.U)
       assert(Mux(keepFetch, pc, fetchNext) === next)
     }
-  } else {
-    fetchNext := Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
+  } else if (blockStudy) {
+    fetchNext := decodeNext
     keepFetch := sequential
   }
   when(advance) {
-    pc := fetchNext
+    // Leave the original cores' next-PC expression inside this enable.
+    // A named wire here changes the generated control RTL.
+    pc := (if (blockStudy) fetchNext else decodeNext)
     if (drain) {
-      fMask := Fill(width, keepFetch)
+      fMask := Fill(width, if (blockStudy) keepFetch else sequential)
       dMask := fMask & fetchMask.asUInt
     } else {
       fMask := fetchMask.asUInt
