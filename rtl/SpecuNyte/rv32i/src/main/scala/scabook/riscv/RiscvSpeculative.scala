@@ -342,8 +342,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
                   else RegNext(pop || cleanup, true.B)
     val sampledRow = if (stream) Some(RegNext(sampleRow)) else None
     lanes.map { i =>
-      val validEntry = if (checkpoint) live(i)(sampleRow) && sampleKeep.get(i) else live(i)(sampleRow)
-      val sampled = RegNext(validEntry, false.B)
+      val validEntry = if (checkpoint) live(i)(sampleRow) && sampleKeep.get(i) else false.B
+      val sampled = RegNext(if (checkpoint) validEntry else live(i)(sampleRow), false.B)
       val same = if (stream) !lookAhead else true.B
       val consumed = if (stream) RegNext((accept(i) || fault(i)) && same, false.B)
                      else RegNext(accept(i) || fault(i), false.B)
@@ -1166,11 +1166,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       // edges in advance. During EX2 sample readiness, during WB grant,
       // then read the file after the physical write. Loads never promise.
       val op = x.u.decoded.op
-      val survives = if (checkpoint) retain(location(x, i)) else !cleanup
-      announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead && survives)
+      val survives = if (checkpoint) retain(location(x, i)) else true.B
+      announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead &&
+        (if (checkpoint) survives else !cleanup))
       val partial = RegNext(SlicedExecute.start(op, a, b))
       val atFinish = RegNext(x)
-      val valid = RegNext(executing && survives, false.B)
+      val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
       (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
     } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed))
     if (balanced) {
