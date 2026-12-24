@@ -171,3 +171,45 @@ All six cadence cases passed, including the dependent chain, pending
 load and taken-branch cases. The original Deep, Retimed and Credit
 sbt tests passed again. These checks cover the exercised educational
 interface and make no compliance claim.
+
+## End-to-end result
+
+The 22 original images retire 236,802,283 instructions. The 21
+source-backed `-O3` builds retire 232,590,208. Pair the same binary
+within each build. Every result, image hash, count and ordered
+retirement digest matched. The 86 new runs use the same references
+as both controls. Total IPC divides total retirements by total
+cycles. GM gives each image equal weight. Multiply the actual
+cycle sum by the register period in ps and divide by 10⁹ for ms.
+
+| Set | Names | Cycles | Total IPC | GM IPC | ROB guard | PRF guard | Name code | Estimated ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| O1 | 64 | 420,067,081 | 0.563725 | 0.584421 | 163,823,391 | 26,715,221 | 14,034,525 | 479.042987 |
+| O1 | 68 | 420,012,997 | 0.563798 | 0.584562 | 175,049,597 | 9,352,257 | 2,821,339 | 490.937820 |
+| O1 | 72 | 419,994,570 | 0.563822 | 0.584654 | 178,156,028 | 2,580,320 | 0 | 477.293715 |
+| O1 | 76 | 419,994,570 | 0.563822 | 0.584654 | 178,156,028 | 0 | 0 | 485.545979 |
+| O3 | 64 | 413,547,181 | 0.562427 | 0.573288 | 160,200,001 | 26,131,819 | 14,098,562 | 471.607716 |
+| O3 | 68 | 413,472,036 | 0.562529 | 0.573512 | 171,411,734 | 9,634,368 | 3,015,569 | 483.292330 |
+| O3 | 72 | 413,457,459 | 0.562549 | 0.573594 | 174,729,219 | 2,780,386 | 0 | 469.864757 |
+| O3 | 76 | 413,457,459 | 0.562549 | 0.573594 | 174,729,219 | 0 | 0 | 477.988576 |
+
+The original Retimed control gives up 72,511 clocks on O1 to the
+72-name design, or 0.0173%. Eight images save cycles, fourteen tie.
+On O3 six save cycles and fifteen tie. The 72-name mapping estimates
+a shorter time on all 43 images, but the aggregate advantage is
+only 0.365% on O1 and 0.370% on O3. The additional area over 64
+is 4.39%. The period difference accounts for most of the gain.
+
+Compare 68 directly with 72. On O1, `nettle-sha256` saves 18,088
+clocks and `picojpeg` saves 763, while `aha-mont64` takes 424 more.
+The other 19 programs tie. More room to admit a packet can change
+which ready operations contend and how retirements group together.
+These counts alone cannot identify the cause of an individual delay.
+
+The 72 and 76 runs agree on every recorded simulation metric
+apart from `prfFull`, including the full retirement histograms.
+Adding another packet of names would leave the
+same occupancy bound. Stop the sweep here. Use 68 to teach the
+shortest fix for continuous writers, 72 to demonstrate the bound
+and 76 to isolate a coincident guard. Keep the smaller control
+for its area and as the original teaching baseline.
