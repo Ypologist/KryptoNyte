@@ -3,14 +3,18 @@ package scabook.riscv
 
 object DeepWindow {
   val config = Window(width = 4, entries = 32, deep = true)
+  // Four destinations per cycle for twelve cycles from reservation
+  // through delayed release. Keep the original eight four-slot rows.
+  val sustained = config.copy(retimed = true, drain = true, stream = true,
+    turnover = true, extraRegisters = 16)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2, indexed or stream")
+    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained").contains(args.head)),
+    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream or sustained")
   val fuse = args.contains("fusion") || args.contains("fusion2")
-  val config = DeepWindow.config.copy(retimed = args.nonEmpty,
+  val config = if (args.contains("sustained")) DeepWindow.sustained else DeepWindow.config.copy(retimed = args.nonEmpty,
     drain = args.contains("drain") || args.contains("stream") || fuse || args.contains("indexed"), fusion = fuse,
     splitTarget = args.contains("fusion2"), indexed = args.contains("indexed"),
     stream = args.contains("stream"))

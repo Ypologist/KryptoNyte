@@ -18,3 +18,5 @@ class IndexedSpec extends WindowChecks(
 
 class StreamSpec extends WindowChecks(
   DeepWindow.config.copy(retimed = true, drain = true, stream = true))
+
+class SustainedSpec extends WindowChecks(DeepWindow.sustained)

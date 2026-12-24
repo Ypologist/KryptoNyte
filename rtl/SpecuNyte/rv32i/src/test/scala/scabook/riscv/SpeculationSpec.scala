@@ -471,7 +471,10 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         // An operand in the last packet reads the last writer after refill.
         val changes = (1 to 63).map(i => (i.toLong << 20) | 0x113L)
         val dense = Seq(load) ++ changes ++ Seq(0x00110193L, stop)
-        val full = run(dense, 65, 3, base + 260, requestDelay = 40, requirePrfStall = true)
+        // Sixteen additional names can cover the entire buffered window.
+        // The blocked port then exhausts rows before names.
+        val full = run(dense, 65, 3, base + 260, requestDelay = 40,
+          requirePrfStall = !config.turnover, requireRobStall = config.turnover)
         assert(full.writes == Vector(1 -> 41L) ++ (1L to 63L).map(i => 2 -> i) ++ Vector(3 -> 64L))
         val sparse = Seq(load) ++ Seq.fill(39)(0x13L) ++ Seq(0x00108113L, stop)
         val rows = run(sparse, 41, 3, base + 164, requestDelay = 40, requireRobStall = true)

@@ -6,11 +6,14 @@ import chisel3.simulator.EphemeralSimulator._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
+class StreamPrecisionSpec extends RowPrecisionChecks(
+  DeepWindow.config.copy(retimed = true, drain = true, stream = true))
+class SustainedPrecisionSpec extends RowPrecisionChecks(DeepWindow.sustained)
+
 /** Black-box checks for D7's streamed commit and ordered retirement interface. */
-class StreamPrecisionSpec extends AnyFlatSpec {
+abstract class RowPrecisionChecks(config: Window) extends AnyFlatSpec {
   it should "preserve age and precise side effects while streaming rows" in {
-    simulate(new RiscvSpeculative(DeepWindow.config.copy(
-      retimed = true, drain = true, stream = true))) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val base = 0x80000000L
       val stop = 0x00100073L // ebreak
