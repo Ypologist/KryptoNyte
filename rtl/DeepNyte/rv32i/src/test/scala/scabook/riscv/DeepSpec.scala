@@ -15,3 +15,6 @@ class Fusion2Spec extends WindowChecks(
 
 class IndexedSpec extends WindowChecks(
   DeepWindow.config.copy(retimed = true, drain = true, indexed = true))
+
+class StreamSpec extends WindowChecks(
+  DeepWindow.config.copy(retimed = true, drain = true, stream = true))

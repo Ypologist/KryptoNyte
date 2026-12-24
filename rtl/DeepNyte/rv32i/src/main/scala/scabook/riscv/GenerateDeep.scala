@@ -7,12 +7,13 @@ object DeepWindow {
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2 or indexed")
+    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream").contains(args.head)),
+    "Expected no argument, retimed, drain, fusion, fusion2, indexed or stream")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = DeepWindow.config.copy(retimed = args.nonEmpty,
-    drain = args.contains("drain") || fuse || args.contains("indexed"), fusion = fuse,
-    splitTarget = args.contains("fusion2"), indexed = args.contains("indexed"))
+    drain = args.contains("drain") || args.contains("stream") || fuse || args.contains("indexed"), fusion = fuse,
+    splitTarget = args.contains("fusion2"), indexed = args.contains("indexed"),
+    stream = args.contains("stream"))
   val out = args.headOption.map(n => s"generated/$n").getOrElse("generated")
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
     new RiscvSpeculative(config), args = Array("--target-dir", out),

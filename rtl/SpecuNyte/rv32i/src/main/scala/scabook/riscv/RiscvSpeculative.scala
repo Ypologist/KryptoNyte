@@ -11,7 +11,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
                   balanced: Boolean = false, retimed: Boolean = false,
                   drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false,
-                  indexed: Boolean = false) {
+                  indexed: Boolean = false, stream: Boolean = false) {
+  require(!stream || (drain && !indexed && !fusion), "Isolate D7 retirement experiments")
   require(!indexed || (drain && !fusion), "Isolate the D7 data-pair experiment")
   require(!splitTarget || fusion)
   require(!fusion || drain, "Call fusion uses D7's terminal prefix and delayed load port")
@@ -177,8 +178,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // An ADD's completion survives partial retirement until the row pops.
   val indexedSlots = if (indexed) Some(lanes.tail.map(_ => Mem(rows, new IndexedSlot(p)))) else None
   val indexedHead = indexedSlots.map(_.map(_(head)))
+  // Select the successor only when the current packet really empties
+  // this row. Data, terminal classification and valid bits travel together.
+  val sampleRow = if (stream) Mux(pop, head + 1.U, head) else head
   val plan = if (drain) {
-    val ordinary = lanes.map(i => completion(i)(head))
+    val ordinary = lanes.map(i => completion(i)(sampleRow))
     if (!indexed) Some(ordinary)
     else Some(lanes.map { i =>
       if (i == 0) ordinary(i)
@@ -209,9 +213,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   })
   val (bank, done) = if (drain) {
     val snapshot = plan.get.map(entry => RegNext(entry))
-    val stops = lanes.map(i => live(i)(head) && (!complete(i)(head) || terminal.get(i)(head)))
+    val stops = lanes.map(i => live(i)(sampleRow) && (!complete(i)(sampleRow) || terminal.get(i)(sampleRow)))
     val eligible = lanes.map(i =>
-      RegNext(live(i)(head) && complete(i)(head) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
+      RegNext(live(i)(sampleRow) && complete(i)(sampleRow) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
     (snapshot, eligible)
   } else if (deep) {
     val advanced = if (retimed) RegNext(pop, false.B) else RegNext(head) =/= head
@@ -253,21 +257,26 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val cleanup = recovering.getOrElse(false.B) || stopping.getOrElse(false.B)
   val accept = Wire(lanesOf(Bool()))
   val fault = Wire(lanesOf(Bool()))
-  // Selection sampled the pre-commit live set. Subtract exactly the
-  // preceding accepts, or discard the snapshot on a row change. A
-  // blocked access is sampled again with identical payload and tag.
+  // A resampled row excludes its accepted prefix. In stream mode a
+  // pop samples a different row, whose lane numbers start afresh.
+  // Blocked transfers retain the same address, data and tag. A miss
+  // invalidates even a prefetched successor, then the cleanup sample.
   val active = if (drain) {
-    val discard = RegNext(pop || cleanup, true.B)
+    val discard = if (stream) cleanup || RegNext(cleanup, true.B)
+                  else RegNext(pop || cleanup, true.B)
+    val sampledRow = if (stream) Some(RegNext(sampleRow)) else None
     lanes.map { i =>
-      val sampled = RegNext(live(i)(head), false.B)
-      // A fault is terminal just like a miss. Consume that slot in
-      // this snapshot only. No later lane could have been eligible,
-      // so the cleanup signal need not drive every data select.
-      val consumed = RegNext(accept(i) || fault(i), false.B)
-      sampled && !consumed && !discard
+      val sampled = RegNext(live(i)(sampleRow), false.B)
+      val same = if (stream) !pop else true.B
+      val consumed = RegNext((accept(i) || fault(i)) && same, false.B)
+      val valid = sampled && !consumed && !discard
+      if (stream) {
+        when(valid) { assert(sampledRow.get === head && live(i)(head)) }
+      }
+      valid
     }
   } else lanes.map(i => live(i)(head))
-  val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(head), false.B))) else None
+  val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(sampleRow), false.B))) else None
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
   val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
