@@ -14,7 +14,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   indexed: Boolean = false, stream: Boolean = false,
                   turnover: Boolean = false, btbEntries: Int = 0,
                   classifyInFetch: Boolean = false, returnDepth: Int = 0, steer: Boolean = false,
-                  relay: Boolean = false) {
+                  relay: Boolean = false, tagMatch: Boolean = false) {
+  require(!tagMatch || relay, "The registered tag match feeds the Relay operand network")
   require(!relay || steer, "Relay changes only the Ahead fixed-latency ALU path")
   require(returnDepth == 0 || (turnover && returnDepth >= 2 && returnDepth <= 32))
   val stackOnly = returnDepth > 0 && btbEntries == 0
@@ -994,6 +995,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   }
   val queues = lanes.map(_ => Mem(rows, new Scheduled(p)))
   val ready = Wire(lanesOf(UInt(rows.W)))
+  // Compare the registered grant tags with all sources while reading
+  // the scoreboard. This keeps grant priority out of the busy-bit D cone.
+  val relayTags = if (tagMatch) Some(Wire(lanesOf(UInt(tagBits.W)))) else None
+  val relayValid = if (tagMatch) Some(Wire(lanesOf(Bool()))) else None
+  def available(source: UInt): Bool = {
+    if (!tagMatch) !busy(source)
+    else !busy(source) || lanes.map(i =>
+      relayValid.get(i) && relayTags.get(i) === source).reduce(_ || _)
+  }
 
   for (i <- lanes) {
     val queue = queues(i)
@@ -1017,7 +1027,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       srcB(tail) := put.u.b
     }
 
-    val awake = pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
+    val awake = pending(i) & bits(rowsRange.map(j => available(srcA(j)) && available(srcB(j))))
     // A sampled grant candidate must still be pending. A row whose
     // pending bit fell cannot be reallocated until after retirement.
     ready(i) := (if (drain) pending(i) & RegNext(awake, 0.U(rows.W)) else awake)
@@ -1093,7 +1103,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val wbLive = lanes.map(i => wbValid(i) && retain(location(atWb(i), i)))
   val survivors = Wire(lanesOf(UInt(rows.W)))
   val announce = if (drain) Some(Wire(lanesOf(UInt(phys.W)))) else None
-  // Relay announces at grant. A consumer can issue two clocks later.
+  // Both Relay variants can grant a consumer two clocks after its producer.
   // Its register read can overlap the producer's EX2 or WB. Compare
   // physical names in read, then use the corresponding WB or saved WB
   // result in EX1. A load remains busy through retirement.
@@ -1123,14 +1133,19 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // Carry the schedule tag through both arithmetic halves. A stale
     // partial result cannot survive recovery and target a reused ROB row.
     val (finishOp, finishing, result) = if (drain) {
-      // A fixed-latency ALU instruction can promise its WB value two
-      // edges in advance. During EX2 sample readiness, during WB grant,
-      // then read the file after the physical write. Loads never promise.
-      val producer = if (relay) scheduled(i).u else x.u
-      val validProducer = if (relay) issue(i) else executing
+      // Original D7 advertises at EX1. Relay uses grant. Tag moves
+      // the scoreboard update to read and supplies the parallel match.
       val op = x.u.decoded.op
-      val fixed = producer.decoded.op.writes && !producer.decoded.op.c.memRead
-      announce.get(i) := bit(producer.dest, validProducer && fixed && !cleanup)
+      if (relay) {
+        val producer = if (tagMatch) read.u else scheduled(i).u
+        val validProducer = if (tagMatch) reading else issue(i)
+        val fixed = producer.decoded.op.writes && !producer.decoded.op.c.memRead
+        relayTags.foreach(_(i) := producer.dest)
+        relayValid.foreach(_(i) := validProducer && fixed)
+        announce.get(i) := bit(producer.dest, validProducer && fixed && !cleanup)
+      } else {
+        announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead && !cleanup)
+      }
       val partial = RegNext(SlicedExecute.start(op, a, b))
       val atFinish = RegNext(x)
       val valid = RegNext(executing && !cleanup, false.B)
@@ -1353,10 +1368,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val data = results.map(_.data).toSeq :+ RegNext(loadValue)
     // Unresolved promises are canceled by cleanup. Check the exact mask
     // at WB, including simultaneous four-lane writes and back-to-back WAWs.
-    val announced = announce.get.asUInt
     val due = if (relay) {
-      (1 to 3).foldLeft(announced) { (mask, _) => RegNext(Mux(cleanup, 0.U, mask), 0.U) }
-    } else RegNext(announced, 0.U)
+      val stages = if (tagMatch) 2 else 3
+      (1 to stages).foldLeft(announce.get.asUInt) { (mask, _) =>
+        RegNext(Mux(cleanup, 0.U, mask), 0.U)
+      }
+    } else RegNext(announce.get.asUInt, 0.U)
     val expected = RegNext(Mux(cleanup, 0.U, due), 0.U)
     when(!cleanup) { assert(expected === woken.asUInt) }
     for (q <- 1 until phys) {

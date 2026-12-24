@@ -13,14 +13,16 @@ object DeepWindow {
   val stack = sustained.copy(returnDepth = 8)
   val ahead = stack.copy(steer = true)
   val relay = ahead.copy(relay = true)
+  val tag = relay.copy(tagMatch = true)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead or relay")
+    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag").contains(args.head)),
+    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay or tag")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("tag")) DeepWindow.tag
     else if (args.contains("relay")) DeepWindow.relay
     else if (args.contains("ahead")) DeepWindow.ahead
     else if (args.contains("stack")) DeepWindow.stack

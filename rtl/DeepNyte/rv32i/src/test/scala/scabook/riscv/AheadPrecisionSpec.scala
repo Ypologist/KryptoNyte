@@ -9,6 +9,7 @@ import scala.collection.mutable.ArrayBuffer
 /** Directed black-box checks for speculative WB fetch recovery. */
 class AheadPrecisionSpec extends SteeringChecks(DeepWindow.ahead)
 class RelayPrecisionSpec extends SteeringChecks(DeepWindow.relay)
+class TagPrecisionSpec extends SteeringChecks(DeepWindow.tag)
 
 abstract class SteeringChecks(config: Window) extends AnyFlatSpec {
   it should "reuse only the winning WB correction and respect an older fault" in {

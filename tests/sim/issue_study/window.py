@@ -13,7 +13,7 @@ config = sys.argv[1]
 width = {"specu": 2, "unified": 2, "early": 2, "combined": 2, "balanced": 2,
          "pair32": 2, "quad32": 4, "quad64": 4, "deep": 4, "retimed": 4, "drain": 4,
          "fusion": 4, "fusion2": 4, "indexed": 4,
-         "stream": 4, "sustained": 4, "btb": 4, "btbif": 4, "ras": 4, "stack": 4, "ahead": 4, "relay": 4}[config]
+         "stream": 4, "sustained": 4, "btb": 4, "btbif": 4, "ras": 4, "stack": 4, "ahead": 4, "relay": 4, "tag": 4}[config]
 # The timing-only variant must reproduce every counter and retirement digest.
 control = {"balanced": "combined", "retimed": "deep"}.get(config)
 reference = json.loads((out / f"{control}.json").read_text()) if control else None

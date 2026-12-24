@@ -7,9 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Directed architectural check for relay forwarding across scheduled banks. */
-class RelayBypassSpec extends AnyFlatSpec {
+class RelayBypassSpec extends BypassChecks(DeepWindow.relay)
+class TagBypassSpec extends BypassChecks(DeepWindow.tag)
+
+abstract class BypassChecks(config: Window) extends AnyFlatSpec {
   it should "forward adjacent ALU results and a delayed load into a store" in {
-    simulate(new RiscvSpeculative(DeepWindow.relay)) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val base = 0x80000000L
       val stop = 0x00100073L
