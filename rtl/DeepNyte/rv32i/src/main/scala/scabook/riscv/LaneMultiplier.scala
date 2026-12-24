@@ -48,6 +48,19 @@ class LaneMultiplier extends Module {
   val last = stage(middle, 3)  // 6 -> 4 -> 3 -> 2
   require(last.size == 2)
   val high = ShiftRegister(io.fn.orR, LaneMultiplier.stages - 1)
-  val product = last.head + last.last
+  // Every byte forms both sums before the incoming carry is known.
+  // An incoming carry passes through when every column has x | y.
+  // Form all eight carry-ins in parallel from the lower byte ranges.
+  val x = last.head.asTypeOf(Vec(8, UInt(8.W)))
+  val y = last.last.asTypeOf(Vec(8, UInt(8.W)))
+  val zero = (0 until 8).map(i => x(i) +& y(i))
+  val one = (0 until 8).map(i => ~((~x(i)) + (~y(i))))
+  val propagate = (0 until 8).map(i => (x(i) | y(i)).andR)
+  val product = VecInit((0 until 8).map { i =>
+    val carry = (0 until i).map { j =>
+      ((j+1) until i).foldLeft(zero(j)(8))((c, k) => c && propagate(k))
+    }.foldLeft(false.B)(_ || _)
+    Mux(carry, one(i), zero(i)(7, 0))
+  }).asUInt
   io.result := Mux(high, product(63, 32), product(31, 0))
 }
