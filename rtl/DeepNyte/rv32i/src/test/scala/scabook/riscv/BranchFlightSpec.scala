@@ -139,6 +139,68 @@ abstract class BranchFlightChecks(config: Window) extends AnyFlatSpec {
       run(olderRedirect, Vector(0, 1, 40, 41), Vector((8L, 31L)),
         faultLoad = false, expectSecondJalIssued = false)
       run(chain, Vector.empty, Vector.empty, faultLoad = true, expectSecondJalIssued = true)
+
+      // Each call puts its normal link on the stack. Overwriting x1
+      // makes two successive returns mispredict, with a poison store
+      // at both stale destinations. Keep x4 live across both recoveries.
+      reset()
+      val stale = Map(0 -> 0x217L, 1 -> jal(1, 28), 2 -> sw(1, 16),
+        8 -> addi(1, 64, 4), 9 -> 0x8067L, 16 -> jal(1, 32), 17 -> sw(1, 20),
+        24 -> addi(1, 128, 4), 25 -> 0x8067L,
+        32 -> addi(3, 7), 33 -> sw(3, 4), 34 -> stop)
+      val path = ArrayBuffer.empty[Int]
+      var wrong = 0
+      var accepted = 0
+      var edges = 0
+      while (!high(io.halted) && edges < 180) {
+        feed(stale)
+        if (high(dut.events.rasWrong.get)) wrong += 1
+        for (r <- io.retire if high(r.valid)) path += index(value(r.pc))
+        if (high(io.mem.valid)) {
+          io.mem.addr.expect(4.U)
+          io.mem.mask.expect(15.U)
+          io.mem.wdata.expect(7.U)
+          accepted += 1
+        }
+        edges += 1
+        dut.clock.step()
+      }
+      io.halted.expect(true.B)
+      io.trap.pc.expect((base + 136).U)
+      assert(accepted == 1 && wrong == 2)
+      assert(path.toVector == Vector(0, 1, 8, 9, 16, 24, 25, 32, 33))
+
+      if (config.routes > 0) {
+        // Three distinct nonsequential packet starts (different route slots).
+        // The last branch reverses direction once the loop counter reaches 0.
+        reset()
+        val loop = Map(0 -> addi(1, 24), 1 -> jal(0, 28),
+          8 -> jal(0, 32), 9 -> sw(1, 16), 16 -> jal(0, 32), 17 -> sw(1, 20),
+          24 -> addi(1, -1, 1), 25 -> (beq(1, 0, -68) | (1L << 12)),
+          26 -> sw(1, 4), 27 -> stop)
+        val fetches = ArrayBuffer.empty[Int]
+        val committed = ArrayBuffer.empty[Int]
+        var stores = 0
+        while (fetches.size < 700 && !high(io.halted)) {
+          fetches += index(value(io.fetchPc))
+          feed(loop)
+          for (r <- io.retire if high(r.valid)) committed += index(value(r.pc))
+          if (high(io.mem.valid)) {
+            io.mem.addr.expect(4.U)
+            io.mem.mask.expect(15.U)
+            io.mem.wdata.expect(0.U)
+            stores += 1
+          }
+          dut.clock.step()
+        }
+        io.halted.expect(true.B)
+        io.trap.pc.expect((base + 108).U)
+        io.trap.cause.expect(3.U)
+        assert(stores == 1)
+        assert(committed.toVector == Vector(0, 1) ++ Vector.fill(24)(Vector(8, 16, 24, 25)).flatten :+ 26)
+        assert(fetches.sliding(3).count(_.toVector == Vector(8, 16, 24)) >= 2,
+          "successive taken packet starts were never chained")
+      }
     }
   }
 }

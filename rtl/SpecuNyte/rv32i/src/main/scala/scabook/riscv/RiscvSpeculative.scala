@@ -1466,9 +1466,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       delivered, position, accept.asUInt))
     dontTouch(watchLoad)
     retiringLoads.reduce(_ | _) | bit(name, delivered)
-  } else retiringLoads.reduce(_ | _)
+  } else 0.U(phys.W)
   if (drain) {
-    val loads = loadNames
+    val loads = if (probeLoads) loadNames else retiringLoads.reduce(_ | _)
     val loadValue = if (fusion) {
       val links = linkWrites.get
       assert(PopCount(links) <= 1.U && !(links.asUInt.orR && request.asUInt.orR))
@@ -1507,7 +1507,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       when(writers.reduce(_ || _)) { prf(q) := Mux1H(writers, data) }
     }
   }
-  val wake = announce.getOrElse(woken).reduce(_ | _) | loadNames
+  val wake = announce.getOrElse(woken).reduce(_ | _) |
+    (if (probeLoads) loadNames else retiringLoads.reduce(_ | _))
   busy := Mux(fullFlush, 0.U, (busy & ~wake) | allocated)
   when(push) { tail := tail + 1.U }
   when(pop) { head := head + 1.U }
@@ -1649,7 +1650,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   assert(count <= rows.U)
   assert(!free(0) && !busy(0) && prf(0) === 0.U)
   assert((used & free) === 0.U && PopCount(used) === 32.U)
-  assert((wake & ~busy) === 0.U)
+  if (probeLoads) {
+    // The busy clear is idempotent. Only a successful earlier preview of
+    // this still-live destination can explain an already-clear ordered read.
+    // Track ownership in the assertion layer, outside the synthesized core.
+    chisel3.layer.block(chisel3.layers.Verification.Assert) {
+      val observed = RegInit(0.U(phys.W))
+      // Observe existing interface, advance and ALU wake masks. This
+      // leaves the production netlist independent of verification fanout.
+      val byLoad = lanes.foldLeft(wake)((m, i) => m & ~announce.get(i))
+      val atHead = Mux(preview.get, 0.U, byLoad)
+      val newPreview = Mux(preview.get, byLoad, 0.U)
+      val confirmed = observed & atHead
+      assert((wake & ~busy) === confirmed)
+      assert((observed & (newPreview | allocated | free | used)) === 0.U)
+      when(cleanup) { assert(!allocated.orR && !newPreview.orR) }
+      observed := Mux(cleanup, 0.U, (observed & ~atHead) | newPreview)
+    }
+  } else assert((wake & ~busy) === 0.U)
   assert(!halted || (count === 0.U && !io.mem.valid && !accept.asUInt.orR))
 }
 
