@@ -85,6 +85,44 @@ overall maxima are 1,129.9651 ps. The mapped cell area is 27,067.201 µm²
 at 0.70 V, 25 °C, 2 fF loads, an ideal 1,000 ps clock, 50 ps input
 transition and zero I/O delays. The design misses that constraint.
 
+## Equal-work comparison with Ahead
+
+The original 22 programs retain 236,802,283 ordered retirements. Checkpoint
+saves 17,844,279 of Ahead's 438,030,354 cycles. Of those savings,
+17,307,533 come from shorter empty retirement gaps. Of 12,272,669
+speculative conditional repairs, 173,566 are themselves canceled.
+This improves weighted IPC from 0.541 to 0.564. At 1,129.9651 ps the
+estimated time rises from 289.304 to 474.796 ms. The clock would have
+to stay below 688.51 ps for the cycle savings to pay. Reject this
+implementation for elapsed time. Keep it as a correctness control.
+The 21 rebuildable O3 programs similarly take 413,419,430 clocks
+(467.150 ms). None of the 43 runs beats Ahead in estimated time.
+
+| Program | Original cycles | O3 cycles | Original speedup vs Ahead | O3 speedup vs Ahead |
+|---|---:|---:|---:|---:|
+| aha-mont64 | 14,137,054 | 14,137,054 | 0.621 | 0.621 |
+| coremark | 1,279,275 | 1,273,137 | 0.636 | 0.631 |
+| crc32 | 12,783,762 | 12,783,762 | 0.585 | 0.585 |
+| cubic | 57,000,393 | 56,868,541 | 0.618 | 0.618 |
+| dhrystone | 32,703 | 24,950 | 0.601 | 0.600 |
+| edn | 73,153,161 | 72,125,452 | 0.601 | 0.600 |
+| huffbench | 6,436,303 | 5,892,202 | 0.611 | 0.614 |
+| matmult-int | 67,643,397 | 67,530,465 | 0.607 | 0.607 |
+| minver | 24,316,427 | 22,392,570 | 0.622 | 0.624 |
+| nbody | 52,336,036 | 52,168,670 | 0.612 | 0.611 |
+| nettle-aes | 3,893,870 | 3,888,029 | 0.595 | 0.593 |
+| nettle-sha256 | 6,563,042 | 6,444,254 | 0.591 | 0.590 |
+| nsichneu | 9,071,790 | 9,071,726 | 0.595 | 0.595 |
+| picojpeg | 9,118,782 | 8,513,241 | 0.601 | 0.598 |
+| qrduino | 13,682,519 | 13,335,427 | 0.612 | 0.614 |
+| rv32i_bench | 7,925 | — | 0.597 | — |
+| sglib-combined | 7,444,023 | 7,083,988 | 0.604 | 0.604 |
+| slre | 5,418,484 | 5,465,798 | 0.614 | 0.628 |
+| st | 33,881,744 | 33,762,746 | 0.610 | 0.610 |
+| statemate | 2,903,820 | 2,782,105 | 0.600 | 0.608 |
+| ud | 8,366,736 | 7,154,054 | 0.644 | 0.651 |
+| wikisort | 10,714,829 | 10,721,259 | 0.607 | 0.608 |
+
 ## Reproduction
 
 First reproduce [the Ahead controls](AHEAD.md) and keep their reports
