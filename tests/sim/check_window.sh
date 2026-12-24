@@ -6,7 +6,7 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
-  retimed|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed)
+  retimed|credit|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed)
     model=DeepNyte
     processor=$name
     width=4
