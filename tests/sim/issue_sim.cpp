@@ -118,6 +118,9 @@ int main(int argc, char** argv) try {
 #endif
 #ifdef SPECULATIVE
   uint64_t robFull = 0, prfFull = 0, contention = 0, bypass = 0, memConflict = 0, forwarded = 0;
+#ifdef PRODUCT_PAIR
+  uint64_t linkedGrants = 0, linkedRetired = 0;
+#endif
   uint64_t pending = 0, occupied = 0, issued = 0, peakIssue = 0, predictedTaken = 0;
 #ifdef CONTROL
   uint64_t excessReady = 0, imbalanced = 0, sameBank = 0, retiredMisses = 0;
@@ -186,6 +189,10 @@ int main(int argc, char** argv) try {
     forwarded += cpu.events_forwarded;
     pending += cpu.events_pending;
     occupied += cpu.events_occupiedRows;
+#ifdef PRODUCT_PAIR
+    linkedGrants += cpu.events_pairGrant;
+    linkedRetired += cpu.events_pairRetire;
+#endif
     issued += cpu.io_issued;
     peakIssue = std::max(peakIssue, uint64_t(cpu.io_issued));
     predictedTaken += cpu.events_predictedTaken;
@@ -307,6 +314,9 @@ int main(int argc, char** argv) try {
 #ifdef CONTROL
       out << "excessReady=" << excessReady << " imbalanced=" << imbalanced
           << " sameBank=" << sameBank << " retiredMisses=" << retiredMisses << ' ';
+#endif
+#ifdef PRODUCT_PAIR
+      out << "linkedGrants=" << linkedGrants << " linkedRetired=" << linkedRetired << ' ';
 #endif
       out << "robFull=" << robFull << " prfFull=" << prfFull << " contention=" << contention
           << " bypass=" << bypass << " memConflict=" << memConflict << " forwarded=" << forwarded

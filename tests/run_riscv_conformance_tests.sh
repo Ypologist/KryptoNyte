@@ -28,6 +28,7 @@ AVAILABLE_PROCESSORS=(
   "d7mul|deepnyte|sim/build_issue_sim.sh|d7mul_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/d7mul/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep d7mul|zmmul"
   "mul4|deepnyte|sim/build_issue_sim.sh|mul4_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/mul4/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep mul4|zmmul"
   "mulflow|deepnyte|sim/build_issue_sim.sh|mulflow_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/mulflow/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep mulflow|zmmul"
+  "muladd|deepnyte|sim/build_issue_sim.sh|muladd_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/muladd/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep muladd|zmmul"
   "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
   "unified|specunyte|sim/build_issue_sim.sh|unified_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/unified/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl unified|i"
   "early|specunyte|sim/build_issue_sim.sh|early_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/early/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl early|i"
@@ -314,7 +315,7 @@ if [[ "$DUT_NAME" == "deepnyte" ]]; then
   ISSUE_MODEL=DeepNyte
   RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
   export ISSUE_WIDTH=deep
-  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == drain || "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 || "$PROCESSOR" == mulflow ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
+  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == drain || "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 || "$PROCESSOR" == mulflow || "$PROCESSOR" == muladd ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
   rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
 elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte
@@ -427,7 +428,7 @@ if [[ -n "$ISSUE_MODEL" ]]; then
   REF_PATH="$SCRIPT_DIR/riscof/spike_elf"
 fi
 SPIKE_ELF_ISA=rv32i
-if [[ "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 || "$PROCESSOR" == mulflow ]]; then SPIKE_ELF_ISA=rv32i_zmmul; fi
+if [[ "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 || "$PROCESSOR" == mulflow || "$PROCESSOR" == muladd ]]; then SPIKE_ELF_ISA=rv32i_zmmul; fi
 CONFIG_GENERATED="$SCRIPT_DIR/riscof/.config.${PROCESSOR}.ini"
 cat >"$CONFIG_GENERATED" <<EOF
 [RISCOF]

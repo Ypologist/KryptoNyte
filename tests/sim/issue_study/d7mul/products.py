@@ -147,7 +147,10 @@ def measure(name, args):
     gap = ""
     if name in ("recurrence", "mul-add"):
         intervals = Counter(grants[p] - grants[p-4] for p in range(start+4, end, 4))
-        require(min(intervals) > 0, intervals)
+        # An adjacent dependent ADD can share its producer's selection.
+        paired = name == "mul-add" and int(stats.get("linkedRetired", 0))
+        require(min(intervals) >= (0 if paired else 1), intervals)
+        require(intervals.get(0, 0) == (paired or 0), "simultaneous linked grants")
         gap = " ".join("%d*%d" % x for x in sorted(intervals.items()))
     elapsed = max(retired.values()) - min(retired.values()) + 1
     return dict(name=name, units=args.units, program_retired=count, cycles=int(stats["cycles"]),

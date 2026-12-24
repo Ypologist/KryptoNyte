@@ -6,7 +6,7 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
-  retimed|drain|d7mul|mul4|mulflow)
+  retimed|drain|d7mul|mul4|mulflow|muladd)
     model=DeepNyte
     processor=$name
     width=4
@@ -53,7 +53,7 @@ while IFS= read -r elf; do
   python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$dut/test.elf"
 done < <(find "$suite" -path '*/dut/test.elf' | sort)
 expected=40
-if [[ $name == d7mul || $name == mul4 || $name == mulflow ]]; then
+if [[ $name == d7mul || $name == mul4 || $name == mulflow || $name == muladd ]]; then
   expected=44
   for op in mul mulh mulhsu mulhu; do
     [[ $(find "$suite" -iname "*$op-*.S" -type d | wc -l) == 1 ]]
