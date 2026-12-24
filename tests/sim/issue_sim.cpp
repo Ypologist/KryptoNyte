@@ -28,6 +28,7 @@ struct Slot {
 
 int main(int argc, char** argv) try {
   std::string elf, signature, trace, log, binary;
+  std::ofstream cadence;
   uint32_t tohost = 0;
   unsigned maxWait = 0;
 #if defined(REORDER) || defined(SPECULATIVE)
@@ -70,6 +71,15 @@ int main(int argc, char** argv) try {
     else if (key == "--signature") signature = argv[i];
     else if (key == "--trace") trace = argv[i];
     else if (key == "--log") log = argv[i];
+    else if (key == "--cadence") {
+      cadence.exceptions(std::ios::badbit | std::ios::failbit);
+      cadence.open(argv[i]);
+      cadence << "cycle grants commits block memory";
+#ifdef SPECULATIVE
+      cadence << " rows pending rob prf bank redirect";
+#endif
+      cadence << '\n';
+    }
     else if (key == "--max-cycles") limit = std::stoull(argv[i]);
     else throw std::runtime_error("unknown option " + key);
   }
@@ -392,6 +402,16 @@ int main(int argc, char** argv) try {
 #ifdef D7_INDEXED
     if (folded) throw std::runtime_error("indexed retirement without load");
 #endif
+    if (cadence.is_open()) {
+      cadence << cycle << ' ' << unsigned(cpu.io_issued) << ' ' << n << ' '
+              << unsigned(cpu.io_block) << ' ' << (transfer ? "ack" : cpu.io_mem_valid ? "wait" : "-");
+#ifdef SPECULATIVE
+      cadence << ' ' << unsigned(cpu.events_occupiedRows) << ' ' << unsigned(cpu.events_pending)
+              << ' ' << unsigned(cpu.events_blockedRob) << ' ' << unsigned(cpu.events_blockedPrf)
+              << ' ' << unsigned(cpu.events_contention) << ' ' << unsigned(cpu.events_redirect);
+#endif
+      cadence << '\n';
+    }
     retired += n;
     pairs += n == 2;
     ++groups.at(n);
