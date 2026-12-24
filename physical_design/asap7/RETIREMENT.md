@@ -160,6 +160,72 @@ budgets in ps are 45.17 / 590.48 / 20.89, 53.98 / 694.23 / 22.07 and
 Delays are mapped estimates. The detailed per-family paths and fanouts
 are regenerated in `stages.csv`.
 
+## From peak retirements to useful work
+
+Use unchanged RV32I/ILP32 binaries from the compiler study. The 22-image
+set comprises Dhrystone 2.1, CoreMark 1.0, all 19 Embench-IoT 1.0 programs
+and the original FIR/dot image. The latter is binary-only here. Use the
+same 21 source builds for the Clang 21.1.8 `-O1` / `-O3` pair. There
+are 236,802,283 original retirements, 236,795,772 on paired O1 and
+232,590,208 on O3. Within each build, all 43 image hashes, complete
+28-byte retirement stream hashes, counts and mailbox values matched the
+previous D7 study for **each** new mode. That reference was checked
+against a one-wide core, a software interpreter and Spike's results
+and instruction counts. The ordinary and observer runs on all 22
+original images had byte-identical simulator logs.
+
+| Mode | Build | Images | RTL cycles | Total IPC | GM IPC | Estimated ms | Speedup |
+|---|---|---:|---:|---:|---:|---:|---:|
+| drain | Original | 22 | 495,877,773 | 0.4775 | 0.4641 | 325.563 | 1.000 |
+| stream | Original | 22 | 485,433,967 | 0.4878 | 0.4853 | 373.920 | 0.871 |
+| sustained | Original | 22 | 486,878,624 | 0.4864 | 0.4815 | 320.543 | 1.016 |
+| drain | O1 | 21 | 495,868,669 | 0.4775 | 0.4547 | 325.557 | 1.000 |
+| stream | O1 | 21 | 485,424,964 | 0.4878 | 0.4762 | 373.913 | 0.871 |
+| sustained | O1 | 21 | 486,869,603 | 0.4864 | 0.4723 | 320.537 | 1.016 |
+| drain | O3 | 21 | 487,977,801 | 0.4766 | 0.4529 | 320.377 | 1.000 |
+| stream | O3 | 21 | 478,040,743 | 0.4865 | 0.4743 | 368.225 | 0.870 |
+| sustained | O3 | 21 | 479,467,489 | 0.4851 | 0.4703 | 315.664 | 1.015 |
+
+Total IPC divides summed retirements by summed cycles. GM IPC gives
+each program equal weight. Milliseconds are summed cycles times that
+design's R2R period in picoseconds divided by a billion. Speedup divides
+D7 time by candidate time on the same images. All 22 original programs
+finish sooner on `sustained` at the estimated clocks. All take longer
+on `stream`, even though it uses the fewest cycles overall.
+
+### Where the saved cycles went
+
+Classify each cycle by the first applicable row below. The observer
+looks at the oldest live instruction and the pre-edge completion state.
+Full-queue and issue counters overlap these states, so count them separately.
+
+| Cycle classification | drain | sustained | Change |
+|---|---:|---:|---:|
+| Some retirement | 128,371,261 | 138,242,631 | +9,871,370 |
+| Recovering after a redirect | 195,696,397 | 195,696,397 | 0 |
+| Discarding a snapshot | 63,373,227 | 2,962,472 | −60,410,755 |
+| No live head | 88 | 88 | 0 |
+| Oldest still pending issue | 5,284,999 | 5,284,999 | 0 |
+| Issued, incomplete | 54,656,430 | 78,856,851 | +24,200,421 |
+| Complete, waiting for snapshot | 48,495,371 | 65,835,186 | +17,339,815 |
+| Total | 495,877,773 | 486,878,624 | −8,999,149 |
+
+There were 60,410,755 promised pops and 42,280,525 simultaneous
+full-row exchanges. Looking earlier often finds an incomplete result
+or a short prefix. The extra nonempty retirement cycles are all partial
+groups. Four-instruction groups fell from 13,894,124 to 7,118,616.
+The net saving is 8,999,149 cycles. The period increased 0.28%, leaving
+a 1.54% time reduction for 8.18% more mapped area.
+
+No physical-name stalls remain on these runs. Giving cleanup priority,
+a full ROB alone blocked the front end in 25.86% of cycles. Four or more
+eligible instructions were available in 11.10% of cycles, but four grants
+occurred in only 2.68%. The largest empty interval is still 15,053,569
+redirects at 13 cycles each, now 40.19% of all cycles. A useful next
+experiment would isolate conditional prediction or earlier recovery
+with oldest-fault priority and ordered stores. Neither change is part of
+this retirement experiment.
+
 ## Reproduce
 
 Use the [same tool and mapped flow prerequisites](FUSION.md#repeat-the-comparison).
