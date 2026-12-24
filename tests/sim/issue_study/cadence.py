@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import itertools
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -104,6 +105,12 @@ def observe(sim, work, kind, n, wait, width, contexts=0):
                 counters[k] += row["memory"] == k
     require(len(commits) == int(total["cycles"]) and sum(commits) == int(total["retired"])
             and sum(commits)*28 == len(ref)*(contexts or 1), "cycle/retirement accounting")
+    if not contexts:
+        require([commits.count(i) for i in range(5)] == [int(total[f"group{i}"]) for i in range(5)],
+                "retirement histogram")
+    transfers = (n + 1 if kind == "load" else 1) * (contexts or 1)
+    delay = wait + sum(i % (wait + 1) for i in range(1, transfers))
+    require(counters["ack"] == transfers and counters["wait"] == delay, "memory schedule")
     if "issued" in total:
         require(sum(grants) == int(total["issued"]), "issue accounting")
     if contexts:
@@ -135,6 +142,11 @@ def main():
              ("load", 64, 0), ("load", 64, 6), ("redirect", 32, 0))
     rows = []
     for core in args.cores:
+        if args.smt:
+            if not re.fullmatch(r"(simul|solo)[124]", core):
+                p.error("Use --smt with simul1/2/4 or solo1/2/4")
+        elif core not in WIDTH:
+            p.error(f"Unknown scalar core {core}")
         sim = args.build / (core + "_sim")
         width = 4 if args.smt else WIDTH[core]
         for h in sorted({1, int(core[-1])}) if args.smt else [0]:
