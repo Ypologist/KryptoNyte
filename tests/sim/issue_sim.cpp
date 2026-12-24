@@ -143,6 +143,7 @@ int main(int argc, char** argv) try {
   uint64_t indirects = 0, targetHits = 0, wrongTargets = 0, indirectMiss = 0, branchMiss = 0;
   uint64_t returns = 0, returnHits = 0, returnWrong = 0;
   uint32_t previousOp = 0;
+  uint64_t rasHit = 0, rasWrong = 0;
 #endif
   std::array<uint64_t, 10> blocks{};
   for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
@@ -225,6 +226,10 @@ int main(int argc, char** argv) try {
     }
     targetHits += cpu.events_btbHit;
     wrongTargets += cpu.events_btbWrong;
+#ifdef D7_RAS
+    rasHit += cpu.events_rasHit;
+    rasWrong += cpu.events_rasWrong;
+#endif
 #endif
     allocations += cpu.events_allocated;
     releases += cpu.events_freed;
@@ -408,10 +413,14 @@ int main(int argc, char** argv) try {
 #endif
 #endif
 #ifdef D7_BTB
-      if (wrongTargets > targetHits || targetHits > indirects ||
-          indirectMiss != indirects - targetHits + wrongTargets ||
+      if (wrongTargets > targetHits || targetHits + rasHit > indirects ||
+          rasWrong > rasHit || returnHits + rasHit > returns ||
+          indirectMiss != indirects - targetHits + wrongTargets - rasHit + rasWrong ||
           indirectMiss + branchMiss != blocks[7])
         throw std::runtime_error("BTB event conservation");
+#ifdef D7_RAS
+      out << "rasHit=" << rasHit << " rasWrong=" << rasWrong << ' ';
+#endif
       out << "jalr=" << indirects << " btbHit=" << targetHits << " btbWrong=" << wrongTargets
           << " jalrMiss=" << indirectMiss << " branchMiss=" << branchMiss
           << " returns=" << returns << " returnHit=" << returnHits << " returnWrong=" << returnWrong << ' ';

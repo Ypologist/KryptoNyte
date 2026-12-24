@@ -13,7 +13,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false,
                   indexed: Boolean = false, stream: Boolean = false,
                   turnover: Boolean = false, btbEntries: Int = 0,
-                  classifyInFetch: Boolean = false) {
+                  classifyInFetch: Boolean = false, returnDepth: Int = 0) {
+  require(returnDepth == 0 || (btbEntries > 0 && returnDepth >= 2 && returnDepth <= 32))
   require(!classifyInFetch || btbEntries > 0)
   require(btbEntries == 0 || (turnover && isPow2(btbEntries) && btbEntries >= 4 &&
     btbEntries <= 1024), "Use a power-of-two JALR table on the sustained D7 control")
@@ -63,6 +64,7 @@ class Completion(p: Window) extends Bundle {
   val miss = Bool()
   val forwarded = Bool()
   val value = UInt(32.W)
+  val fromStack = if (p.returnDepth > 0) Some(Bool()) else None
   val indirectHit = if (p.btbEntries > 0) Some(Bool()) else None
   val foldedLink = if (p.fusion) Some(Bool()) else None
 }
@@ -122,6 +124,8 @@ class Events(p: Window) extends Bundle {
   val redirect = Bool()
   val predictedTaken = UInt(3.W)
   // Attribute hits at acceptance. A stale target counts in both totals.
+  val rasHit = if (p.returnDepth > 0) Some(Bool()) else None
+  val rasWrong = if (p.returnDepth > 0) Some(Bool()) else None
   val btbHit = if (p.btbEntries > 0) Some(Bool()) else None
   val btbWrong = if (p.btbEntries > 0) Some(Bool()) else None
   val issueMask = UInt(p.width.W)
@@ -137,6 +141,42 @@ class ControlEvents(p: Window) extends Bundle {
   val sameBank = if (p.unified) Some(Bool()) else None
   val freeNames = if (p.early) Some(UInt(log2Ceil(p.phys - 32 + 1).W)) else None
   val retiringMiss = Bool()
+}
+
+/** A small shift stack. The top is always in element zero. A full push
+  * loses only the oldest entry. A pop followed by a push replaces the top
+  * (or inserts one entry on underflow). Addresses omit two alignment bits.
+  */
+class ReturnState(depth: Int) extends Bundle {
+  val valid = UInt(depth.W)
+  val words = Vec(depth, UInt(30.W))
+  def update(pop: Bool, push: Bool, link: UInt): Unit = {
+    when(push) {
+      words(0) := link
+      // Pop plus push on a live stack replaces just the top.
+      when(!pop || !valid(0)) {
+        valid := Cat(valid(depth-2, 0), true.B)
+        for (j <- 1 until depth) { words(j) := words(j-1) }
+      }
+    }.elsewhen(pop) {
+      valid := valid >> 1
+      for (j <- 0 until depth-1) { words(j) := words(j+1) }
+    }
+  }
+}
+
+object ReturnHint {
+  def link(rd: UInt): Bool = rd === 1.U || rd === 5.U
+  def canonical(w: UInt): Bool = w(6, 0) === RiscvOpcodes.JALR &&
+    w(14, 7) === 0.U && w(31, 20) === 0.U && link(w(19, 15))
+  def action(w: UInt): (Bool, Bool) = {
+    val dest = w(11, 7)
+    val base = w(19, 15)
+    val jalr = w(6, 0) === RiscvOpcodes.JALR && w(14, 12) === 0.U
+    val pop = jalr && link(base) && base =/= dest
+    val push = (jalr || w(6, 0) === RiscvOpcodes.JAL) && link(dest)
+    (pop, push)
+  }
 }
 
 class RiscvSpeculative(val p: Window = Window()) extends Module {
@@ -558,6 +598,27 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     running.get := !halted && !stopping.get && (cleanup || !stall)
   }
 
+  // The speculative top can guide a short subroutine before its call
+  // retires. Only actual retirement updates the second copy. D7 cleanup
+  // follows the retiring miss by one edge, so restoration includes the
+  // redirecting instruction, but excludes all wrong-path actions.
+  val stack = if (returnDepth > 0) {
+    val committedStack = RegInit(0.U.asTypeOf(new ReturnState(returnDepth)))
+    val history = RegInit(0.U.asTypeOf(new ReturnState(returnDepth)))
+    val actions = lanes.map(i => ReturnHint.action(records(i).inst))
+    val pops = lanes.map(i => accept(i) && actions(i)._1)
+    val pushes = lanes.map(i => accept(i) && actions(i)._2)
+    assert(PopCount(lanes.map(i => pops(i) || pushes(i))) <= 1.U)
+    committedStack.update(pops.reduce(_ || _), pushes.reduce(_ || _),
+      Mux1H(pushes, records.map(_.data(31, 2))))
+    Some((committedStack, history))
+  } else None
+  val useStack = stack.map { case (_, history) =>
+    lanes.map { i =>
+      val ret = RegEnable(ReturnHint.canonical(io.fetch(i).inst) && !io.fetch(i).error, advance)
+      ret && history.valid(0)
+    }
+  }
   // A predicted jump ends its packet. A missed JALR ends the retirement
   // prefix. Either way there can be at most one accepted JALR in a row.
   // Register the write before decoding its index. Even on cleanup an older
@@ -566,6 +627,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val indexBits = log2Ceil(btbEntries)
     val train = lanes.map(i => accept(i) && records(i).inst(6, 0) === RiscvOpcodes.JALR)
     val hit = lanes.map(i => train(i) && bank(i).indirectHit.get)
+    if (returnDepth > 0) {
+      val ras = lanes.map(i => train(i) && bank(i).fromStack.get)
+      events.rasHit.get := ras.reduce(_ || _)
+      events.rasWrong.get := lanes.map(i => ras(i) && miss(i)).reduce(_ || _)
+      for (i <- lanes) {
+        when(ras(i)) { assert(!hit(i) && ReturnHint.canonical(records(i).inst)) }
+      }
+    }
     assert(PopCount(train) <= 1.U)
     events.btbHit.get := hit.reduce(_ || _)
     events.btbWrong.get := lanes.map(i => hit(i) && miss(i)).reduce(_ || _)
@@ -652,8 +721,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       }
       if (btbEntries > 0) {
         val (hit, address) = indirect.get(i)
-        predict(i) := sequential && fMask(i) && (fTaken(i) || hit)
-        target(i) := Mux(hit, address, pieces.asUInt)
+        if (returnDepth > 0) {
+          val use = useStack.get(i)
+          predict(i) := sequential && fMask(i) && (fTaken(i) || hit || use)
+          target(i) := Mux(use, Cat(stack.get._2.words(0), 0.U(2.W)), Mux(hit, address, pieces.asUInt))
+        } else {
+          predict(i) := sequential && fMask(i) && (fTaken(i) || hit)
+          target(i) := Mux(hit, address, pieces.asUInt)
+        }
       } else {
         predict(i) := sequential && fMask(i) && fTaken(i)
         target(i) := pieces.asUInt
@@ -716,6 +791,26 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     fMask := 0.U
     dMask := 0.U
     dispatchMask := 0.U
+  }
+
+  // Push/pop exactly once for the winning predicted transfer. An
+  // unpredicted indirect will redirect, then restore from retirement.
+  // The source bit travels with the prediction for event attribution.
+  val stackRows = stack.map { case (committedStack, history) =>
+    val hints = lanes.map(i => ReturnHint.action(fWord(i).inst))
+    val pops = lanes.map(i => predict(i) && hints(i)._1)
+    val pushes = lanes.map(i => predict(i) && hints(i)._2)
+    when(advance) {
+      history.update(pops.reduce(_ || _), pushes.reduce(_ || _),
+        Mux1H(pushes, fPc.map(pc => pc(31, 2) + 1.U)))
+    }
+    when(cleanup) { history := committedStack }
+    val use = lanes.map(i => predict(i) && useStack.get(i)).reduce(_ || _)
+    val decodeUse = RegEnable(use, advance)
+    val held = RegEnable(RegEnable(decodeUse, advance), advance)
+    val rowsUsed = Reg(Vec(rows, Bool()))
+    when(push) { rowsUsed(tail) := held }
+    rowsUsed
   }
 
   // Only one predicted transfer can survive packet truncation. Save the
@@ -1118,7 +1213,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       // target is a terminal even when the jump direction was correct.
       val saved = RegEnable(predictedRows.get(ex(i).row), exValid(i))
       val indirectHit = w.u.decoded.predicted && r.inst(6, 0) === RiscvOpcodes.JALR
-      entry.indirectHit.get := indirectHit
+      if (returnDepth > 0) {
+        val usedStack = RegEnable(stackRows.get(ex(i).row), exValid(i))
+        entry.fromStack.get := indirectHit && usedStack
+        entry.indirectHit.get := indirectHit && !usedStack
+      } else entry.indirectHit.get := indirectHit
       entry.miss := (w.u.decoded.predicted =/= r.taken) ||
         (indirectHit && Cat(saved, 0.U(2.W)) =/= r.target)
     } else entry.miss := w.u.decoded.predicted =/= r.taken
