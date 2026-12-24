@@ -16,14 +16,15 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep|retimed|drain|stream|sustained|fusion|fusion2|indexed)
+  deep|retimed|drain|stream|sustained|btb|fusion|fusion2|indexed)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     if [[ $name != deep ]]; then rtl+="/$name"; fi
-    if [[ $name == drain || $name == stream || $name == sustained || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == drain || $name == stream || $name == sustained || $name == btb || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == btb ]]; then flags+=" -DD7_BTB"; fi
     if [[ $name == fusion || $name == fusion2 ]]; then flags+=" -DD7_FUSION"; fi
     ;;
   specu|unified|early|combined|balanced)
