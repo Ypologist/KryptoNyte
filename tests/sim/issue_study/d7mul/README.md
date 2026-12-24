@@ -263,3 +263,29 @@ to x0. `destructive` counts eligible ADDs that replace their MUL result.
 `sites` counts executed producer PCs, once per image and interval.
 These are retirement-stream opportunities. They do not test row
 alignment, speculative readiness or the availability of the next bank.
+
+## Repeat the optional MUL and ADD combination
+
+Use the same setup, function and control directories from the previous
+section in this checkout. Keep the original images and simulation
+receipts. The main control is mulflow. The record of the change is in
+[MULADD.md](../../../../physical_design/asap7/MULADD.md).
+
+```bash
+P="$OUT/pair"
+mkdir -p "$P"
+product_trial muladd "$P"
+python3 "$Z/cadence.py" "$P/cadence" "${cadence_cases[@]}" \
+  --case pair "$P/products" "$P/z" "$P/sim"
+python3 "$Z/fir_events.py" "$P/cadence" "$OUT" "$C/z" "$F/z" "$P/z"
+python3 "$Z/flow_report.py" "$ASAP7_LIB" "$LEF" "$F/pairs.csv" "$P/comparison" \
+  "${report_cases[@]}" --case muladd "$P"
+```
+
+The last report compares complete traces, expected results, FIR output
+counts and hardware input identities. `fused` counts retired linked ADDs.
+`operations` is the architectural count less `fused`. A link still needs
+both reads, two issued positions, two writeback ports and two retirement
+positions. `granted_pairs` includes speculative activity. `filter.csv`
+counts full rows, pending but ungranted work, actual memory events and
+retired opcodes during the compiled filter. The counts overlap.
