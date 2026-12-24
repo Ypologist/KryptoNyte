@@ -225,6 +225,26 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         assert(split.requests == Vector(0L -> 15L, 4L -> 15L) && split.stores == Vector(7L))
       }
 
+      if (config.turnover) {
+        // Exercise every possible terminal position on the first reused
+        // row. A miss in lane 3 can pop while its successor is sampled.
+        for (lane <- 0 until width) {
+          val n = config.entries + lane
+          val prefix = (1 to n).map(i => (i.toLong << 20) | 0x93L)
+          val recovery = run(prefix ++ Seq(0x00000463L, store, 0x00108113L, stop),
+            n + 3, 3, base + 4L * (n + 3), wrongPath = Set(n + 1), forbiddenAddresses = Set(0L))
+          assert(recovery.redirects == Vector(n + 2))
+          assert(recovery.writes.last == (2 -> (n + 1L)))
+
+          // A delayed fault from the final port user cannot authorize
+          // even a previously completed younger store or register write.
+          val failed = run(prefix ++ Seq(store, 0x00102223L, 0x00108113L, stop),
+            n, 7, 0, errorAt = 0, requestDelay = 13, forbiddenAddresses = Set(4L))
+          assert(failed.stores.isEmpty && failed.requests == Vector(0L -> 15L))
+          assert(failed.writes == (1L to n.toLong).map(i => 1 -> i))
+        }
+      }
+
       // Reclaim and recycle more names than fit in any tested PRF. Branches
       // repeatedly kill younger writes to the same architectural register.
       val recycle = (1 to 32).flatMap { i =>
@@ -471,7 +491,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         // An operand in the last packet reads the last writer after refill.
         val changes = (1 to 63).map(i => (i.toLong << 20) | 0x113L)
         val dense = Seq(load) ++ changes ++ Seq(0x00110193L, stop)
-        val full = run(dense, 65, 3, base + 260, requestDelay = 40, requirePrfStall = true)
+        val full = run(dense, 65, 3, base + 260, requestDelay = 40,
+          requirePrfStall = !config.turnover, requireRobStall = config.turnover)
         assert(full.writes == Vector(1 -> 41L) ++ (1L to 63L).map(i => 2 -> i) ++ Vector(3 -> 64L))
         val sparse = Seq(load) ++ Seq.fill(39)(0x13L) ++ Seq(0x00108113L, stop)
         val rows = run(sparse, 41, 3, base + 164, requestDelay = 40, requireRobStall = true)
