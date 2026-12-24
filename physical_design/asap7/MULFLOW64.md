@@ -9,7 +9,7 @@ machine. Keep all four configurations.
 ## Engineering change record
 
 The 32-slot controls are
-[Flow](https://github.com/Ypologist/KryptoNyte/commit/8efba1f7912781ae0152d1baf2fe0d32d0a676f4)
+[Flow](https://github.com/Ypologist/KryptoNyte/commit/deeb75f61ec8db505ceea753d5824cdb5fef6896)
 and [Pair](https://github.com/Ypologist/KryptoNyte/commit/1676f2068d4efa0cde1cefa984ec77d9230ff1fb).
 The [generator](../../rtl/DeepNyte/rv32i/src/main/scala/scabook/riscv/GenerateDeep.scala)
 exposes the following settings.
