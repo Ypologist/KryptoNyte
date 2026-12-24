@@ -40,6 +40,7 @@ abstract class BranchFlightChecks(config: Window) extends AnyFlatSpec {
           (((imm >> 11) & 1) << 7) | 0x63)
       }
       def reset(): Unit = {
+        dut.permitPreview.foreach(_.poke(true.B))
         dut.reset.poke(true.B)
         dut.clock.step(2)
         dut.reset.poke(false.B)

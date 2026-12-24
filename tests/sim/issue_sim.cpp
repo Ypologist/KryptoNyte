@@ -139,6 +139,10 @@ int main(int argc, char** argv) try {
   };
   cpu.clock = 0;
   cpu.reset = 1;
+#ifdef D7_PROBE
+  // The clocked direct RAM has no other writers or read side effects.
+  cpu.permitPreview = std::getenv("D7_NO_PEEK") == nullptr;
+#endif
   cpu.io_byteWindow = bench;
   cpu.io_mem_ready = true;
   cpu.io_mem_error = false;
