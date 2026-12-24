@@ -36,3 +36,7 @@ class StackRowSpec extends RowPrecisionChecks(DeepWindow.stack)
 class RasSpec extends WindowChecks(DeepWindow.ras)
 class RasRowSpec extends RowPrecisionChecks(DeepWindow.ras)
 class RasTargetSpec extends TargetChecks(DeepWindow.ras)
+
+class CheckpointSpec extends WindowChecks(DeepWindow.checkpoint)
+class CheckpointRowSpec extends RowPrecisionChecks(DeepWindow.checkpoint)
+class CheckpointReturnSpec extends ReturnChecks(DeepWindow.checkpoint)
