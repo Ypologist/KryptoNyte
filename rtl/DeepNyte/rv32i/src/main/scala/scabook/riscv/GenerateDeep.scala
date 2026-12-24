@@ -32,15 +32,19 @@ object DeepWindow {
     unit.io.addend.get := addend
     (unit.io.result, unit.io.sum.get)
   })
+  // Match Flow32, including four spare rows of physical names.
+  val flow64 = mulflow.copy(entries = 64)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || args.sameElements(Array("retimed")) ||
     args.sameElements(Array("drain")) || args.sameElements(Array("d7mul")) ||
     args.sameElements(Array("mul4")) || args.sameElements(Array("mulflow")) ||
+    args.sameElements(Array("flow64")) ||
     args.sameElements(Array("muladd")),
-    "Expected no argument, retimed, drain, d7mul, mul4, mulflow or muladd")
+    "Expected no argument, retimed, drain, d7mul, mul4, mulflow, flow64 or muladd")
   val config = if (args.contains("d7mul")) DeepWindow.d7mul
+    else if (args.contains("flow64")) DeepWindow.flow64
     else if (args.contains("muladd")) DeepWindow.muladd
     else if (args.contains("mulflow")) DeepWindow.mulflow
     else if (args.contains("mul4")) DeepWindow.mul4

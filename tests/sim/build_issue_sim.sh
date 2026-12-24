@@ -16,7 +16,7 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep|retimed|drain|d7mul|mul4|mulflow|muladd)
+  deep|retimed|drain|d7mul|mul4|mulflow|flow64|muladd)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
@@ -24,7 +24,7 @@ case "$width" in
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     if [[ $name == muladd ]]; then flags+=" -DPRODUCT_PAIR"; fi
     if [[ $name != deep ]]; then rtl+="/$name"; fi
-    if [[ $name == drain || $name == d7mul || $name == mul4 || $name == mulflow || $name == muladd ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == drain || $name == d7mul || $name == mul4 || $name == mulflow || $name == flow64 || $name == muladd ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
     ;;
   specu|unified|early|combined|balanced)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
