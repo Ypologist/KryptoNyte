@@ -170,3 +170,56 @@ and 0.879 µs for Flow64. This reversal is why both boundaries matter.
 The separate final product probe originally missed Pair's generated
 `lowOrHigh_unit` prefix. `window_paths.py` checks all four instances
 in each design without changing the whole-core path search or SDC.
+
+## Does that change the workload choice?
+
+Each configuration checked 45 complete Zmmul streams (281,253,079
+retirements). The 42 comparable builds cover 21 programs at each
+optimization level. They exclude two FIR diagnostics and one
+archived DSP binary. The latter retires 804 instructions and writes
+1809 on all four configurations. The comparable totals use pooled
+IPC, the geometric mean of 21 IPCs and two separate estimated times.
+In each build the ELF inputs and architectural traces match across
+designs. The two optimization levels change the instructions.
+
+| Build | Design | Retired | Cycles | IPC | GM IPC | R2R ms | All ms | Linked ADDs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| O1 | Flow | 142629652 | 315880389 | 0.45153 | 0.45817 | 213.583 | 215.015 | 0 |
+| O1 | Flow64 | 142629652 | 314848340 | 0.45301 | 0.45950 | 239.395 | 270.195 | 0 |
+| O1 | Pair | 142629652 | 315643924 | 0.45187 | 0.45920 | 245.547 | 245.547 | 78335 |
+| O1 | Pair64 | 142629652 | 314611944 | 0.45335 | 0.46053 | 274.304 | 278.650 | 78317 |
+| O3 | Flow | 138557601 | 312246496 | 0.44374 | 0.44142 | 211.126 | 212.542 | 0 |
+| O3 | Flow64 | 138557601 | 311180060 | 0.44527 | 0.44267 | 236.606 | 267.047 | 0 |
+| O3 | Pair | 138557601 | 310959512 | 0.44558 | 0.44479 | 241.903 | 241.903 | 375298 |
+| O3 | Pair64 | 138557601 | 309893218 | 0.44711 | 0.44605 | 270.190 | 274.471 | 375253 |
+
+Flow64 saves cycles in 13 O1 builds and 12 O3 builds. The measured
+cycle ratios require periods below 678.37 and 678.47 ps respectively
+to beat Flow's aggregate register time. The actual mapped estimate
+is 760.3494 ps, and the area increases by 53.0%. No program wins on
+estimated register time. The window experiment explains throughput,
+but does not justify replacing Flow for these workloads.
+
+On O1, dispatch blocks fall from 109,234,403 to 74,948,542 clocks.
+Idle retirement barely moves (72.81% to 72.80%). Both designs see
+8,812,029 corrections and 114,556,397 recorded empty recovery clocks.
+The larger design issues 273,514,056 architectural positions instead
+of 249,839,756. The entire difference of 23,674,300 grants is absent
+from the useful retirement count. These totals include instructions
+on paths later discarded and in-flight work left at the stop. They
+cannot attribute individual grants to particular corrections.
+The distinction matters when sizing a scheduler to cover latency.
+
+At 64 slots, pairing saves 236,396 O1 and 1,286,842 O3 cycles.
+It loses against Flow64 on register time in all 42 cases. An
+interface-sensitive exception illustrates why timing boundaries
+should be fixed before comparing. O3 `matmult-int` links 263,199
+adds and saves 1,052,796 clocks. Time rises from 7.433 to 7.605 ms
+at the register boundary. Including ports gives 8.389 to 7.725 ms.
+The separate dependent-chain result remains a positive example.
+
+To reproduce the counts, group `comparison/time.csv` by `design`
+and `opt`, selecting program scope and excluding the FIR and archive.
+Sum `grants` and `retire0`. The corresponding `z/runs.csv` has
+`robFull` and `redirects`. Read `recoveryBubbles` from each matching
+`z/<opt>/<program>/z/rtl.log`. All three counts can overlap.
