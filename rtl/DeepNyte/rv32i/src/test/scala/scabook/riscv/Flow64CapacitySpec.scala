@@ -71,9 +71,9 @@ abstract class WindowCapacityChecks(config: Window) extends AnyFlatSpec {
             high(dut.events.blockedRob)) {
           thresholdReached = true
           assert(high(io.mem.valid), "the held load request disappeared before response")
-          io.mem.ready.poke(true.B)
+          // Keep ready low through this edge. The load retires on the
+          // response edge, which must be observed in the ordered log below.
         }
-        if (high(io.mem.valid) && high(io.mem.ready)) loadAccepts += 1
         dut.clock.step()
       }
       assert(thresholdReached, s"did not reach 16 occupied rows with 63 waiters in $cycles cycles")
