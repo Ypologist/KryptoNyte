@@ -7,9 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Directed black-box checks for speculative WB fetch recovery. */
-class AheadPrecisionSpec extends AnyFlatSpec {
+class AheadPrecisionSpec extends SteeringChecks(DeepWindow.ahead)
+class RelayPrecisionSpec extends SteeringChecks(DeepWindow.relay)
+
+abstract class SteeringChecks(config: Window) extends AnyFlatSpec {
   it should "reuse only the winning WB correction and respect an older fault" in {
-    simulate(new RiscvSpeculative(DeepWindow.ahead)) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val base = 0x80000000L
       val stop = 0x00100073L

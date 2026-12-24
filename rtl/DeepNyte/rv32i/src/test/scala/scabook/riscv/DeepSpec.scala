@@ -26,6 +26,10 @@ class BtbRowSpec extends RowPrecisionChecks(DeepWindow.btb(32))
 class BtbifSpec extends WindowChecks(DeepWindow.btbIf)
 class BtbifRowSpec extends RowPrecisionChecks(DeepWindow.btbIf)
 
+class RelaySpec extends WindowChecks(DeepWindow.relay)
+class RelayRowSpec extends RowPrecisionChecks(DeepWindow.relay)
+class RelayReturnSpec extends ReturnChecks(DeepWindow.relay)
+
 class AheadSpec extends WindowChecks(DeepWindow.ahead)
 class AheadRowSpec extends RowPrecisionChecks(DeepWindow.ahead)
 class AheadReturnSpec extends ReturnChecks(DeepWindow.ahead)
