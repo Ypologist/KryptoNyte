@@ -14,7 +14,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   indexed: Boolean = false, stream: Boolean = false,
                   turnover: Boolean = false, btbEntries: Int = 0,
                   classifyInFetch: Boolean = false, returnDepth: Int = 0) {
-  require(returnDepth == 0 || (btbEntries > 0 && returnDepth >= 2 && returnDepth <= 32))
+  require(returnDepth == 0 || (turnover && returnDepth >= 2 && returnDepth <= 32))
+  val stackOnly = returnDepth > 0 && btbEntries == 0
   require(!classifyInFetch || btbEntries > 0)
   require(btbEntries == 0 || (turnover && isPow2(btbEntries) && btbEntries >= 4 &&
     btbEntries <= 1024), "Use a power-of-two JALR table on the sustained D7 control")
@@ -623,6 +624,17 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // prefix. Either way there can be at most one accepted JALR in a row.
   // Register the write before decoding its index. Even on cleanup an older
   // accepted jump trains once. Squashed, faulting and pending jumps never do.
+  if (stackOnly) {
+    // No fallback BTB in this control. The only predicted indirect
+    // instruction is a canonical return with a valid top at prediction.
+    val used = lanes.map(i => accept(i) && bank(i).fromStack.get)
+    events.rasHit.get := used.reduce(_ || _)
+    events.rasWrong.get := lanes.map(i => used(i) && miss(i)).reduce(_ || _)
+    assert(PopCount(used) <= 1.U)
+    for (i <- lanes) {
+      when(used(i)) { assert(ReturnHint.canonical(records(i).inst)) }
+    }
+  }
   val indirect = if (btbEntries > 0) {
     val indexBits = log2Ceil(btbEntries)
     val train = lanes.map(i => accept(i) && records(i).inst(6, 0) === RiscvOpcodes.JALR)
@@ -719,7 +731,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         pieces(k) := chosen(7, 0)
         carry = chosen(8)
       }
-      if (btbEntries > 0) {
+      if (stackOnly) {
+        val use = useStack.get(i)
+        predict(i) := sequential && fMask(i) && (fTaken(i) || use)
+        target(i) := Mux(use, Cat(stack.get._2.words(0), 0.U(2.W)), pieces.asUInt)
+      } else if (btbEntries > 0) {
         val (hit, address) = indirect.get(i)
         if (returnDepth > 0) {
           val use = useStack.get(i)
@@ -817,7 +833,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // exact selected word address once per row, through the same three
   // enables as decode, reservation and dispatch. Never re-read a BTB
   // entry at resolution; another committed instruction may have changed it.
-  val predictedRows = if (btbEntries > 0) {
+  val predictedRows = if (btbEntries > 0 || stackOnly) {
     val rowTargets = Reg(Vec(rows, UInt(30.W)))
     val selected = Mux1H(predict, target)(31, 2)
     val decoded = RegEnable(selected, advance)
@@ -1207,13 +1223,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     entry.result := r
     entry.dest := w.u.dest
     entry.old := w.u.old
-    if (btbEntries > 0) {
+    if (btbEntries > 0 || stackOnly) {
       // EX2 reads the immutable prediction alongside the actual sum.
       // Validate the complete address with the result in WB. A wrong
       // target is a terminal even when the jump direction was correct.
       val saved = RegEnable(predictedRows.get(ex(i).row), exValid(i))
       val indirectHit = w.u.decoded.predicted && r.inst(6, 0) === RiscvOpcodes.JALR
-      if (returnDepth > 0) {
+      if (stackOnly) {
+        entry.fromStack.get := indirectHit
+      } else if (returnDepth > 0) {
         val usedStack = RegEnable(stackRows.get(ex(i).row), exValid(i))
         entry.fromStack.get := indirectHit && usedStack
         entry.indirectHit.get := indirectHit && !usedStack

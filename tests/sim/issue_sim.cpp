@@ -224,8 +224,10 @@ int main(int argc, char** argv) try {
       else if (previousOp == 0x63) ++branchMiss;
       else throw std::runtime_error("unexpected redirect class");
     }
+#ifndef D7_STACK_ONLY
     targetHits += cpu.events_btbHit;
     wrongTargets += cpu.events_btbWrong;
+#endif
 #ifdef D7_RAS
     rasHit += cpu.events_rasHit;
     rasWrong += cpu.events_rasWrong;
@@ -323,8 +325,10 @@ int main(int argc, char** argv) try {
         const auto rs = (s.inst >> 15) & 31;
         if ((rs == 1 || rs == 5) && !(s.inst >> 20) && !s.rd) {
           ++returns;
+#ifndef D7_STACK_ONLY
           returnHits += cpu.events_btbHit;
           returnWrong += cpu.events_btbWrong;
+#endif
         }
       }
 #endif

@@ -7,9 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Black-box precision checks for the speculative return address stack. */
-class RasPrecisionSpec extends AnyFlatSpec {
+class RasPrecisionSpec extends ReturnChecks(DeepWindow.ras)
+class StackPrecisionSpec extends ReturnChecks(DeepWindow.stack)
+
+abstract class ReturnChecks(config: Window) extends AnyFlatSpec {
   it should "repair speculative calls and report committed stale returns" in {
-    simulate(new RiscvSpeculative(DeepWindow.ras)) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val base = 0x80000000L
       val stop = 0x00100073L
@@ -148,7 +151,7 @@ class RasPrecisionSpec extends AnyFlatSpec {
         }
         if (high(dut.events.rasHit.get)) rasHits += 1
         dut.events.rasWrong.get.expect(false.B)
-        dut.events.btbHit.get.expect(false.B)
+        dut.events.btbHit.foreach(_.expect(false.B))
         for (lane <- 0 until 4 if high(io.retire(lane).valid)) {
           retired += index(value(io.retire(lane).pc))
         }
@@ -160,7 +163,7 @@ class RasPrecisionSpec extends AnyFlatSpec {
       io.trap.cause.expect(3.U)
       assert(delayed == 40 && transfers == 1 && held > 20)
       assert(retired.toVector == Seq(0) ++ down ++ Seq(entry) ++ up)
-      assert(rasHits == DeepWindow.ras.returnDepth, s"overflow hits: $rasHits")
+      assert(rasHits == config.returnDepth, s"overflow hits: $rasHits")
 
       // JALR x5,0(x1) is a coroutine switch. It replaces the top with
       // its own link. On the cold redirect the committed stack must

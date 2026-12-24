@@ -10,14 +10,16 @@ object DeepWindow {
   def btb(size: Int): Window = sustained.copy(btbEntries = size)
   val btbIf = btb(32).copy(classifyInFetch = true)
   val ras = btbIf.copy(returnDepth = 8)
+  val stack = sustained.copy(returnDepth = 8)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif or ras")
+    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack").contains(args.head)),
+    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras or stack")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("stack")) DeepWindow.stack
     else if (args.contains("ras")) DeepWindow.ras
     else if (args.contains("btbif")) DeepWindow.btbIf
     else if (args.contains("sustained")) DeepWindow.sustained else DeepWindow.config.copy(retimed = args.nonEmpty,
