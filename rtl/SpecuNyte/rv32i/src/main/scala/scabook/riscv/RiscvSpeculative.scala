@@ -283,7 +283,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     lanes.map { i =>
       val sampled = RegNext(live(i)(sampleRow), false.B)
       val same = if (stream) !lookAhead else true.B
-      val consumed = RegNext((accept(i) || fault(i)) && same, false.B)
+      val consumed = if (stream) RegNext((accept(i) || fault(i)) && same, false.B)
+                     else RegNext(accept(i) || fault(i), false.B)
       val valid = sampled && !consumed && !discard
       if (stream) {
         when(valid) { assert(sampledRow.get === head && live(i)(head)) }
