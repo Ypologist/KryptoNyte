@@ -863,19 +863,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         value.pc := late.pc
         value.inst := late.inst
         value.rd := Mux(late.writes, late.dec.rd, 0.U)
-        val lowOrHigh = if (compound.isDefined && i < width - 1) {
-          val (mul, sum) = compound.get(a, b, op.inst(13, 12), addends.get(i))
-          pairedSums.get(i) := sum
-          mul
-        } else multiply.get(a, b, op.inst(13, 12))
-        if (compound.isDefined && i > 0) {
-          addends.get(i-1) := Mux(x.useB.get, b, a)
-          value.data := Mux(paired(tags.last), pairedSums.get(i-1), lowOrHigh)
-          when(long && paired(tags.last)) {
-            assert(exValid(i-1) && ex(i-1).row === tags.last.row)
-            assert(exResult(i-1).inst(31,25) === 1.U && exResult(i-1).inst(14,12) === 0.U)
-          }
-        } else value.data := lowOrHigh
+        if (compound.isEmpty) {
+          // Preserve the original elaboration and timing endpoints of the controls.
+          value.data := multiply.get(a, b, op.inst(13, 12))
+        } else {
+          val lowOrHigh = if (i < width - 1) {
+            val (mul, sum) = compound.get(a, b, op.inst(13, 12), addends.get(i))
+            pairedSums.get(i) := sum
+            mul
+          } else multiply.get(a, b, op.inst(13, 12))
+          if (i > 0) {
+            addends.get(i-1) := Mux(x.useB.get, b, a)
+            value.data := Mux(paired(tags.last), pairedSums.get(i-1), lowOrHigh)
+            when(long && paired(tags.last)) {
+              assert(exValid(i-1) && ex(i-1).row === tags.last.row)
+              assert(exResult(i-1).inst(31,25) === 1.U && exResult(i-1).inst(14,12) === 0.U)
+            }
+          } else value.data := lowOrHigh
+        }
         value.cause := late.cause
         value.tval := late.pc
         bypassProduct.get(i) := RegNext(long && late.writes && !cleanup, false.B)
