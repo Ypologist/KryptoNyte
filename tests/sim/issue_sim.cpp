@@ -1,7 +1,7 @@
 // Licensed under the Solderpad Hardware License v 2.1
 // Direct memory adapter for KryptoNyte's existing ELF and signature utilities.
 #include "VScalar.h"
-#ifdef D7_INDEXED
+#if defined(D7_INDEXED) || defined(D7_BLOCKS)
 #include "VScalar___024root.h"
 #endif
 #include "elf_loader.h"
@@ -14,6 +14,10 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+
+#ifdef D7_BLOCKS
+#include "issue_study/block_counters.h"
+#endif
 
 struct Slot {
   bool valid;
@@ -28,6 +32,7 @@ struct Slot {
 
 int main(int argc, char** argv) try {
   std::string elf, signature, trace, log, binary;
+  std::ofstream cadence;
   uint32_t tohost = 0;
   unsigned maxWait = 0;
 #if defined(REORDER) || defined(SPECULATIVE)
@@ -73,6 +78,15 @@ int main(int argc, char** argv) try {
     else if (key == "--signature") signature = argv[i];
     else if (key == "--trace") trace = argv[i];
     else if (key == "--log") log = argv[i];
+    else if (key == "--cadence") {
+      cadence.exceptions(std::ios::badbit | std::ios::failbit);
+      cadence.open(argv[i]);
+      cadence << "cycle grants commits block memory";
+#ifdef SPECULATIVE
+      cadence << " rows pending rob prf bank redirect";
+#endif
+      cadence << '\n';
+    }
     else if (key == "--max-cycles") limit = std::stoull(argv[i]);
     else throw std::runtime_error("unknown option " + key);
   }
@@ -117,6 +131,9 @@ int main(int argc, char** argv) try {
   }
   auto& out = log.empty() ? std::cout : report;
   VScalar cpu;
+#ifdef D7_BLOCKS
+  BlockCounters observations;
+#endif
   auto edge = [&]() {
     cpu.clock = 1;
     cpu.eval();
@@ -125,6 +142,10 @@ int main(int argc, char** argv) try {
   };
   cpu.clock = 0;
   cpu.reset = 1;
+#ifdef D7_PROBE
+  // The clocked direct RAM has no other writers or read side effects.
+  cpu.permitPreview = std::getenv("D7_NO_PEEK") == nullptr;
+#endif
   cpu.io_byteWindow = bench;
   cpu.io_mem_ready = true;
   cpu.io_mem_error = false;
@@ -173,6 +194,9 @@ int main(int argc, char** argv) try {
     cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
     cpu.io_mem_rdata = read32(cpu.io_mem_addr);
     cpu.eval();
+#ifdef D7_BLOCKS
+    observations.sample(cpu);
+#endif
     if (cpu.io_halted) {
       std::cerr << "trap cause=" << unsigned(cpu.io_trap_cause) << std::hex
                 << " pc=" << cpu.io_trap_pc << " tval=" << cpu.io_trap_tval << "\n";
@@ -416,6 +440,16 @@ int main(int argc, char** argv) try {
 #ifdef D7_INDEXED
     if (folded) throw std::runtime_error("indexed retirement without load");
 #endif
+    if (cadence.is_open()) {
+      cadence << cycle << ' ' << unsigned(cpu.io_issued) << ' ' << n << ' '
+              << unsigned(cpu.io_block) << ' ' << (transfer ? "ack" : cpu.io_mem_valid ? "wait" : "-");
+#ifdef SPECULATIVE
+      cadence << ' ' << unsigned(cpu.events_occupiedRows) << ' ' << unsigned(cpu.events_pending)
+              << ' ' << unsigned(cpu.events_blockedRob) << ' ' << unsigned(cpu.events_blockedPrf)
+              << ' ' << unsigned(cpu.events_contention) << ' ' << unsigned(cpu.events_redirect);
+#endif
+      cadence << '\n';
+    }
     retired += n;
     pairs += n == 2;
     ++groups.at(n);
@@ -498,6 +532,9 @@ int main(int argc, char** argv) try {
       out << "jalr=" << indirects << " btbHit=" << targetHits << " btbWrong=" << wrongTargets
           << " jalrMiss=" << indirectMiss << " branchMiss=" << branchMiss
           << " returns=" << returns << " returnHit=" << returnHits << " returnWrong=" << returnWrong << ' ';
+#endif
+#ifdef D7_BLOCKS
+      observations.report(out);
 #endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]

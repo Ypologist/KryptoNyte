@@ -6,6 +6,9 @@ four integer pipelines, a 64-entry physical register file, a 64-counter
 bimodal predictor, an eight-row ROB and the same single ordered data port.
 They run one thread. All SpecuNyte ISA and scratchpad restrictions apply.
 
+See the [physical register capacity experiment](../../../physical_design/asap7/CREDIT.md)
+for the selectable settings, directed streams and measured timing tradeoffs.
+
 ## Why these two cuts?
 
 The default mapped QuadReorderNyte path started at the completion-array
@@ -106,3 +109,13 @@ starts from D7 (`drain`). Use `stream` to select the next row on
 actual pop. Use `sustained` to register permission to replace a full
 row and cover the delay in releasing physical names. The latter has
 80 physical registers. Both keep eight ROB rows and disable fusion.
+
+See the [fixed-latency wakeup and two-age bypass](../../../physical_design/asap7/RELAY.md)
+for the selectable settings, directed streams and measured timing tradeoffs.
+
+## Chaining predicted fetches and previewing scratch loads
+
+The [packet study](../../../physical_design/asap7/BLOCKS.md) compares
+`tandem`, `scout` and `coupled` against `tag`. All keep four issue banks
+and in-order retirement. Read the private scratch RAM contract before
+enabling the optional preview input.
