@@ -140,7 +140,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   div.rem := f(1)
   div.unsigned := f(0)
   div.narrow := op(3)
-  val fl = Module(new FloatingLane).io
+  val fl = Module(new FloatingLane(p.fastFp)).io
   fl.start := state === floating
   fl.inst := i
   fl.a := fp(rs1)
@@ -185,13 +185,22 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
       !priv.status(17) && (priv.mode === 3.U || !priv.satp(63)) && !reserved
     w.interrupt := interrupt
     w.x := x
+    w.f := fp
+    w.fs := fpEnabled
+    w.frm := priv.frm
     w.mode := priv.mode
     w.pc := pc
     when(held) {
       assert(boundary && !retired && !trap.valid)
       priv.retired := PopCount(w.commit.map(_.valid))
       for (c <- w.commit) {
-        when(c.valid && c.rd.orR) { x(c.rd) := c.data }
+        when(c.valid && !c.fp && c.rd.orR) { x(c.rd) := c.data }
+        when(c.valid && c.fp) { fp(c.rd) := c.data }
+      }
+      if (p.fastFp) {
+        val retiredFp = w.commit.map(c => c.valid && c.fp)
+        priv.dirty := retiredFp.reduce(_ || _)
+        priv.flags := w.commit.map(c => Mux(c.valid && c.fp,c.flags,0.U)).reduce(_ | _)
       }
       when(w.commit.map(_.valid).reduce(_ || _)) { pc := w.resume }
     }.otherwise { assert(!w.commit.map(_.valid).reduce(_ || _)) }
@@ -308,6 +317,9 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "piped" => () => new SummitHart(Summit.bringup.copy(fastFp=true))
+    case "six" => () => new SummitSystem(Summit.six)
+    case "fma" => () => new FmaPipe(9)
     case "protected" => () => new SummitHart(Summit.bringup.copy(protectedMemory=true))
     case "hart" => () => new SummitHart()
     case "window" => () => new Window(Summit.eight)

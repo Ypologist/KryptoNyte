@@ -5,7 +5,7 @@
 #include <array>
 using Engine = VSummitSystem;
 struct Counters {
-    Word dispatch[9]={},issue[9]={},retire[9]={},load[5]={},store[3]={},mul[3]={},branch[5]={};
+    Word floating[9]={},dispatch[9]={},issue[9]={},retire[9]={},load[5]={},store[3]={},mul[3]={},branch[5]={};
     Word postHost=0,fast=0, redirects=0,precise=0,cycles=0,rob=0,iq=0,lsq=0,banks=0,empty=0;
     unsigned maxRows=0,maxControl=0,wraps=0;
     void report() {
@@ -19,7 +19,7 @@ struct Counters {
             fputc('\n',stderr);
         };
         hist("dispatch",dispatch); hist("issue",issue); hist("retire",retire);
-        hist("multiply",mul); hist("branch",branch); hist("load",load); hist("store",store);
+        hist("floating",floating); hist("multiply",mul); hist("branch",branch); hist("load",load); hist("store",store);
     }
 };
 // Table of named Chisel pins. Each returned value is right-justified to
@@ -28,10 +28,10 @@ struct Counters {
                  d.wide_data_##i##_size,d.wide_data_##i##_data,d.wide_data_##i##_read, \
                  d.wide_data_##i##_ready,d.wide_data_##i##_error}
 #define COMMIT(i) {d.wide_commits_##i##_valid,d.wide_commits_##i##_pc,d.wide_commits_##i##_insn, \
-                   d.wide_commits_##i##_mode,d.wide_commits_##i##_rd,d.wide_commits_##i##_data}
+                   d.wide_commits_##i##_mode,d.wide_commits_##i##_rd,d.wide_commits_##i##_data, d.wide_commits_##i##_fp,d.wide_commits_##i##_flags}
 struct Pins {
     struct Data { CData &valid,&write; QData &addr; CData &size; QData &data,&read; CData &ready,&error; };
-    struct Event { CData &valid; QData &pc; IData &bits; CData &mode,&rd; QData &data; };
+    struct Event { CData &valid; QData &pc; IData &bits; CData &mode,&rd; QData &data; CData &fp,&flags; };
     Engine& d;
     Data data[8]={DATA(0),DATA(1),DATA(2),DATA(3),DATA(4),DATA(5),DATA(6),DATA(7)};
     Event events[8]={COMMIT(0),COMMIT(1),COMMIT(2),COMMIT(3),COMMIT(4),COMMIT(5),COMMIT(6),COMMIT(7)};
@@ -69,7 +69,7 @@ struct Pins {
             // Stop comparisons at the exact HTIF store, even if a following
             // polling jump retires on this same edge. Permit no later effect.
             if (exitval && e.valid) {
-                check(!p.valid && !e.rd && ((e.bits&0xe003)==0xa001 || (e.bits&0xfff)==0x6f),
+                check(!p.valid && !e.rd && !e.fp && ((e.bits&0xe003)==0xa001 || (e.bits&0xfff)==0x6f),
                       "side effect after mailbox in the same group");
                 ++c.postHost;
                 continue;
@@ -84,11 +84,12 @@ struct Pins {
             }
             if (e.valid) {
                 ++s.retired; ++c.fast; ++width;
-                ref.consume(e.mode,e.pc,e.bits,false,e.rd,e.data);
-                if (log) fprintf(log,"%lu 0 %u %016lx %08x x%u %016lx 00\n",
-                                 cycle,e.mode,e.pc,e.bits,e.rd,e.data);
+                ref.consume(e.mode,e.pc,e.bits,e.fp,e.rd,e.data);
+                if (log) fprintf(log,"%lu 0 %u %016lx %08x %c%u %016lx %02x\n",
+                                 cycle,e.mode,e.pc,e.bits,e.fp?'f':'x',e.rd,e.data,e.flags);
             }
         }
+        ++c.floating[__builtin_popcount(d.wide_stats_floating)];
         ++c.dispatch[__builtin_popcount(d.wide_stats_dispatch)];
         ++c.issue[__builtin_popcount(d.wide_stats_issue)];
         ++c.retire[width+d.io_retire_valid];
