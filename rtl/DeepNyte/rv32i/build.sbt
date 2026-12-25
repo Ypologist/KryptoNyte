@@ -23,3 +23,18 @@ val specu = settingKey[File]("Shared two-wide sources")
 specu := baseDirectory.value.getParentFile.getParentFile / "SpecuNyte" / "rv32i" / "src"
 Compile / unmanagedSources += specu.value / "main/scala/scabook/riscv/RiscvSpeculative.scala"
 Test / unmanagedSources += specu.value / "test/scala/scabook/riscv/SpeculationSpec.scala"
+
+// Opt-in so the historical generators need no extra checkout or dependency.
+Compile / unmanagedSources ++= {
+  val deep = baseDirectory.value
+  val summit = deep.getParentFile.getParentFile / "SummitNyte" / "rv64gc"
+  val hf = sys.env.get("HARD_FLOAT").map(file).getOrElse(summit / "target" / "hardfloat")
+  val src = summit / "src/main/scala/scabook/riscv"
+  if (!sys.props.get("deep.fp").contains("true")) Seq.empty
+  else {
+    val library = hf / "hardfloat/src/main/scala"
+    require(library.isDirectory, "Run SummitNyte prepare.py or set HARD_FLOAT")
+    (library ** "*.scala").get ++ (deep / "src/fp/scala" ** "*.scala").get ++
+      Seq("Integer", "Floating", "FmaPipe").map(n => src / (n + ".scala"))
+  }
+}
