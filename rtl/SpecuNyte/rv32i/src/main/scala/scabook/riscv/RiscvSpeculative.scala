@@ -1980,7 +1980,12 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       (if (drain) wbValid(j) else wbLive(j)) && results(j).store && results(j).cause === Cause.none &&
         atWb(j).row === w.row && w.precedingStore === location(atWb(j), j)
     }
-    val (hit, store) = if (drain) {
+    val (hit, store) = if (privateLoads) {
+      // A matching address alone grants neither read permission nor a
+      // side-effect-free access. Only EX2 may forward (with a successful
+      // private beat). All other loads, including I/O, must use the port.
+      (false.B, 0.U(32.W))
+    } else if (drain) {
       // A port store held over an edge is still the oldest access.
       // Compare against that registered copy or a same-row producer.
       // A store accepted on its first cycle needs no additional bypass.
