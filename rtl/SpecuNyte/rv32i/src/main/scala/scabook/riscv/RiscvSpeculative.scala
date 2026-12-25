@@ -26,7 +26,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   balanceStores: Boolean = false, finishStores: Boolean = false,
                   dispatchReady: Boolean = false, holdPulse: Boolean = false,
                   productReady: Boolean = false, responseWake: Boolean = false,
-                  predictLoad: Boolean = false) {
+                  predictLoad: Boolean = false, localDirection: Boolean = false) {
+  require(!localDirection || holdPulse)
   require(!predictLoad || (holdPulse && loadPorts == 2))
   require(!responseWake || (holdPulse && loadPorts == 2))
   require(!productReady || holdPulse)
@@ -839,7 +840,17 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // Fetch and prediction. Direct jumps always predict taken. A 64-entry
   // bimodal table learns conditional branches at commit. JALR predicts +4
   // unless the optional indirect target table supplies a validated tag.
-  val counters = RegInit(VecInit(Seq.fill(64)(1.U(2.W))))
+  // Keep a private set of four counters at each PC index. The two
+  // most recent retired directions select a counter before the IF mux.
+  // No history is changed by a parked packet or a squashed branch.
+  val directionSize = if (localDirection) 256 else 64
+  val directionHi = log2Ceil(directionSize) + 1
+  val histories = if (localDirection) Some(RegInit(VecInit(Seq.fill(directionSize)(0.U(2.W))))) else None
+  val patterns = histories.map(_ => RegInit(VecInit(Seq.fill(directionSize)(
+    VecInit(Seq.fill(4)(1.U(2.W)))))))
+  val counters = if (localDirection)
+    VecInit(Seq.tabulate(directionSize)(j => patterns.get(j)(histories.get(j))))
+  else RegInit(VecInit(Seq.fill(64)(1.U(2.W))))
   val fPc = Reg(lanesOf(UInt(32.W)))
   val fWord = Reg(lanesOf(new FetchWord))
   val fTaken = Reg(lanesOf(Bool()))
@@ -1080,11 +1091,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       // No lane waits for a PC increment before reading its counter.
       // Express the rotation as a balanced indexed read. Reducing
       // all 64 masked bits produced a serial OR chain in the mapper.
-      val banks = VecInit((0 until 8).map { j =>
-        VecInit((0 until 8).map(k => counters((8*j + k + i) % 64)(1)))(pc(4, 2))
+      val banks = VecInit((0 until directionSize/8).map { j =>
+        VecInit((0 until 8).map(k => counters((8*j + k + i) % directionSize)(1)))(pc(4, 2))
       })
-      val prediction = banks(pc(7, 5))
-      assert(prediction === counters(addr(7, 2))(1))
+      val prediction = banks(pc(directionHi, 5))
+      assert(prediction === counters(addr(directionHi, 2))(1))
       prediction
     } else counters(addr(7, 2))(1)
     val direction = jal || (branch && prediction)
@@ -1138,7 +1149,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val r = records(i)
     val idx = r.pc(7, 2)
     val cnt = counters(idx)
-    when(!drain.B && accept(i) && r.inst(6, 0) === RiscvOpcodes.BRANCH) {
+    if (!localDirection) when(!drain.B && accept(i) && r.inst(6, 0) === RiscvOpcodes.BRANCH) {
       counters(idx) := Mux(r.taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
     }
     val decoded = Scalar.decode(fPc(i), fWord(i), zmmul)
@@ -1188,8 +1199,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       assert(enable === (accept(i) && records(i).inst(6, 0) === RiscvOpcodes.BRANCH))
       enable
     }
-    for (j <- 0 until 64) {
-      val update = lanes.map(i => train(i) && records(i).pc(7, 2) === j.U)
+    for (j <- 0 until directionSize) {
+      val update = lanes.map(i => train(i) && records(i).pc(directionHi, 2) === j.U)
       val cnt = counters(j)
       val taken = Mux1H(update, records.map(_.taken))
       when(update.reduce(_ || _)) {
