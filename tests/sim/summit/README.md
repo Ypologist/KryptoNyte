@@ -1,0 +1,120 @@
+# SummitNyte RV64GC verification
+
+This is an independent educational RISC-V implementation. It uses the
+KryptoNyte layout and standard RV64GC encodings. The serialized hart is the
+architectural and operating system control. It executes one instruction at
+a time, including its data access. Speculative bandwidth, cache and protected
+memory configurations have separate gates in the stacked changes.
+
+## Build from the repository root
+
+```sh
+v=tests/sim/summit
+p=rtl/SummitNyte/rv64gc
+out="$p/build/results"
+bash "$v/build.sh"
+sim="$p/build/hart/VSummitHart"
+python3 "$v/regression.py" --sim "$sim" --out "$out/directed"
+python3 "$v/smp.py" --sim "$sim" --out "$out/smp"
+```
+
+The build fetches the pinned BSD-licensed [Berkeley HardFloat](https://github.com/ucb-bar/berkeley-hardfloat/tree/269c45fb57d39e6f9ffa9470b649a4cab978736e)
+Chisel dependency into ignored build space. Set `HARD_FLOAT` to a clean
+checkout at the same commit for offline use. The JVM entry point is
+`sbt 'runMain scabook.riscv.GenerateSummit hart'` in the project directory.
+Generated SystemVerilog is disposable. Tested with sbt 1.12.9, Scala
+2.13.18, Chisel 7.15.0, JDK 25, firtool 1.158, Verilator 5.032, a C++17
+compiler, Clang and LLD 21.1.8, GNU bare RISC-V GCC 15.1 and Spike
+1.1.1-dev. The shell recipes use Linux and Python 3.11 or newer.
+
+The directed RV64 image checks architectural state, arithmetic and
+compressed control transfers. The Sv39 image uses Spike's Svadu option
+to match hardware PTE updates, a delegated store fault, return and a
+nonleaf global mapping. Compare PC, privilege, encoding, integer or FP
+destination and data **through the first completing HTIF store**, allowing
+polling afterwards. The Dhrystone program writes its completion marker before
+a 15-instruction function epilogue on Spike. Both sides stop counting at the
+store. This comparison omits a separate record of every CSR or memory event.
+Run message passing, fenced store buffering, AMO release/acquire and LR/SC
+interference at waits 0, 1, 5 and 11. The two-control simulator schedules
+both harts deterministically on a shared bus. Its order samples only a
+subset of legal RVWMO executions. The fixtures are independent, bounded
+checks in the spirit of the [RISC-V litmus suite](https://github.com/litmus-tests/litmus-tests-riscv).
+
+## Historical architectural signature gate
+
+Use [the exact ACT3 checkout](https://github.com/riscv/riscv-arch-test/tree/9bceaf5c02fa1131625bc6228b834e9e884c5801),
+RISCOF, PyYAML and Spike. Point `ACT3` at that local checkout. Use fresh
+output directories. The supplied discovery plugin has a broad ISA, so
+list generation can emit extension diagnostics. Check the final selected
+manifest. A list is neither a compiled image nor a passed test.
+
+```sh
+"$v/act3-list.sh" "$ACT3" "$out/selection"
+python3 "$v/references.py" --act3-repo "$ACT3" \
+  --testlist "$out/selection/list/test_list.yaml" --out "$out/ref"
+python3 "$v/sweep.py" "$sim" "$out/ref/rv64i_m_I" "$out/integer" --limit 25000000
+```
+
+The filter includes the shared F/D folders with RV64 metadata. It excludes
+Zcb and other extensions outside the selected ISA. Check 1,272 passing
+reference results. Only trace headers are saved by this reference builder.
+The signature comparator checks every word at wait bounds 0 and 5, records
+each result, and refuses incomplete reference manifests. The unprotected
+control omits PMP and updates A/D in hardware. Its historical Sv39 group
+disagreed on 36 of 36 images. Use the protected preset in the follow-up
+for the entire tree. It also checks PMP entry locks and region overlap.
+RISCOF provides the list here. Spike supplies the actual signatures.
+No Sail or current [ACT4](https://github.com/riscv/riscv-arch-test)
+coverage or certification is implied. ACT4 requires a corresponding
+machine description and Sail configuration. No separate differential
+testing framework is needed for this trace format.
+
+## Firmware and Linux
+
+See [the boot recipe](linux/README.md). The simulator includes a boot ROM,
+256 MiB of DRAM, timer and software interrupts and a minimal UART and
+interrupt controller. This is a model of the devices used by the fixture.
+It omits unrelated peripherals, privilege extensions and device features.
+
+## Matched RV64 workloads
+
+The [local builder](workloads/build.py) reads external trees, verifies
+original input hashes and writes only to the chosen output. Supply the
+Chapter 19 historical CoreMark and Dhrystone tree, Embench-IoT at
+`0466a18e4f6b47e19598d7c6ba72916d54b68f65`, the Chapter 19 long
+four-tap FIR fixture (its hash is checked), and the library prefix with
+RV64 LP64D picolibc and libgcc. The original short DSP binary is RV32.
+The FIR row uses a separate 1,024-output program. RV32 results are a
+separate cohort. No benchmark sources or binaries are included.
+
+```sh
+python3 "$v/workloads/build.py" --originals "$ORIGINAL" --embench "$EMBENCH" \
+  --libs "$CROSS_LIB" --fir "$FIR_SOURCE" --output "$out/work"
+for file in "$out"/work/*/code.elf; do
+    dir=$(dirname "$file")
+    (cd "$dir" && sha256sum code.elf > elf.sha256) || exit 1
+    spike -m256 --isa=rv64gc --priv=msu --log-commits --log="$dir/ref" "$file" || exit 1
+    "$sim" --elf "$file" --spike "$dir/ref" --cycles 500000000 2>"$dir/control.log" || exit 1
+done
+```
+
+Count the reset ROM and startup through the completing store.
+Success is a mailbox value of one. Require the full checked trace, zero
+unexpected traps and a matching count on every configuration. Embench
+uses its own verification at one warm-up and unit calibration. Dhrystone
+runs 20 iterations and checks its final data structures.
+For CoreMark this is a one-iteration functional test. The local port uses
+a pointer-sized integer, requires the kernel return and verifies the CRC
+arguments delivered by the pinned source to its output routine. A pass needs
+seed e9f5, list e714, matrix 1fd7, state 8e3a and final e714. The fixed timer
+must also produce its short-run warning. This setup cannot produce a score.
+
+The initial LP64D port retained a 32-bit pointer typedef. Its silent output
+function hid both a type error and a short-run diagnostic despite a successful
+return. Those 403,643-instruction runs are historical controls only.
+The checked image retires 405,020 instructions through the mailbox.
+Changing the expected matrix CRC from 1fd7 to 1fd6 in a scratch build
+produced status 3 on the control and Paired hardware and a failing exit on
+Spike. Debugging with just the instruction count would miss that error.
+Use `--only coremark` to rebuild this case in a separate output directory.

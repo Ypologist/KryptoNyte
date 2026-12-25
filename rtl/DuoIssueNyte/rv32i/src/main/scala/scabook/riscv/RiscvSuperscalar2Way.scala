@@ -23,6 +23,9 @@ class CoreIO(width: Int) extends Bundle {
   val fetchPc = Output(UInt(32.W))
   val fetch = Input(Vec(width, new FetchWord))
   val mem = new DataPort
+  // Static environment selection. A byte-window scratchpad reads or writes
+  // consecutive bytes beginning at any address, even across a word boundary.
+  val byteWindow = Input(Bool())
   val retire = Output(Vec(width, new Commit))
   val halted = Output(Bool())
   val trap = Output(new Trap)
@@ -38,8 +41,9 @@ object Block {
 /** Chapter 19 IF / ID / EX / MEM+WB with one architectural context.
   * The width-one comparator changes only the number of slots.
   */
-class InOrder(val width: Int) extends Module {
-  require(width == 1 || width == 2)
+class InOrder(val width: Int, val staged: Boolean = false) extends Module {
+  require(!staged || width == 1)
+  require(width >= 1 && width <= 4)
   val io = IO(new CoreIO(width))
   val lanes = 0 until width
   val registers = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
@@ -60,7 +64,7 @@ class InOrder(val width: Int) extends Module {
   // backpressure so older writes cannot repeat while the transfer waits.
   val access = lanes.map(i => mv(i) && m(i).memory && m(i).cause === Cause.none)
   val memOp = Mux1H(access, m)
-  val loadData = Access(io.mem, access.reduce(_ || _), memOp)
+  val loadData = Access(io.mem, access.reduce(_ || _), memOp, io.byteWindow)
   val waitMem = io.mem.valid && !io.mem.ready
   val failed = lanes.map(i => mv(i) && (m(i).cause =/= Cause.none || (access(i) && io.mem.error)))
   val stop = !waitMem && failed.reduce(_ || _)
@@ -78,7 +82,17 @@ class InOrder(val width: Int) extends Module {
     when(stop && first && failed(i)) {
       trap.pc := m(i).pc
       trap.cause := Mux(access(i), Mux(m(i).load, Cause.loadAccess, Cause.storeAccess), m(i).cause)
-      trap.tval := m(i).tval
+      // All potential payloads already cross this boundary. Select the
+      // exceptional one in MEM, off the EX address/forward path.
+      if (staged) {
+        val r = m(i)
+        trap.tval := MuxLookup(r.cause, r.data)(Seq(
+          Cause.instructionMisaligned -> r.target,
+          Cause.illegal -> r.inst,
+          Cause.instructionAccess -> r.pc,
+          Cause.breakpoint -> r.pc,
+          Cause.ecall -> 0.U))
+      } else { trap.tval := m(i).tval }
     }
   }
   def bypass(rs: UInt, original: UInt): UInt =
@@ -88,9 +102,24 @@ class InOrder(val width: Int) extends Module {
 
   // EX. A redirect or synchronous fault kills all younger operations. An
   // older memory fault wins even if EX is simultaneously resolving a jump.
+  // In the width-one variant compare producer and consumer tags in ID.
+  // An immediately dependent load cannot issue. Its later consumer still
+  // uses the ordinary MEM-to-ID path, including extension and alignment.
+  val forwardA = if (staged) Some(Reg(Bool())) else None
+  val forwardB = if (staged) Some(Reg(Bool())) else None
   val results = lanes.map { i =>
     val op = x(i).op
-    Scalar.execute(op, bypass(op.dec.rs1, x(i).a), bypass(op.dec.rs2, x(i).b))
+    if (staged) {
+      val a = Mux(forwardA.get, m(i).data, x(i).a)
+      val b = Mux(forwardB.get, m(i).data, x(i).b)
+      when(xv(i) && !stop && !waitMem) {
+        assert(!op.useA || a === bypass(op.dec.rs1, x(i).a))
+        assert(!op.useB || b === bypass(op.dec.rs2, x(i).b))
+      }
+      Scalar.execute(op, a, b, io.byteWindow, parallel = true)
+    } else {
+      Scalar.execute(op, bypass(op.dec.rs1, x(i).a), bypass(op.dec.rs2, x(i).b), io.byteWindow)
+    }
   }
   val cuts = lanes.map(i => xv(i) && (results(i).taken || results(i).cause =/= Cause.none))
   val flush = cuts.reduce(_ || _)
@@ -104,7 +133,8 @@ class InOrder(val width: Int) extends Module {
 
   // ID. Issue only the longest legal prefix. No lane may jump over a
   // blocked instruction. Younger writers may follow older readers (WAR).
-  val base = fetchPc - (4 * width).U
+  val packetPc = if (staged) Some(Reg(UInt(32.W))) else None
+  val base = packetPc.getOrElse(fetchPc - (4 * width).U)
   val ops = lanes.map(i => Scalar.decode(base + (4 * i).U, d(i)))
   val reasons = lanes.map { i =>
     val op = ops(i)
@@ -127,6 +157,12 @@ class InOrder(val width: Int) extends Module {
     flush -> Block.redirect, !filled -> Block.fill))
   when(!waitMem) {
     for (i <- lanes) {
+      if (staged) {
+        val producer = x(i).op
+        def matchTag(rs: UInt) = xv(i) && producer.writes && !producer.c.memRead && producer.dec.rd === rs
+        forwardA.get := matchTag(ops(i).dec.rs1)
+        forwardB.get := matchTag(ops(i).dec.rs2)
+      }
       xv(i) := select(i)
       x(i).op := ops(i)
       x(i).a := bypass(ops(i).dec.rs1, registers(ops(i).dec.rs1))
@@ -135,20 +171,44 @@ class InOrder(val width: Int) extends Module {
   }
 
   // IF. A sliding window accepts consecutive words at any word-aligned PC.
-  // When just slot zero issues, keep slot one and append one fresh word.
+  // Retain the unissued suffix. Fetch begins just beyond the window,
+  // so a k-slot issue consumes exactly the first k fresh words.
+  val window = d.toSeq ++ io.fetch.toSeq
   io.fetchPc := fetchPc
-  when(!waitMem && !halted && !stop) {
-    when(flush) {
-      fetchPc := target
-      filled := false.B
-    }.elsewhen(!filled || count === width.U) {
+  if (staged) {
+    // Never gate the payload with a late redirect. Only a real load-use
+    // interlock or a blocked port must preserve a live packet.
+    val fetch = !filled || reasons(0) === Block.full
+    when(!waitMem && fetch) {
       d := io.fetch
-      fetchPc := fetchPc + (4 * width).U
-      filled := true.B
-    }.elsewhen(count === 1.U) {
-      for (i <- 0 until width - 1) { d(i) := d(i + 1) }
-      d(width - 1) := io.fetch(0)
-      fetchPc := fetchPc + 4.U
+      packetPc.get := fetchPc
+    }
+    when(!waitMem && !halted && !stop) {
+      when(flush) {
+        fetchPc := target
+        filled := false.B
+      }.elsewhen(fetch) {
+        fetchPc := fetchPc + 4.U
+        filled := true.B
+      }
+    }
+  } else {
+    when(!waitMem && !halted && !stop) {
+      when(flush) {
+        fetchPc := target
+        filled := false.B
+      }.elsewhen(!filled || count === width.U) {
+        d := io.fetch
+        fetchPc := fetchPc + (4 * width).U
+        filled := true.B
+      }.otherwise {
+        for (k <- 1 until width) {
+          when(count === k.U) {
+            for (i <- lanes) { d(i) := window(i + k) }
+            fetchPc := fetchPc + (4 * k).U
+          }
+        }
+      }
     }
   }
 
@@ -161,11 +221,27 @@ class InOrder(val width: Int) extends Module {
 
 class RiscvSuperscalar2Way extends InOrder(2)
 class RiscvSingleIssue extends InOrder(1)
+class RiscvSuperscalar3Way extends InOrder(3)
+class RiscvSuperscalar4Way extends InOrder(4)
 
 object GenerateIssue extends App {
   val width = args.headOption.getOrElse("2").toInt
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    if (width == 2) new RiscvSuperscalar2Way else { require(width == 1); new RiscvSingleIssue },
+    width match {
+      case 1 => new RiscvSingleIssue
+      case 2 => new RiscvSuperscalar2Way
+      case 3 => new RiscvSuperscalar3Way
+      case 4 => new RiscvSuperscalar4Way
+      case _ => throw new IllegalArgumentException("Expected a width from 1 to 4")
+    },
     args = Array("--target-dir", s"generated/$width"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info", "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
+}
+
+class RiscvStagedIssue extends InOrder(1, staged = true)
+object GenerateStaged extends App {
+  _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
+    new RiscvStagedIssue, args = Array("--target-dir", "generated/staged"),
+    firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
+      "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }
