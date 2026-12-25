@@ -33,7 +33,7 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   require(!fastInteger || (tagMatch && paceLoads && laneStages == 4))
   require(!paceLoads || storeLookup)
   require(!storeLookup || privateLoads)
-  require(!privateLoads || (width == 4 && entries == 32 && turnover && laneStages == 4 &&
+  require(!privateLoads || (width == 4 && (entries == 32 || entries == 64) && turnover && laneStages == 4 &&
     compound.isEmpty && !probeLoads && !fusion && !indexed && !checkpoint))
   require(!zmmul || multiply.isEmpty, "Select only one product implementation")
   require(routes == 0 || (isPow2(routes) && routes >= 4 && routes <= 128))

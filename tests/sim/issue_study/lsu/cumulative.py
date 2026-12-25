@@ -41,10 +41,10 @@ for cpu in sys.argv[2:]:
             if wait == 0:
                 print(row)
                 if roi == 'integer':
-                    gap = {'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1, 'pburst': 1, 'pfinish': 1}.get(cpu, 2)
+                    gap = {'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1, 'pburst': 1, 'pfinish': 1, 'carry64': 1}.get(cpu, 2)
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
-                elif cpu in ('ptwin', 'pslice', 'pburst', 'pfinish'):
+                elif cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64'):
                     # Compare every load-grant clock to the two physical
                     # EX2 handshakes, three clocks later. These regions
                     # have no wrong-path loads or binding transfers.
@@ -58,7 +58,7 @@ for cpu in sys.argv[2:]:
                         raise ValueError('lost one of the two read grants')
                 elif hist != Counter({1: 128}):
                     raise ValueError('unexpected single-port load bandwidth')
-        if cpu in ('ptwin', 'pslice', 'pburst', 'pfinish'):
+        if cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64'):
             log = Path(f'{base}.{cpu}.{wait}.log').read_text()
             if wait == 0 and int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
                 raise ValueError('missing concurrent physical read responses')
