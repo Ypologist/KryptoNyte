@@ -31,7 +31,7 @@ struct Commit {
     d.io_writes_##i##_valid,d.io_writes_##i##_addr,d.io_writes_##i##_data}
 #define FETCH(i) if (d.io_fetch_##i##_ready && d.io_fetch_##i##_valid) { \
     Word addr=d.io_fetch_##i##_address; \
-    for (unsigned j=0;j<width;j++) { \
+    for (unsigned j=0;j<16;j++) { \
         Word a=addr+j*4; d.io_fetch_##i##_bits[j]=soc.load(a,2) | (soc.load(a+2,2)<<16); \
     } }
 #define TRAP(i) if (d.io_trap_##i##_valid && traps[i]++<20) \
@@ -71,6 +71,7 @@ int main(int argc,char** argv) try {
                BUS(io_ram_4),BUS(io_ram_5),BUS(io_ram_6),BUS(io_ram_7),BUS(io_precise)};
     Bank bank[]={BANK(0),BANK(1),BANK(2),BANK(3),BANK(4),BANK(5),BANK(6),BANK(7)};
     Commit commit[]={COMMIT(0),COMMIT(1),COMMIT(2),COMMIT(3),COMMIT(4),COMMIT(5),COMMIT(6),COMMIT(7)};
+    Word iFills=0,iSplits=0;
     Word cycles=0,exitval=0,count[2]={},traps[2]={},issued[2]={},mixed=0,combined=0;
     Word hits=0,loads=0,stores=0,forward=0,fill=0,l2=0,conflict=0,full=0,stalls=0;
     Word request[9]={},stable[9]={},done[2]={},visible=0;
@@ -123,6 +124,7 @@ int main(int argc,char** argv) try {
                 if (j==8) exitval=visible;
             }
         }
+        iFills+=__builtin_popcount(d.io_icFill);iSplits+=__builtin_popcount(d.io_icSplit);
         TRAP(0);
         unsigned i0=__builtin_popcount(d.io_internal_0_issue);
         unsigned i1=0;
@@ -171,6 +173,7 @@ int main(int argc,char** argv) try {
             "contended=%lu stalls=%lu peakLoads=%u peakStores=%u exit=%lx visible=%lx\n",
             cycles,count[0],count[1],issued[0],issued[1],mixed,combined,traps[0],traps[1],
             loads,stores,hits,forward,fill,l2,maxOutstanding,full,conflict,stalls,peakL,peakS,exitval,visible);
+    fprintf(stderr,"icFills=%lu splitCycles=%lu\n",iFills,iSplits);
     d.final();
     return visible==1 && exitval==1 ? 0:1;
 } catch(const std::exception& e) {

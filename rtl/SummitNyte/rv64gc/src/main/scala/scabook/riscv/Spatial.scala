@@ -17,7 +17,9 @@ class Spatial(p: Summit) extends Module {
     val resetPc = Input(Vec(n,UInt(64.W)))
     val time = Input(UInt(64.W))
     val pending = Input(Vec(n,UInt(12.W)))
-    val fetch = Vec(n,new FetchBlock(w))
+    val fetch = Vec(n,new FetchBlock(16))
+    val icFill = Output(UInt(n.W))
+    val icSplit = Output(UInt(n.W))
     val precise = new MemoryPort
     val ram = Vec(b,new MemoryPort)
     val owner = Output(UInt(1.W))
@@ -93,10 +95,15 @@ class Spatial(p: Summit) extends Module {
       assert(requests(j).store === ports(j).write)
     }
   }
+  val supply = Seq.fill(n)(Module(new FetchCache(p.l1i,n,w)).io)
+  io.icFill := VecInit(supply.map(_.refill)).asUInt
+  io.icSplit := VecInit(supply.map(_.split)).asUInt
   for (t <- controls.indices) {
     val c = controls(t)
     val e = engines(t)
-    val f = io.fetch(t)
+    val f = supply(t).request
+    io.fetch(t) <> supply(t).block
+    supply(t).invalidate := c.retire.valid && c.retire.insn(14,0) === "h100f".U
     c.hart := t.U
     c.resetPc := io.resetPc(t)
     c.time := io.time

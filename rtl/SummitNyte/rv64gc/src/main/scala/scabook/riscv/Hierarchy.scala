@@ -128,7 +128,9 @@ class DataBank(p: Summit) extends Module {
   val refill = !store && (secondHit || (readBeat && ram.ready))
   fifo.deq.ready := refill
   val fillData = Mux(secondHit,second.value,ram.read)
-  val available = !matching.orR && (!store || drained)
+  // A stalled refill retains bus ownership and its address. A draining
+  // store can be replaced, but cannot overtake a read beat in progress.
+  val available = !matching.orR && (!store || drained) && !readBeat
   // Avoid two simultaneous writes to either tag RAM. A store may replace
   // a draining buffer, but waits one edge for an unrelated refill.
   io.ready := lookup && Mux(q.store,available && !refill,
