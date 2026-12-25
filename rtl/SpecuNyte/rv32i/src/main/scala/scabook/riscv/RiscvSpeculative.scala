@@ -23,7 +23,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   zmmul: Boolean = false, privateLoads: Boolean = false,
                   storeLookup: Boolean = false, paceLoads: Boolean = false,
                   fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1,
-                  balanceStores: Boolean = false, finishStores: Boolean = false) {
+                  balanceStores: Boolean = false, finishStores: Boolean = false,
+                  dispatchReady: Boolean = false) {
+  require(!dispatchReady || (fastInteger && finishStores))
   require(!finishStores || balanceStores)
   require(!balanceStores || storeDepth > 0)
   require(loadPorts == 1 || (loadPorts == 2 && storeDepth > 0))
@@ -1616,12 +1618,20 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         // Keep the normal sampled intervals for memory and M4. An RR
         // promise can replace either or both sources on this grant. A new
         // occupant cannot inherit a ready bit from an earlier row owner.
-        def sourceMask(tags: Vec[UInt]): UInt = {
+        def sourceMask(tags: Vec[UInt], incoming: UInt): UInt = {
           val known = RegNext(pending(i) & bits(tags.map(available)), 0.U(rows.W))
-          known | bits(tags.map(t => !t.orR || lanes.map(j =>
+          // With full throughput after a one-clock RAW, the next packet
+          // can be entering a vacant row on the RR announcement itself.
+          // Its allocation is already reflected in busy. Sample the new
+          // tag, never the previous occupant's. A stall cannot fabricate
+          // an arrival and a squash clears pending before it can issue.
+          val first = if (dispatchReady)
+            RegNext(Mux(insert && available(incoming), UIntToOH(tail, rows), 0.U), 0.U(rows.W))
+          else 0.U(rows.W)
+          known | first | bits(tags.map(t => !t.orR || lanes.map(j =>
             relayValid.get(j) && relayTags.get(j) === t).reduce(_ || _)))
         }
-        pending(i) & sourceMask(srcA) & sourceMask(srcB)
+        pending(i) & sourceMask(srcA, put.u.a) & sourceMask(srcB, put.u.b)
       }
       val products = Reg(Vec(rows, Bool()))
       when(insert) { products(tail) := isProduct(put.u.decoded.op.inst) }

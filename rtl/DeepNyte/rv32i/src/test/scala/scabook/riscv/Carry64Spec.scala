@@ -23,3 +23,9 @@ class Carry64SettingsSpec extends AnyFlatSpec {
     assert(p.storeDepth == 8 && p.splitStores && p.balanceStores && p.finishStores)
   }
 }
+
+class Launch64Spec extends WindowChecks(DeepWindow.launch64)
+class Launch64CapacitySpec extends WindowCapacityChecks(DeepWindow.launch64)
+class Launch64ProductSpec extends ProductPrecisionChecks(DeepWindow.launch64)
+class Launch64RowSpec extends ProductRowPrecisionChecks(DeepWindow.launch64)
+class Launch64PrivateSpec extends PrivateChecks(DeepWindow.launch64)

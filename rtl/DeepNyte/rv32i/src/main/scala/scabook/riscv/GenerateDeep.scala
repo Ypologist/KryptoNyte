@@ -83,6 +83,9 @@ object DeepWindow {
   val flow64 = mulflow.copy(entries = 64)
   // Same compound datapath as muladd. Only the resident window grows.
   val pair64 = muladd.copy(entries = 64)
+  // The very next group after an RR bypass can already use both
+  // values. Sample that group even as it enters a vacant issue slot.
+  val launch64 = carry64.copy(dispatchReady = true)
   // Keep all Pfinish controls. Resize every ROB-indexed structure and
   // the PRF together, as in Flow64 (16 rows, 112 names, 7-bit tickets).
   val carry64 = pfinish.copy(entries = flow64.entries)
@@ -103,7 +106,7 @@ object GenerateDeep extends App {
 private object DeepSelection {
   def apply(args: Array[String]): Window = {
     require(args.isEmpty || (args.length == 1 &&
-      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "ptwin", "pslice", "pburst", "pfinish", "carry64", "paced", "muladd", "flow64", "pair64").contains(args.head)),
+      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "ptwin", "pslice", "pburst", "pfinish", "carry64", "launch64", "paced", "muladd", "flow64", "pair64").contains(args.head)),
       "Expected a supported DeepWindow configuration")
     val fuse = args.contains("fusion") || args.contains("fusion2")
     if (args.contains("btb")) DeepWindow.btb(32)
@@ -121,6 +124,7 @@ private object DeepSelection {
       else if (args.contains("pburst")) DeepWindow.pburst
       else if (args.contains("pfinish")) DeepWindow.pfinish
       else if (args.contains("carry64")) DeepWindow.carry64
+      else if (args.contains("launch64")) DeepWindow.launch64
       else if (args.contains("paced")) DeepWindow.paced
       else if (args.contains("swift")) DeepWindow.swift
       else if (args.contains("mulflow")) DeepWindow.mulflow
