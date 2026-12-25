@@ -29,11 +29,12 @@ _start:
     .endr
     .endr
     fence.i
+    # The fence restarts the packet at this jump. Skip 24+2 bytes.
     jal x0,3f
     .rept 6
     sd s2,0(s0)
     .endr
-    .2byte 1
+    .2byte 1  # padding, never executed
 3:  addi s1,s1,1
     fence.i
     jal x5,4f
@@ -71,6 +72,15 @@ ref=src.with_suffix('.ref')
 run('clang','--target=riscv64-unknown-elf','-march=rv64gc','-mabi=lp64d','-nostdlib',
     '-fuse-ld=lld',f'-Wl,-T,{FIX / "link.ld"}',src,'-o',elf)
 run('spike','--isa=rv64gc','--priv=msu','-m256','--log-commits',f'--log={ref}',elf)
+# Check the linked execution, including the high halfword outside the first
+# packet. A fetch begins at the PC after FENCE.I, not at a line boundary.
+stream = [(int(line.split()[3],16),int(line.split()[4][1:-1],16))
+          for line in ref.read_text().splitlines() if line.startswith('core ')]
+jump = next(i for i,(_,word) in enumerate(stream) if word==0x01e0006f)
+start = stream[jump][0]
+assert stream[jump-1]==(start-4,0x100f)
+assert stream[jump+1]==(start+30,0x00148493)
+print(f'packet {start:#x}, split addi {start+30:#x}')
 for sim in (opt.flight,opt.paired):
     for wait in (0,5):
         log = opt.out/f'{sim.name}-{wait}.log'

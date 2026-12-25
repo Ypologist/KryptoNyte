@@ -19,7 +19,7 @@ struct Commit {
     CData &valid,&mode,&fp,&rd;
     QData &pc,&data;
     IData &bits;
-    CData &store;
+    CData &flags,&store;
     QData &addr,&value;
 };
 #define BUS(p) {d.p##_valid,d.p##_write,d.p##_address,d.p##_data,d.p##_size,d.p##_read,d.p##_ready,d.p##_error}
@@ -28,7 +28,7 @@ struct Commit {
     d.io_bank_##i##_stalled}
 #define COMMIT(i) {d.io_commits_##i##_valid,d.io_commits_##i##_mode,d.io_commits_##i##_fp, \
     d.io_commits_##i##_rd,d.io_commits_##i##_pc,d.io_commits_##i##_data,d.io_commits_##i##_insn, \
-    d.io_writes_##i##_valid,d.io_writes_##i##_addr,d.io_writes_##i##_data}
+    d.io_commits_##i##_flags,d.io_writes_##i##_valid,d.io_writes_##i##_addr,d.io_writes_##i##_data}
 #define FETCH(i) if (d.io_fetch_##i##_ready && d.io_fetch_##i##_valid) { \
     Word addr=d.io_fetch_##i##_address; \
     for (unsigned j=0;j<16;j++) { \
@@ -80,7 +80,7 @@ int main(int argc,char** argv) try {
                BUS(io_ram_4),BUS(io_ram_5),BUS(io_ram_6),BUS(io_ram_7),BUS(io_precise)};
     Bank bank[]={BANK(0),BANK(1),BANK(2),BANK(3),BANK(4),BANK(5),BANK(6),BANK(7)};
     Commit commit[]={COMMIT(0),COMMIT(1),COMMIT(2),COMMIT(3),COMMIT(4),COMMIT(5),COMMIT(6),COMMIT(7)};
-    Word iFills=0,iSplits=0;
+    Word iFills=0,iSplits=0,fpFull=0,fpMixed=0,fp[2]={};
     Word cycles=0,exitval=0,count[2]={},traps[2]={},issued[2]={},mixed=0,combined=0;
     Word hits=0,loads=0,stores=0,forward=0,fill=0,l2=0,conflict=0,full=0,stalls=0;
     Word request[9]={},stable[9]={},done[2]={},visible=0;
@@ -139,8 +139,15 @@ int main(int argc,char** argv) try {
         unsigned i1=0;
 #if THREADS==2
         TRAP(1);
+#endif
+        unsigned f0=__builtin_popcount(d.io_internal_0_floating);
+        unsigned f1=0;
+#if THREADS==2
+        f1=__builtin_popcount(d.io_internal_1_floating);
+        check(f0<=3 && f1<=3,"FP partition");
         i1=__builtin_popcount(d.io_internal_1_issue);
 #endif
+        fp[0]+=f0; fp[1]+=f1; fpMixed+=f0 && f1; fpFull+=f0+f1==6;
         issued[0]+=i0;issued[1]+=i1;mixed+=i0&&i1;combined+=(i0+i1)==8;
         unsigned outstanding=0,ld=0,st=0;
         for (auto& k:bank) {
@@ -163,8 +170,8 @@ int main(int argc,char** argv) try {
             }
             ++count[h];
             ref.consume(c.mode,c.pc,c.bits,c.fp,c.rd,c.data);
-            if (log) fprintf(log,"%lu %u %u %016lx %08x %c%u %016lx 00\n",
-                cycles,h,c.mode,c.pc,c.bits,c.fp?'f':'x',c.rd,c.data);
+            if (log) fprintf(log,"%lu %u %u %016lx %08x %c%u %016lx %02x\n",
+                cycles,h,c.mode,c.pc,c.bits,c.fp?'f':'x',c.rd,c.data,c.flags);
             if (!boot && c.store && c.addr==soc.tohost && c.value) {
                 exitval=c.value;done[h]=cycles+1;
             }
@@ -183,6 +190,7 @@ int main(int argc,char** argv) try {
             cycles,count[0],count[1],issued[0],issued[1],mixed,combined,traps[0],traps[1],
             loads,stores,hits,forward,fill,l2,maxOutstanding,full,conflict,stalls,peakL,peakS,exitval,visible);
     fprintf(stderr,"icFills=%lu splitCycles=%lu\n",iFills,iSplits);
+    fprintf(stderr,"fp=%lu,%lu fpMixed=%lu fpFull=%lu\n",fp[0],fp[1],fpMixed,fpFull);
     d.final();
     if (boot) return soc.done ? 0:1;
     return visible==1 && exitval==1 ? 0:1;

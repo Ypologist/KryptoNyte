@@ -124,6 +124,7 @@ p.add_argument('sim',type=Path)
 p.add_argument('out',type=Path)
 opt=p.parse_args()
 opt.out.mkdir(parents=True,exist_ok=True)
+contention = {}
 for stride in (4096,4128):
     src=opt.out / f'pair{stride}.S'
     elf=src.with_suffix('.elf')
@@ -141,3 +142,9 @@ for stride in (4096,4128):
         if wait==0:
             assert int(re.search(r'all8=(\d+)',result.stdout)[1])>0
         assert int(re.search(r'mixed=(\d+)',result.stdout)[1])>0
+        stats={k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',result.stdout)}
+        if lat==8:
+            assert stats['stalls'] and stats['forward'] and stats['mshr']>1
+            contention[stride,wait]=stats['contended']
+for wait in (0,5):
+    assert contention[4096,wait]>contention[4128,wait]
