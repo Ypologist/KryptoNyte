@@ -3,6 +3,14 @@ package scabook.riscv
 
 object DeepWindow {
   val config = Window(width = 4, entries = 32, deep = true)
+  // The original ten-stage window can reserve nine four-writer
+  // packets before the first commit's old names are available again.
+  // Keep all eight existing ROB rows and both head snapshots.
+  val credit = config.copy(retimed = true, extraRegisters = 4)
+  // Eight ROB rows and two pre-dispatch reservation packets can
+  // occupy forty names. A further packet isolates coincident pressure.
+  val names72 = credit.copy(extraRegisters = 8)
+  val names76 = credit.copy(extraRegisters = 12)
   // Four destinations per cycle for twelve cycles from reservation
   // through delayed release. Keep the original eight four-slot rows.
   val sustained = config.copy(retimed = true, drain = true, stream = true,
@@ -12,15 +20,30 @@ object DeepWindow {
   val ras = btbIf.copy(returnDepth = 8)
   val stack = sustained.copy(returnDepth = 8)
   val ahead = stack.copy(steer = true)
+  val relay = ahead.copy(relay = true)
+  val tag = relay.copy(tagMatch = true)
+  val tandem = tag.copy(routes = 32)
+  val scout = tag.copy(probeLoads = true)
+  val coupled = tandem.copy(probeLoads = true)
+  val tagWatch = tag.copy(observeBlocks = true)
   val checkpoint = ahead.copy(checkpoint = true)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "checkpoint").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead or checkpoint")
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem or checkpoint")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("credit")) DeepWindow.credit
+    else if (args.contains("names72")) DeepWindow.names72
+    else if (args.contains("names76")) DeepWindow.names76
+    else if (args.contains("scout")) DeepWindow.scout
+    else if (args.contains("coupled")) DeepWindow.coupled
+    else if (args.contains("tandem")) DeepWindow.tandem
+    else if (args.contains("tagwatch")) DeepWindow.tagWatch
+    else if (args.contains("tag")) DeepWindow.tag
+    else if (args.contains("relay")) DeepWindow.relay
     else if (args.contains("checkpoint")) DeepWindow.checkpoint
     else if (args.contains("ahead")) DeepWindow.ahead
     else if (args.contains("stack")) DeepWindow.stack
