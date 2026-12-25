@@ -137,7 +137,7 @@ issue quota.
   sectors. Stores need committed-prefix permission. Consumption of loads
   is also ordered, with no arbitrary search beyond unresolved stores.
   CSR, AMO, translation, active reservations and device accesses use the
-  serialized control. Protection is available only on the protected preset.
+  serialized control. See the guarded presets below for the separate whole-aperture PMP check.
 * The spatial hierarchy is a simulation model. Four-way 64 KiB instruction
   storage is split by context. Eight shared banks hold a six-way 96 KiB
   data L1 and an eight-way 2 MiB L2. Data misses transfer 8-byte sectors.
@@ -153,3 +153,65 @@ issue quota.
 
 See [reference and experiment checks](../../../tests/sim/summit/EXPERIMENTS.md)
 and [timing reproduction](../../../physical_design/summitnyte/README.md).
+
+## Combining protection and speculation
+
+`guarded` adds PMP to Flight. `guarded-twin` adds the same check to
+Twin, including the two private precise controllers and the shared
+banked hierarchy. A protection change cannot retire in the speculative
+engine. Before entering that engine, the hart has to establish one
+of these sufficient conditions.
+
+* The machine is in M mode with no active PMP regions.
+* Rule zero covers every byte of the 256 MiB DRAM aperture. It allows
+  R, W and X, or the hart is in M mode and the rule is unlocked.
+
+Check both ends of a single interval. Two successful per-address checks
+against different rules could miss a higher-priority hole in the middle.
+For TOR the exclusive limit must exceed the final word. A NAPOT
+range has to match both endpoints with a single mask. An otherwise
+legal access under a more complicated layout uses the precise path.
+This trades possible parallelism for a short permission check. Never
+use two endpoints to certify the union of several rules.
+
+The existing exclusions for active data privilege override, translation,
+reservations and devices remain in force. Whole speculative fetch beats
+must fit in the aperture. A compressed instruction in the final two bytes
+runs on the precise path. Store permission does not dispense with the
+retiring-prefix check. This is an architectural isolation test and
+makes no microarchitectural side-channel claim.
+
+Build from the repository root. CONTROL points to the control verification
+checkout linked above, which supplies the unchanged sv39.S fixture.
+
+```sh
+p=rtl/SummitNyte/rv64gc
+v=tests/sim/summit
+bash "$v/build-wide.sh" guarded
+bash "$v/build-spatial.sh" guarded-twin
+f="$p/build/guarded/VSummitSystem"
+g="$p/build/guarded-twin/VSpatial"
+python3 "$v/guard.py" "$p/build/permissions" "$f" "$g" \
+  --resources "$CONTROL/$p/src/test/resources"
+python3 "$CONTROL/$v/sweep.py" "$f" "$REF" "$p/build/guard-signatures" \
+  --limit 25000000 -j 2
+```
+
+guard.py compares twelve programs at two wait settings on both tops.
+A 32-instruction probe observes eight or four retirements on one edge
+under a uniform grant. It sees only one per edge when the region is
+short, even if all tested addresses fit the short grant. A locked
+read-only region over the *entire* test RAM would also deny the test's
+completion store. Test locked denials with the separate protection
+fixture and keep its mailbox outside the denied region.
+
+The supervisor test starts with an explicit permission grant for both
+fetch and page-table reads. Starting the original control program on
+an implementation with PMP leaves all regions off, so supervisor
+execution faults before the intended store-page-fault test. The short
+entry sequence adds seven retirements, making 139 through completion.
+The separate guard.S fixture restricts a higher-priority region between
+two supervisor intervals. The handler checks the older word, the saved
+PC and address and the younger word before it resumes. It then verifies
+the younger write and restores the broad grant. There are 206 matching
+retirements, three supervisor calls and exactly one store access fault.
