@@ -25,7 +25,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1,
                   balanceStores: Boolean = false, finishStores: Boolean = false,
                   dispatchReady: Boolean = false, holdPulse: Boolean = false,
-                  productReady: Boolean = false) {
+                  productReady: Boolean = false, responseWake: Boolean = false) {
+  require(!responseWake || (holdPulse && loadPorts == 2))
   require(!productReady || holdPulse)
   require(!holdPulse || (fastInteger && finishStores && !dispatchReady))
   require(!dispatchReady || (fastInteger && finishStores))
@@ -1548,6 +1549,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // denied reads), store fragments and empty grants advertise zero.
   val pulseName = if (holdPulse) Some(Reg(Vec(width, Vec(rows, UInt(tagBits.W))))) else None
   val pulse = if (holdPulse) Some(RegInit(VecInit(lanes.map(_ => 0.U(tagBits.W))))) else None
+  // A private read accepted in EX2 writes its physical file in WB.
+  // Let the consumer select in WB and read the updated file one edge
+  // later. Keep permission, alias and response checks out of select.
+  val responseTags = if (responseWake) Some(Wire(Vec(loadPorts, UInt(tagBits.W)))) else None
   val loadRows = if (paceLoads) Some(Wire(lanesOf(UInt(rows.W)))) else None
   val productRows = if (localProducts) Some(Wire(lanesOf(UInt(rows.W)))) else None
   def advanceValid(en: Bool): Bool = RegNext(en && !cleanup, false.B)
@@ -1640,7 +1645,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
           // tag, never the previous occupant's. A stall cannot fabricate
           // an arrival and a squash clears pending before it can issue.
           def promised(t: UInt): Bool = if (holdPulse)
-            pulse.get.map(_ === t).reduce(_ || _)
+            (pulse.get.toSeq ++ responseTags.toSeq.flatMap(_.toSeq)).map(_ === t).reduce(_ || _)
           else lanes.map(j => relayValid.get(j) && relayTags.get(j) === t).reduce(_ || _)
           // Launch64 samples every new source. Pulse64 bridges only a
           // short producer broadcast coinciding with this insertion.
@@ -2257,6 +2262,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       else Mux(cover, bytes, extend(rawRead))
     val resolved = RegNext(Mux(success, select, 0.U), 0.U(width.W))
     val names = bit(destination, success && destination.orR)
+    responseTags.foreach { tags =>
+      val tag = RegNext(Mux(success, destination, 0.U), 0.U)
+      tags(if (secondary) 1 else 0) := tag
+      assert(bit(tag, tag.orR) === RegNext(names, 0.U(phys.W)))
+    }
     when(sent) {
       assert(PopCount(select) === 1.U)
       for (i <- lanes) {
