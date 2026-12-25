@@ -7,7 +7,9 @@ import hardfloat._
 
 // Standard F/D wrapper around Berkeley HardFloat (see prepare.py).
 // recoded values never cross the register-file or retirement boundary.
-class FloatingLane(pipeline: Boolean = false) extends Module {
+class FloatingLane(pipeline: Boolean = false, externalFma: Boolean = false) extends Module {
+  // With an external tagged pipeline the caller handles the arithmetic group.
+  require(!externalFma || !pipeline)
   val io = IO(new Bundle {
     val start = Input(Bool())
     val inst = Input(UInt(32.W))
@@ -113,7 +115,7 @@ class FloatingLane(pipeline: Boolean = false) extends Module {
     when(selected) {
       ready := d.inReady
       divDone := d.outValid_div || d.outValid_sqrt
-      if (!pipeline) {
+      if (!pipeline && !externalFma) {
         io.flags := m.exceptionFlags
         io.result := box(canonical(normal(m.out)))
       }

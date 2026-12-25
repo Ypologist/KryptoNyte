@@ -236,7 +236,35 @@ class SharedWindowPort(solo: Boolean) extends Bundle {
   val result = Input(Vec(4, new Result))
 }
 
-class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extends Module {
+/** Optional Flow32 floating-point interface. Tags are ROB slots. Only the
+  * oldest terminal may request architectural side effects or report a fault.
+  */
+class FloatingPort extends Bundle {
+  val mask = Output(UInt(4.W))
+  val row = Output(UInt(3.W))
+  val head = Output(UInt(3.W))
+  val words = Output(Vec(4, UInt(32.W)))
+  val cleanup = Output(Bool())
+  val valid = Output(Bool())
+  val tag = Output(UInt(5.W))
+  val inst = Output(UInt(32.W))
+  val operand = Output(UInt(32.W))
+  val ready = Input(Bool())
+  val cause = Input(UInt(4.W))
+  val tval = Input(UInt(32.W))
+  val result = Input(UInt(32.W))
+}
+
+class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
+                       floating: Boolean = false) extends Module {
+  require(!floating || (p.width == 4 && p.entries == 32 && p.turnover && p.localProducts &&
+    !p.blockStudy && !p.relay && !p.checkpoint && p.compound.isEmpty && !shared))
+  val fp = if (floating) Some(IO(new FloatingPort)) else None
+  def fpWord(i: UInt): Bool = if (!floating) false.B else {
+    val op = i(6,0)
+    Seq(7,39,67,71,75,79,83).map(n => op === n.U).reduce(_ || _) ||
+      (op === 115.U && i(14,12).orR)
+  }
   require(!shared || (p.drain && !p.stream && !p.indexed && !p.fusion && p.multiply.isEmpty),
     "SimulNyte shares the D7 integer lanes with per-context retirement grants")
   require(!p.solo || shared)
@@ -430,6 +458,17 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     link.map(port => eligible && port.commitGrant).getOrElse(eligible)
   val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(sampleRow), false.B))) else None
   val request = Wire(lanesOf(Bool()))
+  val fpRequest = fp.map(_ => Wire(lanesOf(Bool())))
+  fp.foreach { port =>
+    val selected = fpRequest.get
+    port.valid := selected.asUInt.orR
+    port.head := head
+    port.cleanup := cleanup
+    port.inst := Mux1H(selected, bank.map(_.result.inst))
+    port.operand := Mux1H(selected, bank.map(_.result.data))
+    port.tag := Cat(head, OHToUInt(selected))
+    assert(PopCount(selected) <= 1.U && !(port.valid && request.asUInt.orR))
+  }
   val mem = Mux1H(request, bank.map(_.result))
   val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
   // The real ordered transaction always wins, even on a blocked port.
@@ -457,17 +496,28 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     // even when the prefix deliberately ends at the first transfer.
     conflict(i) := (if (drain) active(i) && sampledDone.get(i) && r.memory &&
       request.take(i).foldLeft(false.B)(_ || _) else candidate && r.memory && !portFree)
-    request(i) := candidate && r.memory && portFree && !except
+    val special = fpWord(r.inst)
+    fpRequest.foreach(_(i) := candidate && !except && special)
+    request(i) := candidate && r.memory && portFree && !except && !special
     val accessError = request(i) && !b.forwarded && io.mem.ready && io.mem.error
     fault(i) := (candidate && except) || accessError
     accept(i) := candidate && !except &&
       (!r.memory || (portFree && (b.forwarded || (io.mem.ready && !io.mem.error))))
+    fp.foreach { port =>
+      when(fpRequest.get(i)) {
+        accept(i) := port.ready && port.cause === Cause.none
+        fault(i) := port.ready && port.cause =/= Cause.none
+      }
+    }
     miss(i) := accept(i) && b.miss
     when(fault(i)) {
       if (!drain) halted := true.B
       trap.pc := r.pc
       trap.cause := Mux(except, r.cause, Mux(r.load, Cause.loadAccess, Cause.storeAccess))
       trap.tval := Mux(except, r.tval, r.data)
+      fp.foreach { port =>
+        when(fpRequest.get(i)) { trap.cause := port.cause; trap.tval := port.tval }
+      }
     }
     val rec = records(i)
     rec.valid := accept(i)
@@ -475,6 +525,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     rec.inst := r.inst
     rec.rd := r.rd
     rec.data := Mux(r.load && !b.forwarded, readData, b.value)
+    fp.foreach { port => when(special) { rec.data := port.result } }
     rec.taken := r.taken
     val write = accept(i) && r.rd =/= 0.U
     newNames(i) := bit(b.dest, write)
@@ -614,6 +665,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   val dispatchMask = RegInit(0.U(width.W))
   val blockedRob = dispatchMask.orR && count === rows.U && !promised
   val push = dispatchMask.orR && !blockedRob && !flush
+  fp.foreach { port =>
+    port.row := tail
+    port.words := VecInit(dispatch.map(_.decoded.op.inst))
+    port.mask := bits(lanes.map(i => push && dispatchMask(i) && fpWord(port.words(i))))
+  }
   if (turnover || solo) {
     when(push && count === rows.U) {
       assert(tail === head && promised && pop)
@@ -900,6 +956,28 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
       counters(idx) := Mux(r.taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
     }
     val decoded = Scalar.decode(fPc(i), fWord(i), zmmul)
+    if (floating) {
+      val w = fWord(i).inst
+      val code = w(6,0)
+      val fn = w(31,27)
+      val csr = code === 115.U
+      val fromX = code === 83.U && (fn === 26.U || fn === 30.U)
+      val toX = csr || (code === 83.U && (fn === 20.U || fn === 24.U || fn === 28.U))
+      val store = code === 39.U
+      when(fpWord(w) && !fWord(i).error) {
+        // The scalar ALU produces rs1 or the byte address. Integer results
+        // from FP use the delayed load wakeup, never the ordinary EX bypass.
+        decoded.cause := Cause.none
+        decoded.useA := fromX || (csr && !w(14)) || store || code === 7.U
+        decoded.useB := false.B
+        decoded.c.regWrite := toX
+        decoded.c.memRead := toX
+        decoded.c.memWrite := store // supersedes preceding store for alias tracking
+        decoded.c.aluSrc := true.B
+        decoded.dec.imm := Mux(store, Cat(Fill(20,w(31)),w(31,25),w(11,7)),
+          Mux(code === 7.U, Cat(Fill(20,w(31)),w(31,20)), 0.U))
+      }
+    }
     if (multiply.isDefined) {
       // The public decoder already assigns the register sources, destination
       // and AluOp. Relax the RV32I legality check only for a fetched product.
@@ -1593,7 +1671,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
             assert(wbValid(i) && (isProduct(atWb(i).u.decoded.op.inst) || paired(atWb(i))) && atWb(i).u.dest.orR)
           }
           (Mux(long, tags.last, atFinish), short || long,
-            Mux(long, value, SlicedExecute.finish(partial, io.byteWindow)))
+            Mux(long, value, SlicedExecute.finish(partial, io.byteWindow || fpWord(partial.op.inst))))
         } else if (multiply.isEmpty) {
           val value = SlicedExecute.finish(partial, io.byteWindow)
           if (zmmul) {
@@ -1742,7 +1820,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
       val sources = prior +: (0 until i).map(j => results(j))
       val eligible = (held && tag === w.precedingStore) +: same
       val matches = eligible.zip(sources).map { case (ok, source) =>
-        ok && source.data === r.data && source.inst(13, 12) >= r.inst(13, 12)
+        ok && !fpWord(source.inst) && !fpWord(r.inst) &&
+          source.data === r.data && source.inst(13, 12) >= r.inst(13, 12)
       }
       when(wbLive(i) && r.load) { assert(PopCount(matches) <= 1.U) }
       (r.load && matches.reduce(_ || _), Mux1H(matches, sources.map(_.storeData)))
@@ -1825,7 +1904,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
       when(if (drain) wbValid(i) else wbLive(i)) { completion(i)(w.row) := entry }
     }
     if (drain) {
-      when(wbLive(i)) { terminal.get(i)(w.row) := r.memory || entry.miss || r.cause =/= Cause.none }
+      when(wbLive(i)) { terminal.get(i)(w.row) := r.memory || fpWord(r.inst) || entry.miss || r.cause =/= Cause.none }
     }
     if (retimed) writeData.get(i) := entry.value
     else { when(write) { prf(w.u.dest) := entry.value } }
@@ -1869,7 +1948,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
       Mux(local.orR, Mux1H(local, bank.map(_.value)), readData)
     } else Mux(forwarded, Mux1H(request, bank.map(_.value)), readData)
     val enables = woken.toSeq :+ RegNext(loads, 0.U(phys.W))
-    val data = results.map(_.data).toSeq :+ RegNext(loadValue)
+    val returned = fp.map(port => Mux(port.valid, port.result, loadValue)).getOrElse(loadValue)
+    val data = results.map(_.data).toSeq :+ RegNext(returned)
     // Unresolved promises are canceled by cleanup. Check the exact mask
     // at WB, including simultaneous four-lane writes and back-to-back WAWs.
     if (checkpoint) {
