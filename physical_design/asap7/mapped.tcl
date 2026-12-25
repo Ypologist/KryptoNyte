@@ -24,7 +24,7 @@ paths outputs -from $regs -to $outs
 paths through -from $ins -to $outs
 set mem {}
 foreach p $outs {
-  if {[regexp {^io_(dmem_|imem_|mem_|fetchPc)} [get_full_name $p]]} {lappend mem $p}
+  if {[regexp {^io_(dmem_|imem_|mem_|memAddr|memWrite|memMask|memValid|memMisaligned|if_pc_|fetchPc)} [get_full_name $p]]} {lappend mem $p}
 }
 if {[llength $mem] > 0} {paths memory -to $mem}
 foreach group {control rename issue writeback} {
