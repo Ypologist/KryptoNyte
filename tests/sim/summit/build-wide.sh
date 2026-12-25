@@ -3,7 +3,7 @@ set -euo pipefail
 sim=$(cd "$(dirname "$0")" && pwd)
 cd "$sim/../../../rtl/SummitNyte/rv64gc"
 cfg=${1:-wide}
-case "$cfg" in small|wide|large|six) ;; *) exit 2 ;; esac
+case "$cfg" in small|wide|large|six|flight|paired) ;; *) exit 2 ;; esac
 python3 prepare.py
 if [[ ${ELABORATE:-1} != 0 ]]; then sbt "runMain scabook.riscv.GenerateSummit $cfg"; fi
 build=$PWD/build/$cfg
@@ -12,5 +12,7 @@ cd "generated/$cfg"
 args=(--assert --top-module SummitSystem -I. -Iverification -Iverification/assert SummitSystem.sv
   verification/assert/layers-SummitSystem-Verification-Assert.sv)
 verilator --lint-only "${args[@]}"
-verilator --cc --exe --build -j "${JOBS:-4}" -O3 -CFLAGS '-DPARALLEL -std=c++17' \
+flags="-DPARALLEL -std=c++17"
+if [[ $cfg == paired ]]; then flags+=" -DPAIRED"; fi
+verilator --cc --exe --build -j "${JOBS:-4}" -O3 -CFLAGS "$flags" \
   -MAKEFLAGS "OPT_FAST=-O2" --output-split 8000 --Mdir "$build" "${args[@]}" "$sim/main.cpp"

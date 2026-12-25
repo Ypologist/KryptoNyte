@@ -29,7 +29,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val window = if (lanes > 0) Some(IO(new WindowLink(lanes))) else None
   val invalidate = if (snoops>0) Some(IO(Input(Vec(snoops, Valid(UInt(64.W)))))) else None
   val held = window.map(_.hold).getOrElse(false.B)
-  val boot :: fetch :: split :: execute :: memory :: product :: quotient :: floating :: Nil = Enum(8)
+  val boot :: fetch :: split :: execute :: memory :: product :: quotient :: floating :: fpCheck :: fpWrite :: Nil = Enum(10)
   val state = RegInit(boot)
   val pc = Reg(UInt(64.W))
   val raw = Reg(UInt(32.W))
@@ -142,12 +142,15 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   div.narrow := op(3)
   val fl = Module(new FloatingLane(p.fastFp)).io
   fl.start := state === floating
-  fl.inst := i
-  fl.a := fp(rs1)
-  fl.b := fp(rs2)
-  fl.c := fp(i(31,27))
-  fl.x := a
-  fl.frm := priv.frm
+  // Keep the instruction and all source operands aligned. Check legality
+  // only once the registered copy belongs to this instruction.
+  def readFp(v: UInt): UInt = if(p.stages.assist) RegEnable(v,state === execute) else v
+  fl.inst := readFp(i)
+  fl.a := readFp(fp(rs1))
+  fl.b := readFp(fp(rs2))
+  fl.c := readFp(fp(i(31,27)))
+  fl.x := readFp(a)
+  fl.frm := readFp(priv.frm)
 
   val reserved = RegInit(false.B)
   val location = Reg(UInt(64.W))
@@ -240,7 +243,9 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
       intWrite := op =/= 99.U
       retired := true.B
     }.elsewhen(isM) { state := Mux(f(2),quotient,product) }
-      .elsewhen(isFP && fpEnabled && fl.legal) { state := floating }
+      .elsewhen(isFP && fpEnabled && (p.stages.assist.B || fl.legal)) {
+        state := (if(p.stages.assist) fpCheck else floating)
+      }
       .elsewhen(access) {
         when(misaligned) { fault(Mux(store,6.U,4.U),addr) }.otherwise { state := memory }
       }.elsewhen(op === 15.U && f < 2.U) { retired := true.B }
@@ -264,12 +269,25 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
     value := div.out.bits
     retired := true.B
   }
-  when(state === floating && fl.done) {
-    intWrite := fl.toInt
-    floatWrite := !fl.toInt
-    value := fl.result
-    flags := fl.flags
+  val completedFp = state === floating && fl.done
+  def finishFp(result: UInt, toInt: Bool, accrued: UInt): Unit = {
+    intWrite := toInt
+    floatWrite := !toInt
+    value := result
+    flags := accrued
     retired := true.B
+  }
+  if(p.stages.assist) {
+    val result = RegEnable(fl.result,completedFp)
+    val toInt = RegEnable(fl.toInt,completedFp)
+    val accrued = RegEnable(fl.flags,completedFp)
+    when(state === fpCheck) {
+      when(fl.legal) { state := floating }.otherwise { illegal() }
+    }
+    when(completedFp) { state := fpWrite }
+    when(state === fpWrite) { finishFp(result,toInt,accrued) }
+  } else {
+    when(completedFp) { finishFp(fl.result,fl.toInt,fl.flags) }
   }
   when(state === memory && mmu.ready) {
     when(mmu.pageFault) { fault(Mux(store,15.U,13.U),addr) }
@@ -318,6 +336,10 @@ object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
     case "piped" => () => new SummitHart(Summit.bringup.copy(fastFp=true))
+    case "flight" => () => new SummitSystem(Summit.flight)
+    case "paired" => () => new SummitSystem(Summit.paired)
+    case "flight-hart" => () => new SummitHart(Summit.bringup.copy(fastFp=true,stages=Stages.flight))
+    case "twin" => () => new Spatial(Summit.spatial.copy(fastFp=true,stages=Stages.flight))
     case "six" => () => new SummitSystem(Summit.six)
     case "fma" => () => new FmaPipe(9)
     case "protected" => () => new SummitHart(Summit.bringup.copy(protectedMemory=true))

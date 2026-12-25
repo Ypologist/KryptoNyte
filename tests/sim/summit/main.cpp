@@ -39,6 +39,7 @@ int main(int argc,char** argv) try {
     Platform soc;
     Reference ref;
     unsigned harts=1,wait=0,tick=1,traplog=20;
+    Word deny=~Word(0);
     Word limit=10000000,logFrom=0,logTo=~0ul,progress=0;
     const char *sig=nullptr;
     FILE* events=nullptr;
@@ -52,6 +53,7 @@ int main(int argc,char** argv) try {
         } else if (key=="--harts") harts=num();
         else if (key=="--initrd") soc.raw(arg(),base+0x8000000);
         else if (key=="--tick") tick=num();
+        else if (key=="--deny-word") deny=num();
         else if (key=="--wait") wait=num();
         else if (key=="--cycles") limit=num();
         else if (key=="--until") soc.stop=arg();
@@ -70,6 +72,7 @@ int main(int argc,char** argv) try {
 #ifdef PARALLEL
     check(harts==1,"use the spatial top for two wide contexts");
 #endif
+    if (deny!=~Word(0)) check(dram(deny,8) && !(deny & 7),"denied doubleword must be aligned RAM");
     Verilated::threadContextp()->threads(1);
     auto ctx=std::make_unique<Context[]>(harts);
     for (unsigned h=0;h<harts;h++) {
@@ -99,12 +102,12 @@ int main(int argc,char** argv) try {
             }
             if (d.io_mem_ready) {
                 d.io_mem_read=soc.peek(ma,mn);
-                d.io_mem_error=!(dram(ma,mn) || soc.device(ma) ||
+                d.io_mem_error=(deny!=~Word(0) && (ma>>3)==(deny>>3)) || !(dram(ma,mn) || soc.device(ma) ||
                     (!d.io_mem_write && ma>=0x1000 && ma<=0x1028-mn));
             }
             if (d.io_fetch_ready || d.io_mem_ready) d.eval();
 #ifdef PARALLEL
-            s.pins.read(soc);
+            s.pins.read(soc,deny);
             s.pins.step(soc,ref,cycle,s,cycle>=logFrom && cycle<logTo?events:nullptr,exitval);
 #endif
             s.stalls+=(d.io_fetch_valid && !d.io_fetch_ready) || (d.io_mem_valid && !d.io_mem_ready);

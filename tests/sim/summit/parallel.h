@@ -6,6 +6,7 @@
 using Engine = VSummitSystem;
 struct Counters {
     Word floating[9]={},dispatch[9]={},issue[9]={},retire[9]={},load[5]={},store[3]={},mul[3]={},branch[5]={};
+    Word paired=0;
     Word postHost=0,fast=0, redirects=0,precise=0,cycles=0,rob=0,iq=0,lsq=0,banks=0,empty=0;
     unsigned maxRows=0,maxControl=0,wraps=0;
     void report() {
@@ -13,6 +14,7 @@ struct Counters {
         fprintf(stderr,"active=%lu fast=%lu corrections=%lu precise=%lu maxRows=%u maxControl=%u "
                 "wrap=%u robFull=%lu iqFull=%lu lsqFull=%lu banks=%lu empty=%lu\n",cycles,fast,
                 redirects,precise,maxRows,maxControl,wraps,rob,iq,lsq,banks,empty);
+        fprintf(stderr,"paired=%lu\n",paired);
         auto hist=[](const char* label,auto& row){
             fprintf(stderr,"%s",label);
             for (auto v:row) fprintf(stderr," %lu",v);
@@ -44,7 +46,7 @@ struct Pins {
             port.error=0;
         }
     }
-    void read(const Platform& soc) {
+    void read(const Platform& soc,Word deny) {
         if (d.wide_fetch_valid && d.wide_fetch_ready) {
             auto a=d.wide_fetch_address;
             if (dram(a,32)) memcpy(d.wide_fetch_bits.data(),soc.ram.get()+(a-base),32);
@@ -55,6 +57,7 @@ struct Pins {
         if (d.wide_stats_running) {
             for (auto& port:data) if (port.valid && port.ready) {
                 check(dram(port.addr,1u<<port.size),"non-DRAM wide access");
+                port.error=deny!=~Word(0) && (port.addr>>3)==(deny>>3);
                 port.read=soc.load(port.addr,1u<<port.size);
             }
             d.eval();
@@ -74,7 +77,11 @@ struct Pins {
                 ++c.postHost;
                 continue;
             }
-            if (p.valid && p.ready) {
+            if (p.valid && p.ready && p.error) {
+                check(!e.valid,"failed access retired");
+                fprintf(stderr,"replay cycle=%lu slot=%u addr=%lx write=%d\n",cycle,j,p.addr,p.write);
+            }
+            if (p.valid && p.ready && !p.error) {
                 check(e.valid,"wide access without retirement");
                 if (p.write) {
                     soc.accept(p.addr,1u<<p.size,true,p.data);
@@ -89,6 +96,9 @@ struct Pins {
                                  cycle,e.mode,e.pc,e.bits,e.fp?'f':'x',e.rd,e.data,e.flags);
             }
         }
+#ifdef PAIRED
+        c.paired+=d.wide_stats_paired;
+#endif
         ++c.floating[__builtin_popcount(d.wide_stats_floating)];
         ++c.dispatch[__builtin_popcount(d.wide_stats_dispatch)];
         ++c.issue[__builtin_popcount(d.wide_stats_issue)];
