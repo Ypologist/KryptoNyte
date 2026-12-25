@@ -114,3 +114,60 @@ contention and full utilization are different counters.
 * In twin.py three floating-point requests from each context can enter
   together. A deliberate invalid operation sets only the second hart's
   exception flag. The spatial trace records the five flags on retirement.
+
+## Change read bandwidth independently of miss capacity
+
+Use the cache hierarchy executable as the control. These alternatives
+preserve the total L1D and L2 data capacities. All keep a single bank
+update and one write-through slot. Extra reads cannot allocate a miss,
+accept a store, pass an unresolved older store or read through a pending
+write to that sector. The original path handles covered forwarding.
+Only the primary arbiter can claim the refill queue. A rejected load
+can retry there. Keep retirement permission distinct from a cache hit.
+
+```sh
+p=rtl/SummitNyte/rv64gc
+v=tests/sim/summit
+out="$p/build/memory"
+for cfg in hierarchy read-pair four-banks one-record read-pair-twin; do
+  bash "$v/build-spatial.sh" "$cfg" || exit 1
+done
+python3 "$v/ports.py" "$out" "$p/build/hierarchy/VSpatial" "$p/build/read-pair/VSpatial" \
+  --four "$p/build/four-banks/VSpatial" --one "$p/build/one-record/VSpatial"
+python3 "$v/pair.py" "$p/build/read-pair-twin/VSpatial" "$out/pair"
+python3 "$v/litmus.py" "$LITMUS" "$out/concurrency" "$p/build/read-pair-twin/VSpatial"
+```
+
+The simulator tracks the bank, address, size and data from store
+retirement to backing acceptance. Simultaneous drain and replacement
+are legal. Check 779 accepted loads and 388 stores including three
+partial stores and the final mailbox write. The test reports the
+number of consecutive clocks with four retired loads and two stores
+from inside its unrolled body. All 24 cases have 1,667 retirements
+per case and match Spike. A separate two-hart test repeats all 36
+upstream basic litmus bodies at four wait settings.
+
+| Preset | Banks | L1D lookup ports per bank | Shared records per bank |
+|---|---:|---:|---:|
+| hierarchy | 8 | 1 | 2 |
+| read-pair | 8 | 2 | 2 |
+| four-banks | 4 | 1 | 4 |
+| one-record | 8 | 1 | 1 |
+| read-pair-twin | 8 | 2 | 2 |
+
+At stride 64 and one clock per beat the extra port cut 4,825
+clocks to 4,469. It served 382 secondary hits and supported a
+64-clock streak. At eight clocks per beat the same 382 hits saved
+zero clocks. Both runs took 5,843 clocks. The one-record preset
+matched all six control durations. The test needs no second
+outstanding fill in one bank. The record budget is the lesser of
+the L1 and L2 limits, divided evenly over banks. Each miss has
+one shared record throughout both levels.
+
+Four banks double the number of sets per bank at constant capacity.
+Initialization takes 8,192 instead of 4,096 clocks, so the extra
+4,096 startup clocks are not evidence of a run-time bank bottleneck.
+Compare the two strides on each machine and inspect the transfer
+streaks. The secondary lookup represents an extra read of every
+way, with additional selection and wiring costs. No clock or area
+has been assigned to these cache-equipped machines.

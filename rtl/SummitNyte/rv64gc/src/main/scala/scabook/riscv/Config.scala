@@ -49,6 +49,9 @@ object Summit {
   val flight = six.copy(stages=Stages.flight)
   val paired = flight.copy(stages=Stages.twoTargets)
   val guarded = flight.copy(protectedMemory=true)
+  def twoReads(base: Summit): Summit = base.copy(l1d=base.l1d.copy(ports=2))
+  val fourBanks = eight.copy(l1d=eight.l1d.copy(banks=4),l2=eight.l2.copy(banks=4))
+  val oneRecord = eight.copy(l2=eight.l2.copy(mshrs=8))
   val guardedTwin = spatial.copy(fastFp=true,stages=Stages.flight,protectedMemory=true)
 }
 

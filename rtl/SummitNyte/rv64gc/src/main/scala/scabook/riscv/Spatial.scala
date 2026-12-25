@@ -65,6 +65,7 @@ class Spatial(p: Summit) extends Module {
   val bankBits = log2Ceil(b)
   def bank(a: UInt) = a(bankBits+2,3)
   val route = Wire(Vec(b,UInt(width.W)))
+  val second = Wire(Vec(b,UInt(width.W)))
   val conflict = Wire(Vec(b,Bool()))
   for (k <- banks.indices) {
     val a = banks(k)
@@ -81,6 +82,19 @@ class Spatial(p: Summit) extends Module {
     a.probe := Mux1H(choice.asBools,requests)
     a.probe.valid := route(k).orR
     a.accept := (VecInit(accepted).asUInt & route(k)).orR
+    // Only the oldest primary request can allocate a miss. A rejected
+    // secondary can become primary as the ordinary arbiter rotates.
+    second(k) := 0.U
+    a.extra.foreach { x =>
+      val reads = VecInit(requests.map(r => !r.store)).asUInt
+      val others = choices & reads & ~choice
+      val grant = Mux(!some && !a.probe.store,PriorityEncoderOH(others),0.U)
+      second(k) := grant
+      x.probe := Mux1H(grant.asBools,requests)
+      x.probe.valid := grant.orR
+      x.accepted := (VecInit(accepted).asUInt & grant).orR
+      assert(!(grant & route(k)).orR)
+    }
     a.invalidate.valid := write && bank(port.address) === k.U && port.address(63,28) === 8.U
     a.invalidate.bits := port.address(63,3)
     if (n==2) {
@@ -94,8 +108,13 @@ class Spatial(p: Summit) extends Module {
   def loAndHi(bits: UInt): Bool = bits(w-1,0).orR && bits(width-1,w).orR
   io.conflict := conflict.asUInt
   for (j <- ports.indices) {
-    ports(j).ready := banks.indices.map(k => route(k)(j) && banks(k).ready).reduce(_ || _)
-    ports(j).read := Mux1H(banks.indices.map(k => route(k)(j)),banks.map(_.data))
+    val responses = banks.indices.flatMap { k =>
+      val a = banks(k)
+      Seq((route(k)(j),a.ready,a.data)) ++
+        a.extra.toSeq.map(x => (second(k)(j),x.ready,x.data))
+    }
+    ports(j).ready := responses.map { case (grant,ready,_) => grant && ready }.reduce(_ || _)
+    ports(j).read := Mux1H(responses.map(_._1),responses.map(_._3))
     ports(j).error := false.B
     io.writes(j) := requests(j)
     io.writes(j).valid := accepted(j) && ports(j).write
