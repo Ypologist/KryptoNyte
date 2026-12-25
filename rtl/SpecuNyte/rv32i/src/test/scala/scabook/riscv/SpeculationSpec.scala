@@ -51,6 +51,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         requestDelay: Int = 0,
         orderedConsumers: Int = 0,
         requirePrfStall: Boolean = false,
+        checkBufferedNames: Boolean = false,
         requireRobStall: Boolean = false,
         data: Long = 41L,
         watchWaitIssue: Boolean = false,
@@ -68,6 +69,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         var highWater = 0L
         var exchanged = false
         var prfStalls = 0
+        var bothStalls = 0
         var robStalls = 0
         val grants = Array.fill(width)(ArrayBuffer.empty[Int])
         val redirects = ArrayBuffer.empty[Int]
@@ -120,6 +122,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           val allocated = value(e.allocated)
           if (high(e.blockedPrf)) prfStalls += 1
           if (high(e.blockedRob)) robStalls += 1
+          if (checkBufferedNames && high(e.blockedPrf) && high(e.blockedRob)) bothStalls += 1
           if (high(e.blockedPrf) || high(e.blockedRob))
             assert(allocated == 0, "allocated a second time while the packet was held")
           assert(outstanding + allocated <= dut.p.phys - 32)
@@ -183,6 +186,15 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           }
         }
         if (requireRobStall) assert(robStalls >= 8)
+        if (checkBufferedNames) {
+          // A blocked head keeps all ROB slots and the two packets
+          // between allocation and ROB insertion live at the same time.
+          val resident = config.entries + 2 * width
+          assert(highWater == resident, s"peak outstanding writers $highWater, expected $resident")
+          assert(prfStalls == bothStalls, "a name shortage independently blocked rename")
+          if (config.phys - 32 == resident) assert(bothStalls >= 8)
+          else assert(prfStalls == 0)
+        }
         io.halted.expect(true.B)
         io.trap.pc.expect((base + 4L * faultAt).U)
         io.trap.cause.expect(cause.U)
@@ -508,10 +520,12 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         // An operand in the last packet reads the last writer after refill.
         val changes = (1 to 63).map(i => (i.toLong << 20) | 0x113L)
         val dense = Seq(load) ++ changes ++ Seq(0x00110193L, stop)
-        // Sixteen additional names can cover the entire buffered window.
-        // The blocked port then exhausts rows before names.
+        val buffered = config.retimed && !config.drain && config.extraRegisters >= 2 * width
+        // Eight extra names can fill both pre-ROB packets. Another
+        // packet keeps the free-count guard high even on a full ROB.
         val full = run(dense, 65, 3, base + 260, requestDelay = 40,
-          requirePrfStall = !config.turnover, requireRobStall = config.turnover)
+          requirePrfStall = !config.turnover && !buffered,
+          requireRobStall = config.turnover || buffered, checkBufferedNames = buffered)
         assert(full.writes == Vector(1 -> 41L) ++ (1L to 63L).map(i => 2 -> i) ++ Vector(3 -> 64L))
         val sparse = Seq(load) ++ Seq.fill(39)(0x13L) ++ Seq(0x00108113L, stop)
         val rows = run(sparse, 41, 3, base + 164, requestDelay = 40, requireRobStall = true)

@@ -25,6 +25,8 @@ AVAILABLE_PROCESSORS=(
   "deepnyte|deepnyte|sim/build_issue_sim.sh|deep_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep|i"
   "retimed|deepnyte|sim/build_issue_sim.sh|retimed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/retimed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep retimed|i"
   "credit|deepnyte|sim/build_issue_sim.sh|credit_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/credit/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep credit|i"
+  "names72|deepnyte|sim/build_issue_sim.sh|names72_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/names72/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep names72|i"
+  "names76|deepnyte|sim/build_issue_sim.sh|names76_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/names76/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep names76|i"
   "drain|deepnyte|sim/build_issue_sim.sh|drain_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/drain/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep drain|i"
   "stream|deepnyte|sim/build_issue_sim.sh|stream_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/stream/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep stream|i"
   "sustained|deepnyte|sim/build_issue_sim.sh|sustained_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/sustained/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep sustained|i"
@@ -324,7 +326,7 @@ if [[ "$DUT_NAME" == "deepnyte" ]]; then
   ISSUE_MODEL=DeepNyte
   RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
   export ISSUE_WIDTH=deep
-  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == credit || "$PROCESSOR" == drain || "$PROCESSOR" == stream || "$PROCESSOR" == sustained || "$PROCESSOR" == btb || "$PROCESSOR" == btbif || "$PROCESSOR" == ras || "$PROCESSOR" == stack || "$PROCESSOR" == ahead || "$PROCESSOR" == relay || "$PROCESSOR" == tag || "$PROCESSOR" == fusion || "$PROCESSOR" == fusion2 || "$PROCESSOR" == indexed ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
+  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == credit || "$PROCESSOR" == names72 || "$PROCESSOR" == names76 || "$PROCESSOR" == drain || "$PROCESSOR" == stream || "$PROCESSOR" == sustained || "$PROCESSOR" == btb || "$PROCESSOR" == btbif || "$PROCESSOR" == ras || "$PROCESSOR" == stack || "$PROCESSOR" == ahead || "$PROCESSOR" == relay || "$PROCESSOR" == tag || "$PROCESSOR" == fusion || "$PROCESSOR" == fusion2 || "$PROCESSOR" == indexed ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
   rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
 elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte

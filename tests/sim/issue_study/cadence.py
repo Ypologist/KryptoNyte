@@ -15,6 +15,7 @@ WIDTH = {**{f"issue{i}": i for i in range(1, 5)}, "reorder": 1,
          "unified": 2, "early": 2,
          "specu": 2, "pair32": 2, "balanced": 2, "combined": 2,
          "quad32": 4, "quad64": 4, "deep": 4, "retimed": 4, "credit": 4,
+         "names72": 4, "names76": 4,
          "drain": 4, "sustained": 4, "ahead": 4, "relay": 4, "tag": 4}
 
 
