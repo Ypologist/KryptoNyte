@@ -3,7 +3,7 @@ package ZeroNyte
 import chisel3._
 import chisel3.util._
 import Decoders.RV32IDecode
-import ALUs.ALU32
+import ALUs.{ALU32, Zmmul}
 
 class ZeroNyteRV32IZmmulCoreWithCache extends Module {
   val io = IO(new Bundle {
@@ -125,8 +125,9 @@ class ZeroNyteRV32IZmmulCoreWithCache extends Module {
 
   val write_data = Wire(UInt(32.W))
   val doWrite = Wire(Bool())
-  write_data := alu.io.result
-  doWrite := dec.isALU
+  val mul = Zmmul.product(instr)
+  write_data := Mux(mul, Zmmul.result(instr, r1, r2Reg), alu.io.result)
+  doWrite := mul || (dec.isALU && !Zmmul.mEncoding(instr))
 
   // Loads: only process when instr_valid
   when(instr_valid && dec.isLoad) {

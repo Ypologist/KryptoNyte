@@ -3,7 +3,7 @@ package OctoNyte
 import chisel3._
 import chisel3.util._
 import chisel3.dontTouch
-import ALUs.ALU32
+import ALUs.{ALU32, Mul32Pipelined, Zmmul}
 import Decoders.RV32IDecode
 import Pipeline.ThreadScheduler
 import BranchUnit.BranchUnit
@@ -303,6 +303,13 @@ when (dispatchReg.decodePipelineSignals.fetchSignals.valid) {
 // Execute 1 stage (single-lane)
 // =============================
 
+  // Same four registered edges as the uncached OctoNyte, including bubbles.
+  val mulInstr = regReadReg.dispatchSignals.decodePipelineSignals.fetchSignals.instr
+  val mul = Module(new Mul32Pipelined(4))
+  mul.io.a := regReadReg.rs1Data
+  mul.io.b := regReadReg.rs2Data
+  mul.io.signedA := mulInstr(13, 12) =/= 3.U
+  mul.io.signedB := !mulInstr(13)
   val exec1Reg = RegInit(0.U.asTypeOf(new Exec1PipelineRegs(threadBits)))
 
   when (regReadReg.dispatchSignals.decodePipelineSignals.fetchSignals.valid) {
@@ -320,7 +327,8 @@ when (dispatchReg.decodePipelineSignals.fetchSignals.valid) {
   // -----------------
   // ALU / LUI / AUIPC
   // -----------------
-  when (decodeSignals.isALU ||
+  when (Zmmul.product(fetchSignals.instr) ||
+        (decodeSignals.isALU && !Zmmul.mEncoding(fetchSignals.instr)) ||
         decodeSignals.isLUI ||
         decodeSignals.isAUIPC) {
 
@@ -488,6 +496,9 @@ val wbExec =
   wbReg.exec3Signals.exec2Signals.exec1Signals
 
   // -----------------------------
+// Select with the corresponding writeback instruction, never the current read.
+val wbValue = Mux(Zmmul.product(wbFetch.instr),
+  Mux(wbFetch.instr(13, 12).orR, mul.io.hi, mul.io.lo), wbExec.result)
 // Architectural register writeback
 // -----------------------------
 when (wbFetch.valid &&
@@ -497,7 +508,7 @@ when (wbFetch.valid &&
   regFile.io.wens(0) := true.B
   regFile.io.writeThreadID := wbFetch.threadId
   regFile.io.writeAddrs(0) := wbDecode.rd
-  regFile.io.writeData(0) := wbExec.result
+  regFile.io.writeData(0) := wbValue
 }
 // -----------------------------
 // Control-flow commit
@@ -510,14 +521,15 @@ when (wbFetch.valid &&
       wbExec.doRegFileWrite &&
       wbDecode.rd =/= 0.U) {
 
-  when (wbDecode.rd === 1.U) { debugRegs1to4(wbFetch.threadId)(0) := wbExec.result }
-    .elsewhen (wbDecode.rd === 2.U) { debugRegs1to4(wbFetch.threadId)(1) := wbExec.result }
-    .elsewhen (wbDecode.rd === 3.U) { debugRegs1to4(wbFetch.threadId)(2) := wbExec.result }
-    .elsewhen (wbDecode.rd === 4.U) { debugRegs1to4(wbFetch.threadId)(3) := wbExec.result }
+  when (wbDecode.rd === 1.U) { debugRegs1to4(wbFetch.threadId)(0) := wbValue }
+    .elsewhen (wbDecode.rd === 2.U) { debugRegs1to4(wbFetch.threadId)(1) := wbValue }
+    .elsewhen (wbDecode.rd === 3.U) { debugRegs1to4(wbFetch.threadId)(2) := wbValue }
+    .elsewhen (wbDecode.rd === 4.U) { debugRegs1to4(wbFetch.threadId)(3) := wbValue }
 }
 
-when (wbFetch.valid && wbExec.doRegFileWrite) {
-  assert(wbDecode.rd =/= 0.U)
+// A NOP or a multiply targeting x0 is legal. No physical write may fire.
+when (wbFetch.valid && wbDecode.rd === 0.U) {
+  assert(!regFile.io.wens(0))
 }
 
 // -----------------

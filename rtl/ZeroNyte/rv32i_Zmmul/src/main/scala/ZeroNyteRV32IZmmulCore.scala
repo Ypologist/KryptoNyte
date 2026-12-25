@@ -151,7 +151,8 @@ class ZeroNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
   val write_data = Wire(UInt(32.W))
   val doWrite = Wire(Bool())
   write_data := alu.io.result
-  doWrite := dec.isALU
+  // A legacy OP_R decode alone also accepts the four divide encodings.
+  doWrite := dec.isALU && !isMExt
 
   when(dec.isLoad) {
     val loadWord = io.dmem_rdata

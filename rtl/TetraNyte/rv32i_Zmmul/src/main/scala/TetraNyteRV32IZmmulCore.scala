@@ -81,19 +81,6 @@ class TetraNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
   val pcRegs = Reg(Vec(numThreads, UInt(32.W)))
   val flushThread = RegInit(VecInit(Seq.fill(numThreads)(false.B)))
 
-  // Long-latency division bookkeeping (global stall while active to keep hazards simple)
-  val divider = Module(new Div32Radix4)
-  val divActive = RegInit(false.B)
-  val divThread = Reg(UInt(log2Ceil(numThreads).W))
-  val divRd = Reg(UInt(5.W))
-  val divFunct3 = Reg(UInt(3.W))
-  val divDividend = Reg(UInt(32.W))
-  val divDivisor = Reg(UInt(32.W))
-  val divResult = Reg(UInt(32.W))
-  val divDoneSticky = RegInit(false.B)
-  val divLaunch = WireDefault(false.B)
-  // No global stall: allow other threads to proceed while a divide runs.
-
   // Round-robin thread scheduler
   val threadSel = RegInit(0.U(log2Ceil(numThreads).W))
   io.fetchThread := threadSel
@@ -129,11 +116,6 @@ class TetraNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
   val threadEnabled = io.threadEnable(currentThread)
   val currentPC = pcRegs(currentThread)
 
-  val threadStalled = Wire(Vec(numThreads, Bool()))
-  for (t <- 0 until numThreads) {
-    threadStalled(t) := (divActive || divDoneSticky) && divThread === t.U
-  }
-
   // IF: always update the IF/ID register for the currently selected thread.
   if_id.threadId := currentThread
   if_id.pc := currentPC
@@ -141,7 +123,7 @@ class TetraNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
   if_id.rs1 := io.instrMem(19, 15)
   if_id.rs2 := io.instrMem(24, 20)
   if_id.rd := io.instrMem(11, 7)
-  if_id.valid := !flushThisThread && threadEnabled && !threadStalled(currentThread)
+  if_id.valid := !flushThisThread && threadEnabled
 
   when(if_id.valid) {
     debugIfInstr(currentThread) := if_id.instr
@@ -228,10 +210,10 @@ class TetraNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
   alu.io.b := operandB
   alu.io.opcode := id_ex.aluOp
 
-  // ---------- M Extension (Mul/Div) ----------
+  // Zmmul only. The separate rv32im project owns division.
   val isMExt = opcode === RV32IDecode.OP_R && funct7 === "b0000001".U
   val isMulInstr = isMExt && (funct3 <= "b011".U)
-  val isDivInstr = isMExt && (funct3 >= "b100".U)
+  val unsupported = isMExt && (funct3 >= "b100".U)
 
   val mulUnit = Module(new Mul32OneCycle)
   val mulSignedA = WireDefault(true.B)
@@ -252,36 +234,6 @@ class TetraNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
   mulProductSink := mulUnit.io.product
   dontTouch(mulProductSink)
 
-  // Divider wiring
-  divider.io.start := divLaunch
-  divider.io.signed := Mux(divActive, divFunct3 === "b100".U || divFunct3 === "b110".U,
-    isDivInstr && (funct3 === "b100".U || funct3 === "b110".U))
-  divider.io.dividend := Mux(divActive, divDividend, id_ex.rs1Data)
-  divider.io.divisor := Mux(divActive, divDivisor, id_ex.rs2Data)
-  val divBusySink = Wire(UInt(1.W))
-  val divDivideByZeroSink = Wire(UInt(1.W))
-  divBusySink := divider.io.busy
-  divDivideByZeroSink := divider.io.divideByZero
-  dontTouch(divBusySink)
-  dontTouch(divDivideByZeroSink)
-
-  val structuralHazard = (divActive || divDoneSticky) && id_ex.valid && isDivInstr
-  when(!structuralHazard && id_ex.valid && isDivInstr) {
-    divLaunch := true.B
-    divActive := true.B
-    divThread := id_ex.threadId
-    divRd := id_ex.rd
-    divFunct3 := funct3
-    divDividend := id_ex.rs1Data
-    divDivisor := id_ex.rs2Data
-  }.elsewhen(divActive && divider.io.done) {
-    divActive := false.B
-    divDoneSticky := true.B
-    divResult := Mux(divFunct3 === "b100".U || divFunct3 === "b101".U,
-      divider.io.quotient,
-      divider.io.remainder)
-  }
-
   ex_mem.aluResult := Mux(isMulInstr, mulResult, alu.io.result)
   ex_mem.instr := id_ex.instr
   ex_mem.threadId := id_ex.threadId
@@ -294,7 +246,7 @@ class TetraNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
   ex_mem.isJALR := id_ex.isJALR
   ex_mem.isLUI := id_ex.isLUI
   ex_mem.isAUIPC := id_ex.isAUIPC
-  ex_mem.valid := id_ex.valid && !isDivInstr
+  ex_mem.valid := id_ex.valid && !unsupported
   ex_mem.rs1Data := id_ex.rs1Data
   ex_mem.rs2Data := id_ex.rs2Data
   ex_mem.pc := id_ex.pc
@@ -354,15 +306,10 @@ class TetraNyteRV32IZmmulCore(val cosimulate: Boolean = false) extends Module {
     (ex_mem.isALU || ex_mem.isLoad || ex_mem.isLUI ||
       ex_mem.isAUIPC || ex_mem.isJAL || ex_mem.isJALR)
 
-  val divWrite = divDoneSticky && io.threadEnable(divThread) && !writeEnable
-
-  // Safe arbitration: point the regfile write-thread to whichever write wins this cycle.
   regFile.io.writeThreadID := ex_mem.threadId
   regFile.io.wens(0) := writeEnable
   regFile.io.writeAddrs(0) := Mux(writeEnable, ex_mem.rd, 0.U)
-  regFile.io.writeData(0) := Mux(divWrite, divResult, wbData)
-
-  when(divWrite) { divDoneSticky := false.B }
+  regFile.io.writeData(0) := wbData
 
   // Writes and reads are tagged with the WB thread ID (now ex_mem)
   val wbThread = ex_mem.threadId
