@@ -55,7 +55,7 @@ for cpu in sys.argv[2:]:
                     gap = {'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1, 'pburst': 1, 'pfinish': 1, 'carry64': 1, 'launch64': 1, 'pulse64': 1, 'surge64': 1, 'jet64': 1, 'stride64': 1}.get(cpu, 2)
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
-                elif cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64', 'pulse64', 'surge64', 'stride64'):
+                elif cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64', 'pulse64', 'surge64', 'stride64', 'jet64'):
                     ports = {(tick, lanes[pc] % 2) for pc, tick in zip(pcs, launch)}
                     if len(ports) != len(pcs):
                         raise ValueError(f'{roi} multiple grants to one physical port')
@@ -96,7 +96,7 @@ for cpu in sys.argv[2:]:
                         raise ValueError('lost one of the two read grants')
                 elif hist != Counter({1: 128}):
                     raise ValueError('unexpected single-port load bandwidth')
-        if cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64', 'pulse64', 'surge64', 'stride64'):
+        if cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64', 'pulse64', 'surge64', 'stride64', 'jet64'):
             log = Path(f'{base}.{cpu}.{wait}.log').read_text()
             if wait == 0 and not mixed and int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
                 raise ValueError('missing concurrent physical read responses')
