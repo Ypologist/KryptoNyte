@@ -16,14 +16,16 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep|retimed|drain|stream|sustained|btb|btbif|fusion|fusion2|indexed)
+  deep|retimed|drain|stream|sustained|btb|btbif|ras|stack|fusion|fusion2|indexed)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     if [[ $name != deep ]]; then rtl+="/$name"; fi
-    if [[ $name == drain || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == drain || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == ras || $name == stack || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == stack ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY"; fi
+    if [[ $name == ras ]]; then flags+=" -DD7_BTB -DD7_RAS"; fi
     if [[ $name == btb || $name == btbif ]]; then flags+=" -DD7_BTB"; fi
     if [[ $name == fusion || $name == fusion2 ]]; then flags+=" -DD7_FUSION"; fi
     ;;

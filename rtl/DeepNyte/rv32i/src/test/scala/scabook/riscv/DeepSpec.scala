@@ -25,3 +25,10 @@ class BtbSpec extends WindowChecks(DeepWindow.btb(32))
 class BtbRowSpec extends RowPrecisionChecks(DeepWindow.btb(32))
 class BtbifSpec extends WindowChecks(DeepWindow.btbIf)
 class BtbifRowSpec extends RowPrecisionChecks(DeepWindow.btbIf)
+
+class StackSpec extends WindowChecks(DeepWindow.stack)
+class StackRowSpec extends RowPrecisionChecks(DeepWindow.stack)
+
+class RasSpec extends WindowChecks(DeepWindow.ras)
+class RasRowSpec extends RowPrecisionChecks(DeepWindow.ras)
+class RasTargetSpec extends TargetChecks(DeepWindow.ras)
