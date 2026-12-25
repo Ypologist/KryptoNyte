@@ -70,6 +70,9 @@ class WindowStats(w: Int) extends Bundle {
   val multiply = UInt(w.W)
   val branches = UInt(w.W)
   val paired = Bool()
+  val checked = Bool()
+  val discard = Bool()
+  val learned = Bool()
   val blocked = UInt(w.W)
   val robFull = Bool()
   val iqFull = Bool()
@@ -485,6 +488,9 @@ class Window(p: Summit) extends Module {
     for (r <- rat) { r.mapped := false.B }
   }
   stat.running := active
+  stat.checked := front.checked
+  stat.discard := front.discard
+  stat.learned := front.learned
   stat.dispatch := alloc.asUInt
   stat.issue := issued.asUInt
   stat.floating := VecInit(requests.zipWithIndex.map { case (r,j) =>
