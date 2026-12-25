@@ -97,3 +97,5 @@ on the same edge from the sample. Compare the cycle and slot columns in
 `target/{pairs,width_stress}.{1,2,3,4}.trace` here. RISCOF retains per-test `dut/retirement.trace`,
 `dut/retirement.log`, `ref/spike.log` and HTML reports under
 `tests/output/conformance/<target>`. All build and run products are ignored.
+
+See [staged width-one forwarding](../../../physical_design/asap7/RETIMING.md) for the optional `staged` configuration and its Spike and timing checks.

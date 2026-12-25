@@ -87,3 +87,52 @@ python3 "$pd/report.py" "$ASAP7_OUT" "$ASAP7_LIB" --study tests/sim/build/study 
 The gate requires Verilator lint, 40 Spike architectural signatures and
 retirement streams, all 40 with variable waits and four directed programs
 at each latency setting. This is bounded RV32I evidence.
+
+## Staging the single-issue bypass
+
+The `staged` variant of `InOrder(1)` retains four stages. Its direct
+control is the original `issue1` elaboration from the width study. At
+`af38a1c22a7646db2f404c6d79cb9f84de78ccfd` the IF payload includes its PC.
+An invalidated fetch may write the payload, but only the valid bit
+authorizes issue. A stalled data port freezes the entire packet.
+
+Decode compares both sources with the preceding EX destination and carries
+the two select bits with the consumer. A load-use interlock prevents
+selection of an address in place of load data. On a stall, neither the
+operand nor the selected producer advances. The original MEM-to-ID bypass
+still carries extended load results. Assertions compare both used operands
+with the original forwarding rule. Branch comparisons and address checks
+run beside the ALU. MEM selects a fault payload from the saved target,
+effective address, PC or instruction, or zero for ECALL.
+
+| Design | Cells | Flops | µm² | Register ps | MHz | Mean IPC | Suite ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| In-order 1 | 15983 | 1508 | 1408.399 | 1733.7285 | 576.792 | 0.748171 | 572.857 |
+| Staged | 16141 | 1542 | 1432.791 | 990.9430 | 1009.140 | 0.748171 | 327.427 |
+
+The critical path shifts from `m_0_cause[0]` → `d_0_inst[0]` (57 cells) to
+`forwardA` → `fetchPc[31]` (27). Both all-path limits equal the register
+limits. The new input-to-register and register-to-output periods are
+478.248 and 912.399 ps. The same mapped test point gives +9.057 ps
+setup slack, with ideal wires and no clock tree. The 666.7 ps goal is
+still missed. The remaining feedback loop goes through operand selection
+and redirect. Registering the redirect would require cancelling another
+younger instruction and measuring the resulting branch penalty.
+
+From `d3608e202b91b2d7d2b7c75f905cdfd3695d59b4` with the original width
+manifest and images, the following commands check 40 architectural ELFs
+and two directed ELFs at both latency settings. The C++ adapter now
+accepts its existing `--wait-cycles` option for in-order cores as well.
+The second command compares all 22 counter sets and retirement digests,
+including 236,802,283 instructions in 330,419,228 cycles.
+
+```sh
+tests/sim/check_issue.sh staged
+JOBS=5 python3 tests/sim/issue_study/staged.py
+export STAGED="$PWD/rtl/DuoIssueNyte/rv32i/generated/staged"
+pd=physical_design/asap7
+"$pd/map.sh" staged RiscvStagedIssue "$STAGED"
+"$pd/sta.sh" "$ASAP7_OUT/staged"
+"$pd/study.sh" check
+python3 "$pd/report.py" "$ASAP7_OUT" "$ASAP7_LIB" --study tests/sim/build/study --balanced --retimed --staged
+```

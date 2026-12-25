@@ -5,7 +5,16 @@ cd "$(dirname "$0")/../.."
 project=rtl/DuoIssueNyte/rv32i
 out="$project/target"
 export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
-(cd "$project" && sbt clean test)
+targets=(singleissue duoissuenyte issue3 issue4)
+if [[ ${1:-} == staged ]]; then
+  targets=(staged)
+  (cd "$project" && sbt test)
+elif [[ $# == 0 ]]; then
+  (cd "$project" && sbt clean test)
+else
+  echo "Usage: check_issue.sh [staged]" >&2
+  exit 2
+fi
 for fixture in pairs width_stress; do
   words=10
   if [[ $fixture == width_stress ]]; then words=12; fi
@@ -14,27 +23,51 @@ for fixture in pairs width_stress; do
   timeout 30 spike --isa=rv32i --log-commits "--log=$out/$fixture.spike" "+signature=$out/$fixture.ref" +signature-granularity=4 "$out/$fixture.elf"
   [[ $(wc -l < "$out/$fixture.ref") == "$words" ]]
 done
-for target in singleissue duoissuenyte issue3 issue4; do
+for target in "${targets[@]}"; do
   case $target in
+    staged) width=1; top=RiscvStagedIssue ;;
     singleissue) width=1; top=RiscvSingleIssue ;;
     duoissuenyte) width=2; top=RiscvSuperscalar2Way ;;
     issue3|issue4) width=${target#issue}; top=RiscvSuperscalar${width}Way ;;
   esac
   tests/run_riscv_conformance_tests.sh --processor "$target"
-  rtl="$project/generated/$width"
+  key=$width
+  if [[ $target == staged ]]; then key=staged; fi
+  rtl="$project/generated/$key"
+  sim="tests/sim/build/issue${key}_sim"
   verilator --lint-only -I"$rtl" --top-module "$top" "$rtl/$top.sv"
   for fixture in pairs width_stress; do
-    "tests/sim/build/issue${width}_sim" --elf "$out/$fixture.elf" \
-      --signature "$out/$fixture.$width" --trace "$out/$fixture.$width.trace"
-    cmp "$out/$fixture.ref" "$out/$fixture.$width"
-    python3 tests/riscof/issue_trace.py "$out/$fixture.$width.trace" "$out/$fixture.spike" "$out/$fixture.elf"
-    cut -d ' ' -f3- "$out/$fixture.$width.trace" > "$out/$fixture.$width.order"
-    cmp "$out/$fixture.1.order" "$out/$fixture.$width.order"
+    "$sim" --elf "$out/$fixture.elf" \
+      --signature "$out/$fixture.$key" --trace "$out/$fixture.$key.trace"
+    cmp "$out/$fixture.ref" "$out/$fixture.$key"
+    python3 tests/riscof/issue_trace.py "$out/$fixture.$key.trace" "$out/$fixture.spike" "$out/$fixture.elf"
+    cut -d ' ' -f3- "$out/$fixture.$key.trace" > "$out/$fixture.$key.order"
+    if [[ $target == staged ]]; then
+      "$sim" --elf "$out/$fixture.elf" --wait-cycles 6 \
+        --signature "$out/$fixture.wait.sig" --trace "$out/$fixture.wait.trace"
+      cmp "$out/$fixture.ref" "$out/$fixture.wait.sig"
+      python3 tests/riscof/issue_trace.py "$out/$fixture.wait.trace" "$out/$fixture.spike" "$out/$fixture.elf"
+    else
+      cmp "$out/$fixture.1.order" "$out/$fixture.$key.order"
+    fi
   done
   # Confirm the stress case retired a full group at this width.
-  awk -v slot="$((width - 1))" 'NR > 1 && $2 == slot { seen=1 } END { exit !seen }' "$out/width_stress.$width.trace"
+  awk -v slot="$((width - 1))" 'NR > 1 && $2 == slot { seen=1 } END { exit !seen }' "$out/width_stress.$key.trace"
   # Compare all retired PCs, instructions and register writes through tohost.
   suite="tests/output/conformance/$target"
+  if [[ $target == staged ]]; then
+    count=0
+    while IFS= read -r elf; do
+      dut=$(dirname "$elf")
+      "$sim" --elf "$elf" --wait-cycles 6 --signature "$dut/wait.sig" --trace "$dut/wait.trace"
+      cmp "$dut/../ref/Reference-Spike.signature" "$dut/wait.sig"
+      python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$elf"
+      count=$((count + 1))
+    done < <(find "$suite" -path '*/dut/test.elf' | sort)
+    [[ $count == 40 ]]
+    echo "Verified $count staged architectural programs with memory waits"
+    continue
+  fi
   while IFS= read -r trace; do
     other="tests/output/conformance/singleissue/${trace#"$suite/"}"
     cut -d ' ' -f3- "$trace" > "$out/current.order"

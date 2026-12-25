@@ -46,3 +46,6 @@ fi
 if [[ -n ${RETIMED:-} ]]; then
   run retimed RiscvSpeculative "$RETIMED"
 fi
+if [[ -n ${STAGED:-} ]]; then
+  run staged RiscvStagedIssue "$STAGED"
+fi

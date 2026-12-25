@@ -42,6 +42,7 @@ case "$width" in
     flags="-DISSUE_WIDTH=1 -DREORDER"
     rtl="$sim/../../rtl/ReorderNyte/rv32i/generated"
     ;;
+  staged) top=RiscvStagedIssue; flags="-DISSUE_WIDTH=1" ;;
   1) top=RiscvSingleIssue ;;
   2|3|4) top=RiscvSuperscalar${width}Way ;;
   *) echo "Invalid ISSUE_WIDTH" >&2; exit 1 ;;
