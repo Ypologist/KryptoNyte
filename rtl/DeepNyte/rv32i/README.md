@@ -8,6 +8,9 @@ four integer pipelines, a 64-entry physical register file, a 64-counter
 bimodal predictor, an eight-row ROB and the same single ordered data port.
 They run one thread. All SpecuNyte ISA and scratchpad restrictions apply.
 
+See the [physical register capacity experiment](../../../physical_design/asap7/CREDIT.md)
+for the selectable settings, directed streams and measured timing tradeoffs.
+
 ## Why these two cuts?
 
 The default mapped QuadReorderNyte path started at the completion-array
@@ -87,3 +90,34 @@ a pre-layout throughput estimate. It excludes routing, a clock tree and
 external memory timing.
 
 See [registered writes and parallel commit qualification](../../../physical_design/asap7/RETIMING.md) for the optional `retimed` setting and its matched timing and execution tests.
+
+## One issue grant for two call instructions
+
+See [D7 call fusion](../../../physical_design/asap7/FUSION.md) for the
+optional `fusion` and `fusion2` generators, precise link retirement, measured
+call opportunities and the cost of the additional completion write.
+
+## Reusing the address of an indexed load
+
+The separate [indexed experiment](../../../physical_design/asap7/INDEXED.md)
+keeps both retirement points and skips a dependent issue grant for a
+same-packet ADD followed by a zero-displacement load. Compare with
+`drain`. Call fusion stays off in both.
+
+## Retiring successive ROB rows
+
+The [retirement study](../../../physical_design/asap7/RETIREMENT.md)
+starts from D7 (`drain`). Use `stream` to select the next row on
+actual pop. Use `sustained` to register permission to replace a full
+row and cover the delay in releasing physical names. The latter has
+80 physical registers. Both keep eight ROB rows and disable fusion.
+
+See the [fixed-latency wakeup and two-age bypass](../../../physical_design/asap7/RELAY.md)
+for the selectable settings, directed streams and measured timing tradeoffs.
+
+## Chaining predicted fetches and previewing scratch loads
+
+The [packet study](../../../physical_design/asap7/BLOCKS.md) compares
+`tandem`, `scout` and `coupled` against `tag`. All keep four issue banks
+and in-order retirement. Read the private scratch RAM contract before
+enabling the optional preview input.

@@ -46,11 +46,22 @@ def main():
     args = parser.parse_args()
     design = args.mapped.resolve()
     regs = json.loads((design/'registers.json').read_text())
-    groups = WINDOW if 'head' in {re.split(r'[_\[]', q)[0] for q in regs.values()} else SCALAR
+    smt = (design/'top').read_text().strip() == 'RiscvSimul'
+
+    def family(q):
+        if smt:
+            if '.' not in q:
+                return 'arbitration'
+            # Strip exactly the hart or shared lane prefix, retaining
+            # queues_N_ext.Memory versus completion_N_ext.Memory.
+            q = q.split('.', 1)[1]
+        return re.split(r'[_\[]', q)[0]
+
+    groups = WINDOW if 'head' in {family(q) for q in regs.values()} else SCALAR
     targets = {q: g for g, names in groups.items() for q in names.split()}
     families = {}
     for cell, q in regs.items():
-        key = re.split(r'[_\[]', q)[0]
+        key = family(q)
         families.setdefault(targets.get(key, key), []).append(cell)
     out = args.out
     out.mkdir(exist_ok=False, parents=True)
