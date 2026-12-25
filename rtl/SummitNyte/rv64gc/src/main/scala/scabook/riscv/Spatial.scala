@@ -42,8 +42,17 @@ class Spatial(p: Summit) extends Module {
   val ports = engines.flatMap(_.data)
   val slow = controls.map(_.mem)
   val some = slow.map(_.valid).reduce(_ || _)
-  val owner = if(n==1) false.B else slow(1).valid && (!slow.head.valid || prefer)
+  // A later arrival cannot steal a stalled precise request.
+  val locked = RegInit(false.B)
+  val saved = RegInit(false.B)
+  val candidate = if(n==1) false.B else slow(1).valid && (!slow.head.valid || prefer)
+  val owner = Mux(locked,saved,candidate)
   val port = io.precise
+  when(port.valid && !port.ready) {
+    locked := true.B
+    saved := owner
+  }.otherwise { locked := false.B }
+  when(locked) { assert(port.valid && owner === saved) }
   io.owner := owner
   port.valid := some && idle
   port.address := Mux(owner,slow.last.address,slow.head.address)

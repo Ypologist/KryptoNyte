@@ -34,7 +34,7 @@ struct Commit {
     for (unsigned j=0;j<16;j++) { \
         Word a=addr+j*4; d.io_fetch_##i##_bits[j]=soc.load(a,2) | (soc.load(a+2,2)<<16); \
     } }
-#define TRAP(i) if (d.io_trap_##i##_valid && traps[i]++<20) \
+#define TRAP(i) if (d.io_trap_##i##_valid && traps[i]++<traplog) \
     fprintf(stderr,"trap h%d cycle=%lu pc=%lx cause=%lx tval=%lx\n", i,cycles,d.io_trap_##i##_pc, \
         d.io_trap_##i##_cause,d.io_trap_##i##_tval)
 #ifndef THREADS
@@ -42,7 +42,8 @@ struct Commit {
 #endif
 int main(int argc,char** argv) try {
     constexpr unsigned width=8/THREADS;
-    unsigned harts=THREADS,wait=0,latency=1;
+    unsigned harts=THREADS,wait=0,latency=1,tick=1,traplog=20;
+    bool boot=false;
     Word limit=10000000,progress=0;
     Platform soc;
     Reference ref;
@@ -53,6 +54,14 @@ int main(int argc,char** argv) try {
         auto arg=[&](){check(++i<argc,key+" needs value");return argv[i];};
         auto num=[&](){return strtoul(arg(),nullptr,0);};
         if (key=="--elf") soc.elf(arg());
+        else if (key=="--boot") {
+            auto fw=arg(); auto image=arg(); auto dt=arg();
+            soc.boot(fw,image,dt); boot=true;
+        } else if (key=="--initrd") soc.raw(arg(),base+0x8000000);
+        else if (key=="--on") { soc.trigger=arg(); soc.script=arg(); }
+        else if (key=="--until") soc.stop=arg();
+        else if (key=="--tick") tick=num();
+        else if (key=="--traps") traplog=num();
         else if (key=="--harts") harts=num();
         else if (key=="--wait") wait=num();
         else if (key=="--latency") latency=num();
@@ -63,7 +72,7 @@ int main(int argc,char** argv) try {
         else if (key=="--trace") { log=fopen(arg(),"w"); check(log,"trace output"); }
         else check(false,"unexpected option "+key);
     }
-    check(harts>=1 && harts<=THREADS && latency && wait<1024 && soc.tohost,"settings");
+    check(harts>=1 && harts<=THREADS && latency && wait<1024 && tick && (boot != bool(soc.tohost)),"settings");
     check(!ref.stream || harts==1,"use an independent reference for a single stream");
     Verilated::threadContextp()->threads(1);
     VSpatial d;
@@ -82,9 +91,9 @@ int main(int argc,char** argv) try {
     d.io_resetPc_1=0x1000;
 #endif
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
-    while (cycles<limit && !visible) {
+    while (cycles<limit && !visible && !soc.done) {
         d.clock=0;
-        d.io_time=soc.mtime=cycles;
+        d.io_time=soc.mtime=cycles/tick;
         d.io_pending_0=soc.pending(0);
         d.io_fetch_0_ready=!(cycles%(wait+1));
 #if THREADS==2
@@ -119,7 +128,7 @@ int main(int argc,char** argv) try {
             request[j]=0;
             if (p.error) continue;
             soc.accept(p.address,1u<<p.size,p.write,p.data);
-            if (p.write && p.address==soc.tohost) {
+            if (!boot && p.write && p.address==soc.tohost) {
                 visible=soc.load(soc.tohost,8);
                 if (j==8) exitval=visible;
             }
@@ -156,7 +165,7 @@ int main(int argc,char** argv) try {
             ref.consume(c.mode,c.pc,c.bits,c.fp,c.rd,c.data);
             if (log) fprintf(log,"%lu %u %u %016lx %08x %c%u %016lx 00\n",
                 cycles,h,c.mode,c.pc,c.bits,c.fp?'f':'x',c.rd,c.data);
-            if (c.store && c.addr==soc.tohost && c.value) {
+            if (!boot && c.store && c.addr==soc.tohost && c.value) {
                 exitval=c.value;done[h]=cycles+1;
             }
         }
@@ -175,6 +184,7 @@ int main(int argc,char** argv) try {
             loads,stores,hits,forward,fill,l2,maxOutstanding,full,conflict,stalls,peakL,peakS,exitval,visible);
     fprintf(stderr,"icFills=%lu splitCycles=%lu\n",iFills,iSplits);
     d.final();
+    if (boot) return soc.done ? 0:1;
     return visible==1 && exitval==1 ? 0:1;
 } catch(const std::exception& e) {
     fprintf(stderr,"error %s\n",e.what());return 2;
