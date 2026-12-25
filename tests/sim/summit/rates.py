@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from collections import Counter
 import csv
+from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess as sp
@@ -78,13 +79,17 @@ def measure(op, sim, out):
     cycles = dict(events)
     packets = [[cycles[stream+4*(i*words+j)] for j in range(slots)] for i in range(64)]
     dep = [cycles[chain+4*i] for i in range(64)]
+    full = sum(len(set(g))==1 for g in packets)
+    if full != 64:
+        raise ValueError(f'{op} has {full} of 64 complete retirement groups')
     first = [r[0] for r in packets]
     span = packets[-1][-1]-first[0]+1
     # Use first-to-first spacing. Dividing 64 groups by the inclusive
     # span would omit almost a whole service interval for slow operations.
     assert first[-1] > first[0]
-    return dict(operation=op, matched=info['retired'], total_cycles=info['cycles'],
-                ops_per_group=slots, full_groups=sum(len(set(g))==1 for g in packets),
+    return dict(operation=op, elf_sha256=sha256(elf.read_bytes()).hexdigest(),
+                matched=info['retired'], total_cycles=info['cycles'],
+                ops_per_group=slots, full_groups=full,
                 independent_span=span, independent_rate=f'{slots*63/(first[-1]-first[0]):.8f}',
                 group_gaps=intervals(first), chain_gaps=intervals(dep))
 
