@@ -3,6 +3,10 @@ package scabook.riscv
 
 object DeepWindow {
   val config = Window(width = 4, entries = 32, deep = true)
+  // The original ten-stage window can reserve nine four-writer
+  // packets before the first commit's old names are available again.
+  // Keep all eight existing ROB rows and both head snapshots.
+  val credit = config.copy(retimed = true, extraRegisters = 4)
   // Four destinations per cycle for twelve cycles from reservation
   // through delayed release. Keep the original eight four-slot rows.
   val sustained = config.copy(retimed = true, drain = true, stream = true,
@@ -18,10 +22,11 @@ object DeepWindow {
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay or tag")
+    Set("retimed", "credit", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag").contains(args.head)),
+    "Expected no argument, retimed, credit, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay or tag")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("credit")) DeepWindow.credit
     else if (args.contains("tag")) DeepWindow.tag
     else if (args.contains("relay")) DeepWindow.relay
     else if (args.contains("ahead")) DeepWindow.ahead

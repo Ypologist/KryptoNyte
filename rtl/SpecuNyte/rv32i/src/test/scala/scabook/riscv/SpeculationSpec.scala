@@ -65,6 +65,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         var delay = requestDelay
         var responseCycle = -1
         var outstanding = 0L
+        var highWater = 0L
+        var exchanged = false
         var prfStalls = 0
         var robStalls = 0
         val grants = Array.fill(width)(ArrayBuffer.empty[Int])
@@ -121,6 +123,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           if (high(e.blockedPrf) || high(e.blockedRob))
             assert(allocated == 0, "allocated a second time while the packet was held")
           assert(outstanding + allocated <= dut.p.phys - 32)
+          highWater = math.max(highWater, outstanding + allocated)
+          exchanged ||= allocated > 0 && value(e.freed) > 0
           outstanding += allocated - value(e.freed)
           assert(outstanding >= 0)
           val redirect = high(e.redirect)
@@ -170,7 +174,14 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         for (lane <- 0 until width if orderedConsumers > 0 && !config.unified)
           assert(grants(lane).toVector == (1 to orderedConsumers).filter(_ % width == lane).toVector,
             "simultaneously awakened consumers must issue oldest first in each bank")
-        if (requirePrfStall) assert(prfStalls >= 8)
+        if (requirePrfStall) {
+          assert(prfStalls >= 8)
+          if (config.deep && !config.drain && config.extraRegisters == width) {
+            // Four-at-a-time allocation above bit 63 must visit all 36
+            // available names. Later replacements overlap old-name release.
+            assert(highWater == config.phys - 32 && exchanged)
+          }
+        }
         if (requireRobStall) assert(robStalls >= 8)
         io.halted.expect(true.B)
         io.trap.pc.expect((base + 4L * faultAt).U)
