@@ -3,10 +3,12 @@ set -euo pipefail
 sim=$(cd "$(dirname "$0")" && pwd)
 cd "$sim/../../../rtl/SummitNyte/rv64gc"
 python3 prepare.py
-sbt 'runMain scabook.riscv.GenerateSummit protected'
-build=$PWD/build/protected
+cfg=${1:-protected}
+case "$cfg" in protected|piped) ;; *) exit 2 ;; esac
+sbt "runMain scabook.riscv.GenerateSummit $cfg"
+build=$PWD/build/$cfg
 mkdir -p "$build"
-cd generated/protected
+cd "generated/$cfg"
 args=(--assert --top-module SummitHart -I. -Iverification -Iverification/assert SummitHart.sv
       verification/assert/layers-SummitHart-Verification-Assert.sv)
 verilator --lint-only "${args[@]}"
