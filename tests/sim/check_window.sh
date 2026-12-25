@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Full strict-RV32I gate, followed by variable-latency execution tests.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+name=${1:-specu}
+testTask=test
+subdir=
+case "$name" in
+  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|muladd|flow64|pair64)
+    model=DeepNyte
+    processor=$name
+    width=4
+    subdir="/$name"
+    testTask="testOnly *${name^}*Spec"
+    ;;
+  deep) model=DeepNyte; processor=deepnyte; width=4 ;;
+  specu) model=SpecuNyte; processor=specunyte; width=2 ;;
+  unified|early|combined|balanced)
+    model=SpecuNyte
+    processor=$name
+    width=2
+    subdir="/$name"
+    testTask="testOnly *${name^}Spec"
+    ;;
+  pair32|quad32|quad64)
+    model=QuadReorderNyte
+    processor=$name
+    width=4
+    if [[ $name == pair32 ]]; then width=2; fi
+    subdir="/$name"
+    testTask="testOnly *${name^}Spec"
+    ;;
+  *) echo "Unknown speculative configuration" >&2; exit 1 ;;
+esac
+core="rtl/$model/rv32i"
+sim="tests/sim/build/${name}_sim"
+out="$core/target$subdir"
+rtl="$core/generated$subdir"
+export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
+(cd "$core" && sbt "$testTask")
+mkdir -p "$out"
+tests/run_riscv_conformance_tests.sh --processor "$processor"
+verilator --lint-only -I"$rtl" --top-module RiscvSpeculative "$rtl/RiscvSpeculative.sv"
+# Replay every architectural ELF with variable response latency as well.
+suite=tests/output/conformance/"$processor"
+count=0
+while IFS= read -r elf; do
+  dut=$(dirname "$elf")
+  count=$((count + 1))
+  "$sim" --elf "$dut/test.elf" --signature "$dut/wait.sig" \
+    --trace "$dut/wait.trace" --wait-cycles 6 --log "$dut/wait.log"
+  cmp "$dut/../ref/Reference-Spike.signature" "$dut/wait.sig"
+  python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$dut/test.elf"
+done < <(find "$suite" -path '*/dut/test.elf' | sort)
+expected=40
+if [[ $name == d7mul || $name == mul4 || $name == mulflow || $name == flow64 || $name == pair64 || $name == muladd ]]; then
+  expected=44
+  for op in mul mulh mulhsu mulhu; do
+    [[ $(find "$suite" -iname "*$op-*.S" -type d | wc -l) == 1 ]]
+  done
+fi
+[[ $count == "$expected" && $count == "$(find "$suite" -name "DUT-$model.signature" | wc -l)" ]]
+echo "Verified $count architectural programs with memory waits"
+fixtures=(pairs width_stress rob_wrap speculation)
+if [[ $model == SpecuNyte && -n $subdir ]]; then fixtures+=(control); fi
+for fixture in "${fixtures[@]}"; do
+  src=rtl/DuoIssueNyte/rv32i/src/test/resources
+  if [[ $fixture == rob_wrap ]]; then src=rtl/ReorderNyte/rv32i/src/test/resources; fi
+  if [[ $fixture == speculation || $fixture == control ]]; then src=rtl/SpecuNyte/rv32i/src/test/resources; fi
+  "${RISCV_TOOLCHAIN_PREFIX:-riscv64-unknown-elf-}gcc" -nostdlib -march=rv32i -mabi=ilp32 -mno-relax \
+    -T tests/riscof/zeronyte/env/link.ld "$src/$fixture.S" -o "$out/$fixture.elf"
+  timeout 30 spike --isa=rv32i --log-commits "--log=$out/$fixture.spike" \
+    "+signature=$out/$fixture.ref" +signature-granularity=4 "$out/$fixture.elf"
+  for delay in 0 6; do
+    run="$out/$fixture.$delay"
+    "$sim" --elf "$out/$fixture.elf" --signature "$run.sig" \
+      --trace "$run.trace" --execution "$run.exec" --wait-cycles "$delay"
+    cmp "$out/$fixture.ref" "$run.sig"
+    python3 tests/riscof/issue_trace.py "$run.trace" "$out/$fixture.spike" "$out/$fixture.elf"
+  done
+done
+# Require real OoO grants, retirement-width saturation, rename reuse and
+# recovery. The signature alone cannot prove the store bypass was used.
+awk -v width="$width" 'NR>1 {
+  if ($4 == 2^width - 1) full++
+  if ($2 && $8) bypass++
+  if ($10) hits++
+  alloc += $6
+  if ($11) redirects++
+  if (split($12,pcs,",") == width+1) wide++
+} END {exit !(alloc > 128 && full && wide && bypass && redirects && hits)}' "$out/speculation.6.exec"
+if [[ $model == SpecuNyte && -n $subdir ]]; then
+  # The second delayed pair comes from the same original bank. A ready
+  # unblocked first branch resolves in EX two cycles before retirement.
+  awk -v mode="$name" '
+    $5 == "80000020,80000028" { together++ }
+    $11 == 1 && !first { first = $1 }
+    $12 ~ /80000058,/ { commit = $1 }
+    END { exit !(first && commit && together+0 == (mode != "early") &&
+                 commit-first == (mode == "unified" ? 0 : 2)) }
+  ' "$out/control.6.exec"
+fi
+echo "$name passed RTL, lint, RISCOF, ELF and speculative execution checks"
