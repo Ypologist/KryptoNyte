@@ -35,7 +35,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val raw = Reg(UInt(32.W))
   val x = RegInit(VecInit(Seq.fill(32)(0.U(64.W))))
   val fp = Reg(Vec(32,UInt(64.W)))
-  val priv = Module(new Privilege).io
+  val priv = Module(new Privilege(p.protectedMemory)).io
   val mmu = Module(new Sv39(p)).io
   val i = Compressed(raw)
   val op = i(6,0)
@@ -98,8 +98,16 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   mmu.mode := Mux(state === memory && priv.status(17),priv.status(12,11),priv.mode)
   mmu.status := priv.status
   mmu.satp := priv.satp
+  require(!p.protectedMemory || lanes == 0, "the direct speculative ports do not enforce PMP")
+  mmu.adUpdate.foreach(_ := priv.adUpdate)
+  def allow(a: UInt, size: UInt, mode: UInt, read: Bool, write: Bool, exec: Bool): Bool =
+    priv.protection.map(_.permit(a,size,mode,read,write,exec)).getOrElse(true.B)
   val translated = mmu.ready && !mmu.pageFault && !mmu.accessFault
-  io.fetch.valid := fetching && !interrupt && translated && !pc(0)
+  // Validate the first parcel before access. Only check the second parcel
+  // if the returned instruction actually occupies four bytes.
+  val firstOK = allow(mmu.addressOut,1.U,priv.mode,false.B,false.B,true.B)
+  val bothOK = allow(mmu.addressOut,2.U,priv.mode,false.B,false.B,true.B)
+  io.fetch.valid := fetching && !interrupt && translated && !pc(0) && firstOK
   io.fetch.address := mmu.addressOut
   io.fetch.size := Mux(ifPC(11,0) === 4094.U || state === split,1.U,2.U)
   io.fetch.write := false.B
@@ -152,16 +160,21 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val loadData = MuxLookup(f,old)(Seq(0.U -> sx(old(7,0)),1.U -> sx(old(15,0)),2.U -> word(old),
     4.U -> old(7,0),5.U -> old(15,0),6.U -> old(31,0)))
   val inRam = mmu.addressOut(63,28) === 8.U
-  val port = state === memory && translated && (!isA || inRam)
-  io.mem.valid := Mux(mmu.walking,mmu.mem.valid,port)
+  val dataOK = allow(mmu.addressOut,size,mmu.mode,load || (isA && !sc),store,false.B)
+  val walkRead = allow(mmu.mem.address,3.U,1.U,true.B,false.B,false.B)
+  val walkWrite = allow(mmu.mem.address,3.U,1.U,false.B,true.B,false.B)
+  val walkOK = walkRead && (!p.protectedMemory.B || mmu.mem.address(55,28) === 8.U)
+  val denyUpdate = mmu.mem.write && !walkWrite
+  val port = state === memory && translated && (!isA || inRam) && dataOK
+  io.mem.valid := Mux(mmu.walking,mmu.mem.valid && walkOK,port)
   io.mem.address := Mux(mmu.walking,mmu.mem.address,mmu.addressOut)
   io.mem.size := Mux(mmu.walking,mmu.mem.size,size)
   val storeValue = Mux(isFPmem,fp(rs2),Mux(isA && !sc,Atomic(amofn,old,b,size === 2.U),b))
-  io.mem.write := Mux(mmu.walking,mmu.mem.write,port && store && (!sc || success))
+  io.mem.write := Mux(mmu.walking,mmu.mem.write && walkOK && walkWrite,port && store && (!sc || success))
   io.mem.data := Mux(mmu.walking,mmu.mem.data,storeValue)
-  mmu.mem.ready := io.mem.ready
+  mmu.mem.ready := io.mem.ready || !walkOK
   mmu.mem.read := old
-  mmu.mem.error := io.mem.error
+  mmu.mem.error := io.mem.error || !walkOK || denyUpdate
   when(lost || (io.mem.valid && io.mem.ready && io.mem.write && io.mem.address(63,3) === location(63,3))) {
     reserved := false.B
   }
@@ -192,7 +205,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
       .elsewhen(pc(0)) { fault(0.U,pc) }
       .elsewhen(mmu.ready) {
         when(mmu.pageFault) { fault(12.U,ifPC) }
-          .elsewhen(mmu.accessFault || (io.fetch.ready && io.fetch.error)) { fault(1.U,ifPC) }
+          .elsewhen(mmu.accessFault || !firstOK || (io.fetch.ready && io.fetch.error)) { fault(1.U,ifPC) }
           .elsewhen(io.fetch.ready) {
             val first = io.fetch.read(15,0)
             when(state === split) {
@@ -204,7 +217,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
             }.elsewhen(pc(11,0) === 4094.U) {
               raw := first
               state := split
-            }.otherwise {
+            }.elsewhen(!bothOK) { fault(1.U,ifPC) }.otherwise {
               raw := io.fetch.read(31,0)
               state := execute
             }
@@ -251,7 +264,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   }
   when(state === memory && mmu.ready) {
     when(mmu.pageFault) { fault(Mux(store,15.U,13.U),addr) }
-      .elsewhen(mmu.accessFault || (isA && !inRam) || (io.mem.ready && io.mem.error)) {
+      .elsewhen(mmu.accessFault || !dataOK || (isA && !inRam) || (io.mem.ready && io.mem.error)) {
         fault(Mux(store,7.U,5.U),addr)
       }.elsewhen(io.mem.ready) {
         when(lr) {
@@ -295,6 +308,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "protected" => () => new SummitHart(Summit.bringup.copy(protectedMemory=true))
     case "hart" => () => new SummitHart()
     case "window" => () => new Window(Summit.eight)
     case "spatial" => () => new Spatial(Summit.spatial)

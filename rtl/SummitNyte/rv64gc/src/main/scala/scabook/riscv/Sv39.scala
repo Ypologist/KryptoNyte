@@ -36,6 +36,7 @@ class Sv39(p: Summit) extends Module {
     val status = Input(UInt(64.W))
     val satp = Input(UInt(64.W))
     val flush = Input(Bool())
+    val adUpdate = if (p.protectedMemory) Some(Input(Bool())) else None
     val mem = new MemoryPort
     val ready = Output(Bool())
     val pageFault = Output(Bool())
@@ -64,8 +65,10 @@ class Sv39(p: Summit) extends Module {
     val priv = Mux(io.mode === 0.U,user,!user || (io.status(18) && !io.exec))
     priv && Mux(io.exec,bits(3),Mux(io.store,bits(2),bits(1) || (io.status(19) && bits(3))))
   }
+  val needsUpdate = !pte(6) || (io.store && !pte(7))
+  val adFault = !io.adUpdate.getOrElse(true.B) && needsUpdate
   val invalid = !pte(0) || pte(63,54).orR || (!pte(1) && pte(2)) ||
-    Mux(leaf,badAlign || !permit(pte),level === 0.U || pte(7,6).orR || pte(4))
+    Mux(leaf,badAlign || adFault || !permit(pte),level === 0.U || pte(7,6).orR || pte(4))
   val updated = pte | Mux(io.store,"hc0".U,"h40".U)
   io.mem.valid := active
   io.mem.address := at

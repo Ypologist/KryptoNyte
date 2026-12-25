@@ -6,7 +6,7 @@ import chisel3.util._
 
 // One precise CSR boundary per hart. Interrupts are sampled between
 // instructions, never in the middle of a store or page-table update.
-class Privilege extends Module {
+class Privilege(protectedMemory: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val hart = Input(UInt(64.W))
     val time = Input(UInt(64.W))
@@ -28,6 +28,8 @@ class Privilege extends Module {
     val vector = Output(UInt(64.W))
     val epc = Output(UInt(64.W))
     val invalidate = Output(Bool())
+    val adUpdate = Output(Bool())
+    val protection = if (protectedMemory) Some(Output(new Protection)) else None
   })
   val mode = RegInit(3.U(2.W))
   val mstatus = RegInit(0.U(64.W))
@@ -110,7 +112,8 @@ class Privilege extends Module {
   rw(0x143,stval)
   entry(0x144,mip & mideleg)(v => mipSoft := modify(mipSoft,mideleg & 2.U,v))
   entry(0x180,satp)(v => when(v(63,60) === 0.U || v(63,60) === 8.U) {
-    satp := Mux(v(63),v,0.U)
+    // Match Spike readback of ASID/PPN for Bare (unspecified fields).
+    satp := (if (protectedMemory) v else Mux(v(63),v,0.U))
   })
   entry(0x300,status)(v => mstatus := (v & mMask) & Mux(v(12,11) === 2.U,~"h1800".U(64.W),~0.U(64.W)))
   view(0x301,misa)
@@ -119,7 +122,33 @@ class Privilege extends Module {
   entry(0x304,mie)(v => mie := v & "haaa".U)
   entry(0x305,mtvec)(v => mtvec := v & ~2.U(64.W))
   entry(0x306,mcounteren)(v => mcounteren := v & 7.U)
-  view(0x30a,0.U)
+  if (protectedMemory) {
+    val ad = RegInit(false.B)
+    entry(0x30a,ad << 61)(v => ad := v(61))
+    io.adUpdate := ad
+    val rules = RegInit(0.U.asTypeOf(new Protection))
+    io.protection.get := rules
+    for (g <- 0 until 2) {
+      entry(0x3a0 + g*2,Cat(rules.cfg.slice(g*8,g*8+8).reverse)) { value =>
+        for (j <- 0 until 8) {
+          val k = g*8+j
+          val b = value(j*8+7,j*8)
+          when(!rules.cfg(k)(7)) {
+            rules.cfg(k) := b & Mux(b(0),"h9f".U,"h9d".U)
+          }
+        }
+      }
+    }
+    for (k <- 0 until 16) {
+      val nextTOR = if (k==15) false.B else rules.cfg(k+1)(7) && rules.cfg(k+1)(4,3)===1.U
+      entry(0x3b0+k,rules.address(k)) { value =>
+        when(!rules.cfg(k)(7) && !nextTOR) { rules.address(k) := value(53,0) }
+      }
+    }
+  } else {
+    io.adUpdate := true.B
+    view(0x30a,0.U)
+  }
   entry(0x320,inhibit)(v => inhibit := v & 5.U)
   rw(0x340,mscratch)
   entry(0x341,mepc)(v => mepc := aligned(v))
