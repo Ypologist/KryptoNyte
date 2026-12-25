@@ -25,15 +25,34 @@ def run(task):
     dest.mkdir(exist_ok=True, parents=True)
     log = dest / "rtl.log"
     out = dest / "rtl.raw"
-    with out.open("wb") as f:
-        subprocess.run([sim.resolve(), "--bin", image, "--tohost", case["tohost"],
-                        "--log", log, "--max-cycles", case["limit"]], stdout=f, check=True)
+    command = [sim.resolve(), "--bin", image, "--tohost", case["tohost"],
+               "--log", log, "--max-cycles", case["limit"]]
+    if getattr(args, "compare", None):
+        # Compare every record without retaining another copy per design.
+        ref = args.compare.joinpath(*key, "rtl.raw")
+        if out.exists():
+            raise ValueError(f"choose an empty output directory for streaming {out}")
+        h, length = hashlib.sha256(), 0
+        with ref.open("rb") as archived, subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+            for chunk in iter(lambda: process.stdout.read(1 << 20), b""):
+                if archived.read(len(chunk)) != chunk:
+                    process.terminate()
+                    raise ValueError(f"{key} trace mismatch at block starting byte {length}")
+                h.update(chunk)
+                length += len(chunk)
+            if process.wait() or archived.read(1):
+                raise ValueError(f"{key} unsuccessful or short stream")
+        trace = h.hexdigest()
+    else:
+        with out.open("wb") as f:
+            subprocess.run(command, stdout=f, check=True)
+        length, trace = out.stat().st_size, digest(out)
     counts = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", log.read_text())}
     if (counts["result"] != int(case["expected"]) or counts["retired"] != int(case["retired"])
-            or out.stat().st_size != 28 * counts["retired"] or digest(out) != case["trace_sha256"]):
+            or length != 28 * counts["retired"] or trace != case["trace_sha256"]):
         raise ValueError(f"{key} mismatched output, length or full retirement trace")
     # Compare to the archive independently of the CSV identity check.
-    if digest(folder / "rtl.raw") != case["trace_sha256"]:
+    if not getattr(args, "compare", None) and digest(folder / "rtl.raw") != case["trace_sha256"]:
         raise ValueError(f"changed reference {key}")
     if (sum(counts[f"group{i}"] for i in range(5)) != counts["cycles"]
             or sum(i * counts[f"group{i}"] for i in range(5)) != counts["retired"]
@@ -53,6 +72,8 @@ if __name__ == "__main__":
     p.add_argument("output", type=Path)
     p.add_argument("simulators", type=Path, nargs="+")
     p.add_argument("-j", "--jobs", type=int, default=1)
+    p.add_argument("--compare", type=Path,
+                   help="compare to OPT/NAME/rtl.raw bytewise instead of storing a trace")
     args = p.parse_args()
     with args.manifest.open() as f:
         rows = list(csv.DictReader(f))
