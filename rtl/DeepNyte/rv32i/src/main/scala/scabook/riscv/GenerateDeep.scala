@@ -1,0 +1,102 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import scabook.multipliers.PipelinedMultiplier
+
+object DeepWindow {
+  val config = Window(width = 4, entries = 32, deep = true)
+  // The original ten-stage window can reserve nine four-writer
+  // packets before the first commit's old names are available again.
+  // Keep all eight existing ROB rows and both head snapshots.
+  val credit = config.copy(retimed = true, extraRegisters = 4)
+  // Eight ROB rows and two pre-dispatch reservation packets can
+  // occupy forty names. A further packet isolates coincident pressure.
+  val names72 = credit.copy(extraRegisters = 8)
+  val names76 = credit.copy(extraRegisters = 12)
+  // Four destinations per cycle for twelve cycles from reservation
+  // through delayed release. Keep the original eight four-slot rows.
+  val sustained = config.copy(retimed = true, drain = true, stream = true,
+    turnover = true, extraRegisters = 16)
+  def btb(size: Int): Window = sustained.copy(btbEntries = size)
+  val btbIf = btb(32).copy(classifyInFetch = true)
+  val ras = btbIf.copy(returnDepth = 8)
+  val stack = sustained.copy(returnDepth = 8)
+  val ahead = stack.copy(steer = true)
+  val relay = ahead.copy(relay = true)
+  val tag = relay.copy(tagMatch = true)
+  val tandem = tag.copy(routes = 32)
+  val scout = tag.copy(probeLoads = true)
+  val coupled = tandem.copy(probeLoads = true)
+  val tagWatch = tag.copy(observeBlocks = true)
+  val checkpoint = ahead.copy(checkpoint = true)
+  val prefix = checkpoint.copy(stagedCut = true)
+  val d7mul = config.copy(retimed = true, drain = true, multiply = Some { (a, b, fn) =>
+    val unit = Module(new PipelinedMultiplier)
+    unit.io.a := a
+    unit.io.b := b
+    unit.io.mulOp := fn
+    unit.io.result
+  })
+  val mul4 = config.copy(retimed = true, drain = true, laneStages = LaneMultiplier.stages,
+    multiply = Some { (a, b, fn) =>
+      val unit = Module(new LaneMultiplier)
+      unit.io.a := a
+      unit.io.b := b
+      unit.io.fn := fn
+      unit.io.result
+    })
+  // Arithmetic and bypass are identical to mul4. A guaranteed exchange
+  // covers a full ROB together with the rename and delayed-release groups.
+  val mulflow = mul4.copy(stream = true, turnover = true, extraRegisters = 16)
+  val muladd = mulflow.copy(compound = Some { (a, b, fn, addend) =>
+    val unit = Module(new LaneMultiplier(withAdd = true))
+    unit.io.a := a
+    unit.io.b := b
+    unit.io.fn := fn
+    unit.io.addend.get := addend
+    (unit.io.result, unit.io.sum.get)
+  })
+  // Match Flow32, including four spare rows of physical names.
+  val flow64 = mulflow.copy(entries = 64)
+  // Same compound datapath as muladd. Only the resident window grows.
+  val pair64 = muladd.copy(entries = 64)
+}
+
+object GenerateDeep extends App {
+  require(args.isEmpty || (args.length == 1 &&
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "muladd", "flow64", "pair64").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4, mulflow, muladd, flow64 or pair64")
+  val fuse = args.contains("fusion") || args.contains("fusion2")
+  val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("flow64")) DeepWindow.flow64
+    else if (args.contains("pair64")) DeepWindow.pair64
+    else if (args.contains("muladd")) DeepWindow.muladd
+    else if (args.contains("mulflow")) DeepWindow.mulflow
+    else if (args.contains("mul4")) DeepWindow.mul4
+    else if (args.contains("d7mul")) DeepWindow.d7mul
+    else if (args.contains("credit")) DeepWindow.credit
+    else if (args.contains("names72")) DeepWindow.names72
+    else if (args.contains("names76")) DeepWindow.names76
+    else if (args.contains("scout")) DeepWindow.scout
+    else if (args.contains("coupled")) DeepWindow.coupled
+    else if (args.contains("tandem")) DeepWindow.tandem
+    else if (args.contains("tagwatch")) DeepWindow.tagWatch
+    else if (args.contains("tag")) DeepWindow.tag
+    else if (args.contains("relay")) DeepWindow.relay
+    else if (args.contains("prefix")) DeepWindow.prefix
+    else if (args.contains("checkpoint")) DeepWindow.checkpoint
+    else if (args.contains("ahead")) DeepWindow.ahead
+    else if (args.contains("stack")) DeepWindow.stack
+    else if (args.contains("ras")) DeepWindow.ras
+    else if (args.contains("btbif")) DeepWindow.btbIf
+    else if (args.contains("sustained")) DeepWindow.sustained else DeepWindow.config.copy(retimed = args.nonEmpty,
+    drain = args.contains("drain") || args.contains("stream") || fuse || args.contains("indexed"), fusion = fuse,
+    splitTarget = args.contains("fusion2"), indexed = args.contains("indexed"),
+    stream = args.contains("stream"))
+  val out = args.headOption.map(n => s"generated/$n").getOrElse("generated")
+  _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
+    new RiscvSpeculative(config), args = Array("--target-dir", out),
+    firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
+      "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
+}

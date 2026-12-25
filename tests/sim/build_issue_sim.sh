@@ -2,15 +2,85 @@
 set -euo pipefail
 sim=$(cd "$(dirname "$0")" && pwd)
 width=${ISSUE_WIDTH:-2}
+name="issue${width}"
+rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
+flags="-DISSUE_WIDTH=$width"
+opt=()
 case "$width" in
+  pair32|quad32|quad64)
+    opt=(-MAKEFLAGS "OPT_FAST=-O3")
+    top=RiscvSpeculative
+    name=$width
+    lanes=4
+    if [[ $name == pair32 ]]; then lanes=2; fi
+    flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
+    rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
+    ;;
+  deep|retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|muladd|flow64|pair64)
+    opt=(-MAKEFLAGS "OPT_FAST=-O3")
+    top=RiscvSpeculative
+    name=$width
+    flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
+    rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
+    if [[ $name == pair64 || $name == muladd ]]; then flags+=" -DPRODUCT_PAIR"; fi
+    if [[ $name != deep ]]; then rtl+="/$name"; fi
+    if [[ $name == checkpoint || $name == prefix || $name == drain || $name == d7mul || $name == mul4 || $name == mulflow || $name == flow64 || $name == pair64 || $name == muladd || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == ras || $name == stack || $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
+    if [[ $name == checkpoint || $name == prefix ]]; then flags+=" -DD7_CHECKPOINT -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
+    if [[ $name == stack ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY"; fi
+    if [[ $name == ras ]]; then flags+=" -DD7_BTB -DD7_RAS"; fi
+    if [[ $name == btb || $name == btbif ]]; then flags+=" -DD7_BTB"; fi
+    if [[ $name == fusion || $name == fusion2 ]]; then flags+=" -DD7_FUSION"; fi
+    ;;
+  specu|unified|early|combined|balanced)
+    opt=(-MAKEFLAGS "OPT_FAST=-O3")
+    top=RiscvSpeculative
+    name=$width
+    flags="-DISSUE_WIDTH=2 -DSPECULATIVE"
+    rtl="$sim/../../rtl/SpecuNyte/rv32i/generated"
+    if [[ $name != specu ]]; then
+      flags+=" -DCONTROL"
+      if [[ $name != early ]]; then flags+=" -DUNIFIED"; fi
+      rtl+="/$name"
+    fi
+    ;;
+  ooo)
+    top=RiscvOutOfOrder
+    name=reorder
+    flags="-DISSUE_WIDTH=1 -DREORDER"
+    rtl="$sim/../../rtl/ReorderNyte/rv32i/generated"
+    ;;
+  cycle) top=RiscvCycle; flags="-DISSUE_WIDTH=1" ;;
+  staged) top=RiscvStagedIssue; flags="-DISSUE_WIDTH=1" ;;
   1) top=RiscvSingleIssue ;;
-  2) top=RiscvSuperscalar2Way ;;
+  2|3|4) top=RiscvSuperscalar${width}Way ;;
   *) echo "Invalid ISSUE_WIDTH" >&2; exit 1 ;;
 esac
-rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
-obj="$sim/build/issue${width}_obj"
+obj="$sim/build/${name}_obj"
 mkdir -p "$obj"
-verilator --cc --build -j 4 --top-module "$top" --prefix VScalar -I"$rtl" \
-  --Mdir "$obj" "$rtl/$top.sv" -CFLAGS "-std=c++17 -DISSUE_WIDTH=$width" \
+if [[ $name == tandem || $name == tagwatch || $name == scout || $name == coupled ]]; then
+  taps=(watchFront watchPush watchWrite watchPop watchReady)
+  if [[ $name == scout || $name == coupled ]]; then
+    taps+=(loadNames_watchLoad)
+    flags+=" -DD7_PROBE"
+  fi
+  {
+    echo '`verilator_config'
+    for tap in "${taps[@]}"; do
+      printf 'public_flat -module "RiscvSpeculative" -var "%s"\n' "$tap"
+    done
+  } > "$obj/block.vlt"
+  opt+=("$obj/block.vlt")
+  flags+=" -DD7_BLOCKS"
+fi
+if [[ $name == indexed ]]; then
+  # A single internal observation, with no changes to the mapped port list.
+  printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "indexedRetired"' > "$obj/indexed.vlt"
+  opt+=("$obj/indexed.vlt")
+  flags+=" -DD7_INDEXED"
+fi
+verilator --cc --build -j 4 "${opt[@]}" --top-module "$top" --prefix VScalar -I"$rtl" \
+  --Mdir "$obj" "$rtl/$top.sv" -CFLAGS "-std=c++17 $flags" \
   --exe "$sim/issue_sim.cpp" "$sim/elf_loader.cpp" "$sim/memory.cpp"
-cp "$obj/VScalar" "$sim/build/issue${width}_sim"
+cp "$obj/VScalar" "$obj/${name}_sim"
+mv "$obj/${name}_sim" "$sim/build/"
