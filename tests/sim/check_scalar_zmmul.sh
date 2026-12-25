@@ -16,6 +16,10 @@ for op in mul mulh mulhu mulhsu; do test -s "$suite/M/src/$op-01.S/dut/test.elf"
 : "${1:?select 1/2/3/4, staged, cycle, ooo, specu, quad32, tag, simul2, ...}"
 export ZMMUL=1
 for name in "$@"; do
+  case "$name" in
+    ''|*[!a-z0-9]*|d7mul|mul4|mulflow|muladd|flow64|pair64)
+      echo "Unsupported or already has products: $name" >&2; exit 2;;
+  esac
   out="tests/output/scalar-zmmul/$name"
   mkdir -p "$out"
   out=$(mktemp -d "$out/run.XXXXXXXX")
@@ -60,7 +64,6 @@ PYTHON
     unified|early|combined|balanced) project=SpecuNyte; task="Control $name"; base=$name;;
     pair32|quad32|quad64) project=QuadReorderNyte; task="Quad $name"; base=$name;;
     deep) project=DeepNyte; task=Deep; base=deep;;
-    *[!a-z0-9]*|d7mul|mul4|mulflow|muladd|flow64|pair64) echo "Unsupported or already has products: $name" >&2; exit 2;;
     *) project=DeepNyte; task="Deep $name"; base=$name;;
   esac
   (cd "rtl/$project/rv32i" && sbt "runMain scabook.riscv.Generate$task zmmul")
