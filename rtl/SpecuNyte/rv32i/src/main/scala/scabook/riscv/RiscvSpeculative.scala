@@ -24,7 +24,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   storeLookup: Boolean = false, paceLoads: Boolean = false,
                   fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1,
                   balanceStores: Boolean = false, finishStores: Boolean = false,
-                  dispatchReady: Boolean = false) {
+                  dispatchReady: Boolean = false, holdPulse: Boolean = false) {
+  require(!holdPulse || (fastInteger && finishStores && !dispatchReady))
   require(!dispatchReady || (fastInteger && finishStores))
   require(!finishStores || balanceStores)
   require(!balanceStores || storeDepth > 0)
@@ -1540,6 +1541,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val selectedLink = compound.map(_ => Wire(lanesOf(Bool())))
   val storeParts = if (splitStores) Some(Wire(lanesOf(Vec(2, UInt(rows.W))))) else None
   val partialGrant = if (splitStores) Some(Wire(lanesOf(UInt(rows.W)))) else None
+  // Pulse64 preclassifies the short result at insertion. A zero tag
+  // never names a physical destination. Products, loads (including
+  // denied reads), store fragments and empty grants advertise zero.
+  val shortName = if (holdPulse) Some(Reg(Vec(width, Vec(rows, UInt(tagBits.W))))) else None
+  val pulse = if (holdPulse) Some(RegInit(VecInit(lanes.map(_ => 0.U(tagBits.W))))) else None
   val loadRows = if (paceLoads) Some(Wire(lanesOf(UInt(rows.W)))) else None
   val productRows = if (localProducts) Some(Wire(lanesOf(UInt(rows.W)))) else None
   def advanceValid(en: Bool): Bool = RegNext(en && !cleanup, false.B)
@@ -1552,6 +1558,12 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val put = Wire(new Scheduled(p))
     put.u := dispatch(i)
     put.row := tail
+    shortName.foreach { names =>
+      val op = put.u.decoded.op
+      when(insert) {
+        names(i)(tail) := Mux(op.writes && !op.c.memRead && !isProduct(op.inst), put.u.dest, 0.U)
+      }
+    }
     put.origin.foreach(_ := i.U)
     put.precedingStore := previous
     put.fragment.foreach(_ := 0.U)
@@ -1625,11 +1637,17 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
           // Its allocation is already reflected in busy. Sample the new
           // tag, never the previous occupant's. A stall cannot fabricate
           // an arrival and a squash clears pending before it can issue.
-          val first = if (dispatchReady)
-            RegNext(Mux(insert && available(incoming), UIntToOH(tail, rows), 0.U), 0.U(rows.W))
-          else 0.U(rows.W)
-          known | first | bits(tags.map(t => !t.orR || lanes.map(j =>
-            relayValid.get(j) && relayTags.get(j) === t).reduce(_ || _)))
+          def promised(t: UInt): Bool = if (holdPulse)
+            pulse.get.map(_ === t).reduce(_ || _)
+          else lanes.map(j => relayValid.get(j) && relayTags.get(j) === t).reduce(_ || _)
+          // Launch64 samples every new source. Pulse64 bridges only a
+          // short producer broadcast coinciding with this insertion.
+          // Ordinary names still wait for the sampled scoreboard.
+          val first = if (dispatchReady || holdPulse) {
+            val hit = if (holdPulse) incoming.orR && promised(incoming) else available(incoming)
+            RegNext(Mux(insert && hit, UIntToOH(tail, rows), 0.U), 0.U(rows.W))
+          } else 0.U(rows.W)
+          known | first | bits(tags.map(t => !t.orR || promised(t)))
         }
         pending(i) & sourceMask(srcA, put.u.a) & sourceMask(srcB, put.u.b)
       }
@@ -1712,6 +1730,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       } else if (paceLoads) {
         issue(i) := fragment.orR || (ready(i).orR && !cleanup && (loadGrant.get(i) || !(one & loadRows.get(i)).orR))
       } else issue(i) := (ready(i).orR && !(if (checkpoint) flush else cleanup)) || coupled
+      pulse.foreach { tags =>
+        // Nonzero names belong only to uncontested fixed-latency ALU
+        // producers. The full RR decode checks that invariant below.
+        tags(i) := Mux(cleanup, 0.U, Mux1H(one, shortName.get(i)))
+      }
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       partialGrant.foreach(_(i) := fragment)
       scheduled(i).fragment.foreach(_ := bits(halves.get.map(mask => (fragment & mask).orR)))
@@ -1918,6 +1941,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         // Relay's data network but never its short integer promise.
         val fixed = producer.decoded.op.writes && !producer.decoded.op.c.memRead &&
           (if (localProducts) !isProduct(producer.decoded.op.inst) else true.B)
+        pulse.foreach { tags =>
+          assert(tags(i) === Mux(validProducer && fixed, producer.dest, 0.U))
+        }
         relayTags.foreach(_(i) := producer.dest)
         relayValid.foreach(_(i) := validProducer && fixed)
         if (!localProducts) announce.get(i) := bit(producer.dest, validProducer && fixed && !cleanup)

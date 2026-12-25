@@ -29,3 +29,16 @@ class Launch64CapacitySpec extends WindowCapacityChecks(DeepWindow.launch64)
 class Launch64ProductSpec extends ProductPrecisionChecks(DeepWindow.launch64)
 class Launch64RowSpec extends ProductRowPrecisionChecks(DeepWindow.launch64)
 class Launch64PrivateSpec extends PrivateChecks(DeepWindow.launch64)
+
+class Pulse64Spec extends WindowChecks(DeepWindow.pulse64)
+class Pulse64CapacitySpec extends WindowCapacityChecks(DeepWindow.pulse64)
+class Pulse64ProductSpec extends ProductPrecisionChecks(DeepWindow.pulse64)
+class Pulse64RowSpec extends ProductRowPrecisionChecks(DeepWindow.pulse64)
+class Pulse64PrivateSpec extends PrivateChecks(DeepWindow.pulse64)
+
+class Pulse64SettingsSpec extends AnyFlatSpec {
+  it should "extend only the short result broadcast on the cumulative configuration" in {
+    assert(DeepWindow.pulse64 == DeepWindow.carry64.copy(holdPulse = true))
+    assert(DeepWindow.launch64 == DeepWindow.carry64.copy(dispatchReady = true))
+  }
+}
