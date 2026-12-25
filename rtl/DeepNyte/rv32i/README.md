@@ -1,5 +1,7 @@
 # DeepNyte RV32I
 
+For the optional RV32I + Zmmul load/store experiments, see [Rapid, Swift and Paced](../../../tests/sim/issue_study/lsu/README.md).
+
 For the optional Flow32 F/D design, see [DeepNyteFp and its checks](../../../tests/sim/deepfp/README.md).
 
 For the optional single shared product pipeline see the [D7 Zmmul experiment](../../../physical_design/asap7/D7MUL.md).
