@@ -64,6 +64,9 @@ int main(int argc, char** argv) try {
       execution << "cycle rows pending issue_mask issue_pcs allocated freed bypass mem forwarded redirect retire_pcs";
 #ifdef D7_AHEAD
       execution << " fetch_pc parked reused";
+#ifdef D7_CHECKPOINT
+      execution << " repair repaired_miss surviving";
+#endif
 #endif
       execution << '\n';
 #else
@@ -166,6 +169,9 @@ int main(int argc, char** argv) try {
 #endif
 #ifdef D7_BTB
 #ifdef D7_AHEAD
+#ifdef D7_CHECKPOINT
+  uint64_t repairs = 0, repairedMisses = 0, late = 0;
+#endif
   uint64_t parkedCycles = 0, correctFetch = 0, wrongFetch = 0, branchLanes[5]{};
 #endif
   uint64_t indirects = 0, targetHits = 0, wrongTargets = 0, indirectMiss = 0, branchMiss = 0;
@@ -270,7 +276,18 @@ int main(int argc, char** argv) try {
 #endif
     // With registered recovery the last retiree on the preceding edge
     // identifies the branch. No younger lane can retire with a miss.
+#ifdef D7_CHECKPOINT
+    const bool atCleanup = cpu.events_redirect && !cpu.events_repair;
+    repairs += cpu.events_repair;
+    repairedMisses += cpu.events_repairedMiss;
+    late += atCleanup;
+    // Only conditional branches take the checkpoint path. A younger
+    // repair can be canceled. Count its direction miss only at commit.
+    branchMiss += cpu.events_repairedMiss;
+    if (atCleanup) {
+#else
     if (cpu.events_redirect) {
+#endif
       if (previousOp == 0x67) ++indirectMiss;
       else if (previousOp == 0x63) ++branchMiss;
       else throw std::runtime_error("unexpected redirect class");
@@ -303,6 +320,9 @@ int main(int argc, char** argv) try {
     if (cpu.control_imbalanced && !cpu.control_sameBank)
       throw std::runtime_error("idle issue port with two eligible operations");
 #endif
+#elif defined(D7_CHECKPOINT)
+    if (cpu.events_repairedMiss) recovering = cycle;
+    if (atCleanup) recovering = cycle - 1;
 #elif defined(REGISTERED_RECOVERY)
     // Cleanup redirects fetch one cycle after the branch retired. Include
     // that empty cycle in the retirement-to-retirement bubble count.
@@ -333,6 +353,10 @@ int main(int argc, char** argv) try {
 #ifdef D7_AHEAD
       execution << ' ' << std::hex << cpu.io_fetchPc << std::dec << ' '
                 << unsigned(cpu.events_earlyParked) << ' ' << unsigned(cpu.events_earlyUsed);
+#ifdef D7_CHECKPOINT
+      execution << ' ' << unsigned(cpu.events_repair) << ' ' << unsigned(cpu.events_repairedMiss)
+                << ' ' << unsigned(cpu.events_surviving);
+#endif
 #endif
       execution << '\n';
     }
@@ -487,10 +511,20 @@ int main(int argc, char** argv) try {
           << " earlyWrong=" << wrongFetch << ' ';
       for (unsigned i = 0; i < 5; ++i) out << "controlIssue" << i << '=' << branchLanes[i] << ' ';
 #endif
+#ifdef D7_CHECKPOINT
+      if (repairedMisses > repairs || repairs + late != blocks[7] ||
+          repairedMisses + late != recoveries)
+        throw std::runtime_error("checkpoint event conservation");
+      out << "repairs=" << repairs << " repairedMisses=" << repairedMisses
+          << " late=" << late << " retiredMisses=" << (repairedMisses + late) << ' ';
+      const auto expectedMisses = repairedMisses + late;
+#else
+      const auto expectedMisses = blocks[7];
+#endif
       if (wrongTargets > targetHits || targetHits + rasHit > indirects ||
           rasWrong > rasHit || returnHits + rasHit > returns ||
           indirectMiss != indirects - targetHits + wrongTargets - rasHit + rasWrong ||
-          indirectMiss + branchMiss != blocks[7])
+          indirectMiss + branchMiss != expectedMisses)
         throw std::runtime_error("BTB event conservation");
 #ifdef D7_RAS
       out << "rasHit=" << rasHit << " rasWrong=" << rasWrong << ' ';

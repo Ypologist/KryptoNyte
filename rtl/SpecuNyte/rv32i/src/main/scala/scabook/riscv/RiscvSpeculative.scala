@@ -15,13 +15,16 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   turnover: Boolean = false, btbEntries: Int = 0,
                   classifyInFetch: Boolean = false, returnDepth: Int = 0, steer: Boolean = false,
                   relay: Boolean = false, tagMatch: Boolean = false,
-                  routes: Int = 0, probeLoads: Boolean = false, observeBlocks: Boolean = false) {
+                  routes: Int = 0, probeLoads: Boolean = false, observeBlocks: Boolean = false,
+                  checkpoint: Boolean = false) {
   require(routes == 0 || (isPow2(routes) && routes >= 4 && routes <= 128))
   val blockStudy = routes > 0 || probeLoads || observeBlocks
   require(!blockStudy || (tagMatch && width == 4 && drain && entries == 32),
     "The packet study uses Tag, four-word fetch and three-bit observer row indices")
   require(!tagMatch || relay, "The registered tag match feeds the Relay operand network")
   require(!relay || steer, "Relay changes only the Ahead fixed-latency ALU path")
+  require(!checkpoint || steer, "Checkpointed conditional recovery starts from Ahead")
+  require(!(checkpoint && relay), "Relay and checkpoint recovery are separate experiments")
   require(returnDepth == 0 || (turnover && returnDepth >= 2 && returnDepth <= 32))
   val stackOnly = returnDepth > 0 && btbEntries == 0
   require(!steer || stackOnly, "Isolate early fetch on the D7 return-stack control")
@@ -135,6 +138,9 @@ class Events(p: Window) extends Bundle {
   val redirect = Bool()
   val predictedTaken = UInt(3.W)
   // Attribute hits at acceptance. A stale target counts in both totals.
+  val repair = if (p.checkpoint) Some(Bool()) else None
+  val repairedMiss = if (p.checkpoint) Some(Bool()) else None
+  val surviving = if (p.checkpoint) Some(UInt((p.slotBits + 1).W)) else None
   val earlyParked = if (p.steer) Some(Bool()) else None
   val earlyUsed = if (p.steer) Some(Bool()) else None
   val rasHit = if (p.returnDepth > 0) Some(Bool()) else None
@@ -340,13 +346,18 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // pop samples a different row, whose lane numbers start afresh.
   // Blocked transfers retain the same address, data and tag. A miss
   // invalidates even a prefetched successor, then the cleanup sample.
+  // A row snapshot sampled on a repair edge must already exclude
+  // discarded lanes, including the same-row suffix of the branch.
+  val sampleKeep = if (checkpoint) Some(Wire(lanesOf(Bool()))) else None
+  val repaired = if (checkpoint) Some(RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))) else None
   val active = if (drain) {
     val discard = if (turnover) RegNext((pop && !promised) || cleanup, true.B)
                   else if (stream) cleanup || RegNext(cleanup, true.B)
                   else RegNext(pop || cleanup, true.B)
     val sampledRow = if (stream) Some(RegNext(sampleRow)) else None
     lanes.map { i =>
-      val sampled = RegNext(live(i)(sampleRow), false.B)
+      val validEntry = if (checkpoint) live(i)(sampleRow) && sampleKeep.get(i) else false.B
+      val sampled = RegNext(if (checkpoint) validEntry else live(i)(sampleRow), false.B)
       val same = if (stream) !lookAhead else true.B
       val consumed = if (stream) RegNext((accept(i) || fault(i)) && same, false.B)
                      else RegNext(accept(i) || fault(i), false.B)
@@ -480,7 +491,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     }
   } else pop := count =/= 0.U && prefix
   if (drain) {
-    recovering.get := miss.asUInt.orR
+    if (checkpoint) {
+      // A repaired miss still counts and trains on its actual retirement.
+      // It must not wipe out the corrected path for a second time.
+      val already = lanes.map(i => miss(i) && repaired.get(i)(head)).reduce(_ || _)
+      events.repairedMiss.get := already
+      recovering.get := miss.asUInt.orR && !already
+      assert(PopCount(miss) <= 1.U)
+    } else recovering.get := miss.asUInt.orR
     stopping.get := fault.asUInt.orR
     when(stopping.get) { halted := true.B }
     when(cleanup) {
@@ -497,7 +515,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val flush = fullFlush || repair
   val restart = Mux1H(miss, bank.map(b =>
     Mux(b.result.taken, b.result.target, b.result.pc + 4.U)))
-  val recoveryPc = if (early) correctedPc else if (drain) RegNext(restart) else restart
+  val recoveryPc = if (checkpoint) Mux(repair, correctedPc, RegNext(restart))
+    else if (early) correctedPc else if (drain) RegNext(restart) else restart
+  val restore = if (checkpoint) RegNext(repair, false.B) && !cleanup else false.B
+  val restoreNames = if (checkpoint) Some(Wire(UInt(phys.W))) else None
+  val restoreCount = if (checkpoint) Some(Wire(UInt((slotBits + 1).W))) else None
 
   // An execution redirect truncates a circular prefix, including the
   // redirecting instruction. A fault at the head always wins.
@@ -506,7 +528,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val prefixKeep = if (balanced) Some(Wire(UInt(entries.W))) else None
   def retain(tag: UInt): Bool =
     if (balanced) !fullFlush && (!repair || prefixKeep.get(tag))
-    else if (early) !fullFlush && (!repair || age(tag) <= age(cut)) else !fullFlush
+    else if (early || checkpoint) !fullFlush && (!repair || age(tag) <= age(cut)) else !fullFlush
   val keep = lanes.map(i => bits(rowsRange.map(r => retain(slot(r.U(rowBits.W), i)))))
   val released = oldNames.reduce(_ | _)
   val usedNext = (used | newNames.reduce(_ | _)) & ~released
@@ -546,10 +568,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val credits = RegInit(capacity.U(log2Ceil(capacity + 1).W))
     val requested = PopCount(lanes.map(i => dMask(i) && d(i).op.writes))
     val debit = running.getOrElse(!blockedRob && credits >= width.U && !halted)
-    val taken = Mux(debit, requested, 0.U)
+    val take = if (checkpoint) debit && !repair else debit
+    val taken = Mux(take, requested, 0.U)
     val returnedNow = if (drain) RegNext(returned, 0.U) else returned
     val next = credits + returnedNow - taken
     credits := Mux(fullFlush, capacity.U, next)
+    // Rebuild from the live post-cut writers before this edge's commits.
+    // Their returned names and credits will both arrive next cycle.
+    if (checkpoint) when(restore) { credits := capacity.U - restoreCount.get }
     shortage.foreach(_ := next < width.U)
     assert(credits === PopCount(free) && returned === PopCount(released))
     credits
@@ -567,6 +593,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val destinations = if (steer) Some(Wire(lanesOf(UInt(32.W)))) else None
   val parked = if (steer) RegInit(false.B) else false.B
   val sampleFetch = if (steer) advance || parked else advance
+  val correctRows = if (checkpoint) Some(Wire(lanesOf(UInt(rowBits.W)))) else None
+  val correctStore = if (checkpoint) Some(Wire(lanesOf(UInt(slotBits.W)))) else None
+  val conditional = if (checkpoint) Some(Wire(lanesOf(Bool()))) else None
+  val storeAtCut = if (checkpoint) Some(Wire(UInt(slotBits.W))) else None
   // Four serial priority encoders put physical allocation on the critical
   // path. DeepNyte reserves four candidates before the map lookup. Parallel
   // prefix scans find the first two set bits from either end of the list.
@@ -626,6 +656,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val nextDecode = Mux(advance, fMask(0), dMask.orR)
     val stall = (nextFull && nextDispatch && !nextPromise) || (nextDecode && shortage.get)
     running.get := !halted && !stopping.get && (cleanup || !stall)
+    if (checkpoint) when(repair) { running.get := true.B }
   }
 
   // The speculative top can guide a short subroutine before its call
@@ -901,8 +932,25 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // Retirement still chooses the unique oldest correction. On a mismatch
     // its PC takes the normal cold path. An older trap never admits a word.
     val select = PriorityEncoderOH(wbCorrection.get.asUInt)
-    val launch = select.orR && !parked
+    // Do not signal a younger repair on the same edge as an older
+    // trap or an unhandled retiring miss. Cleanup follows on the next edge.
+    val olderStop = if (checkpoint)
+      fault.asUInt.orR || (miss.asUInt.orR && !events.repairedMiss.get) else false.B
+    val launch = select.orR && !parked && !olderStop
     val reuse = commitRedirect && parked && pc === recoveryPc
+    if (checkpoint) {
+      // The branch completed on the preceding edge. The retirement
+      // snapshot cannot have consumed it yet. Use one unambiguous WB
+      // request. Simultaneous corrections, a second hint during restore,
+      // and indirect misses retain the ordered fallback from Ahead.
+      val requests = wbCorrection.get.asUInt
+      repair := launch && !cleanup && !restore && PopCount(requests) === 1.U &&
+        (requests & conditional.get.asUInt).orR
+      cut := Cat(Mux1H(select, correctRows.get), OHToUInt(select))
+      correctedPc := Mux1H(select, destinations.get)
+      storeAtCut.get := Mux1H(select, correctStore.get)
+      events.repair.get := repair
+    }
     events.earlyParked.get := parked
     events.earlyUsed.get := reuse
     when(launch && !flush) {
@@ -951,6 +999,18 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val rowsUsed = Reg(Vec(rows, Bool()))
     when(push) { rowsUsed(tail) := held }
     rowsUsed
+  }
+
+  if (checkpoint) {
+    // A conditional never changes link history. An earlier predicted
+    // transfer would have ended this packet. Restore the stack as it
+    // stood on entry, even when a later slot predicted a call or return.
+    val history = stack.get._2
+    val before = RegEnable(RegEnable(RegEnable(history, advance), advance), advance)
+    val checkpoints = Mem(rows, new ReturnState(returnDepth))
+    when(push) { checkpoints(tail) := before }
+    val saved = RegEnable(checkpoints(cut(slotBits-1, log2Ceil(width))), repair)
+    when(restore) { history := saved }
   }
 
   // Only one predicted transfer can survive packet truncation. Save the
@@ -1133,10 +1193,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     }
     for (i <- lanes) {
       val one = select(ready(i))
-      issue(i) := ready(i).orR && !cleanup
+      issue(i) := ready(i).orR && !(if (checkpoint) flush else cleanup)
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       skipped(i) := issue(i) && one =/= select(pending(i))
-      granted(i) := one
+      granted(i) := (if (checkpoint) Mux(repair, 0.U, one) else one)
       when(issue(i)) {
         assert(PopCount(one) === 1.U && scheduled(i).row === oldest(ready(i), head))
       }
@@ -1222,6 +1282,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       // Original D7 advertises at EX1. Relay uses grant. Tag moves
       // the scoreboard update to read and supplies the parallel match.
       val op = x.u.decoded.op
+      val survives = if (checkpoint) retain(location(x, i)) else true.B
       if (relay) {
         val producer = if (tagMatch) read.u else scheduled(i).u
         val validProducer = if (tagMatch) reading else issue(i)
@@ -1230,11 +1291,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         relayValid.foreach(_(i) := validProducer && fixed)
         announce.get(i) := bit(producer.dest, validProducer && fixed && !cleanup)
       } else {
-        announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead && !cleanup)
+        announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead &&
+          (if (checkpoint) survives else !cleanup))
       }
       val partial = RegNext(SlicedExecute.start(op, a, b))
       val atFinish = RegNext(x)
-      val valid = RegNext(executing && !cleanup, false.B)
+      val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
       (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
     } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed))
     if (balanced) {
@@ -1420,6 +1482,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       val correction = wbLive(i) && r.cause === Cause.none && entry.miss
       wbCorrection.get(i) := RegNext(correction, false.B)
       destinations.get(i) := RegNext(Mux(r.taken, r.target, r.pc + 4.U))
+      if (checkpoint) {
+        conditional.get(i) := RegNext(r.inst(6, 0) === RiscvOpcodes.BRANCH)
+        correctRows.get(i) := RegNext(w.row)
+        correctStore.get(i) := RegNext(w.precedingStore)
+      }
     }
     entry.foldedLink.foreach(_ := false.B)
     entry.forwarded := hit
@@ -1483,14 +1550,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val data = results.map(_.data).toSeq :+ RegNext(loadValue)
     // Unresolved promises are canceled by cleanup. Check the exact mask
     // at WB, including simultaneous four-lane writes and back-to-back WAWs.
-    val due = if (relay) {
-      val stages = if (tagMatch) 2 else 3
-      (1 to stages).foldLeft(announce.get.asUInt) { (mask, _) =>
-        RegNext(Mux(cleanup, 0.U, mask), 0.U)
+    if (checkpoint) {
+      // A correction can cancel a promise in EX2 or at WB. Check the
+      // entire original physical mask for every surviving writer.
+      for (i <- lanes) {
+        val due = RegNext(announce.get(i), 0.U(phys.W))
+        val expected = RegNext(Mux(retain(location(ex(i), i)), due, 0.U), 0.U(phys.W))
+        assert(woken(i) === Mux(retain(location(atWb(i), i)), expected, 0.U))
       }
-    } else RegNext(announce.get.asUInt, 0.U)
-    val expected = RegNext(Mux(cleanup, 0.U, due), 0.U)
-    when(!cleanup) { assert(expected === woken.asUInt) }
+    } else {
+      val due = if (relay) {
+        val stages = if (tagMatch) 2 else 3
+        (1 to stages).foldLeft(announce.get.asUInt) { (mask, _) =>
+          RegNext(Mux(cleanup, 0.U, mask), 0.U)
+        }
+      } else RegNext(announce.get.asUInt, 0.U)
+      val expected = RegNext(Mux(cleanup, 0.U, due), 0.U)
+      when(!cleanup) { assert(expected === woken.asUInt) }
+    }
     for (q <- 1 until phys) {
       val writers = enables.map(_(q))
       assert(PopCount(writers) <= 1.U)
@@ -1522,6 +1599,63 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     tail := 0.U
     count := 0.U
     lastStore := 0.U
+  }
+
+  if (checkpoint) {
+    // One post-rename map per row. Undo only writers *after* the cut
+    // in descending lane order. For a repeated rd the earliest killed
+    // writer holds the physical name that should survive.
+    val maps = Mem(rows, Vec(32, UInt(tagBits.W)))
+    val undo = Mem(rows, Vec(width - 1, UInt((5 + tagBits).W)))
+    val names = Reg(Vec(rows, lanesOf(UInt(tagBits.W))))
+    when(push) {
+      maps(tail) := speculative
+      undo(tail) := VecInit(lanes.tail.map { i =>
+        val u = dispatch(i)
+        Cat(Mux(dispatchMask(i) && u.decoded.op.writes, u.decoded.op.dec.rd, 0.U), u.old)
+      })
+      names(tail) := VecInit(dispatch.map(_.dest))
+    }
+    val row = cut(slotBits-1, log2Ceil(width))
+    val lane = cut(log2Ceil(width)-1, 0)
+    val recoverMap = RegEnable(maps(row), repair)
+    val recoverUndo = RegEnable(undo(row), repair)
+    val recoverLane = RegEnable(lane, repair)
+    for (i <- lanes) {
+      sampleKeep.get(i) := keep(i)(sampleRow)
+      val replace = Mux(push, UIntToOH(tail, rows), 0.U)
+      val mark = Mux(repair && lane === i.U, UIntToOH(row, rows), 0.U)
+      repaired.get(i) := (repaired.get(i) & keep(i) & ~replace) | mark
+    }
+    when(repair) {
+      assert(!push && !issue.asUInt.orR && (row - head) < count)
+      assert(live(lane)(row) && complete(lane)(row) && !pending(lane)(row))
+      assert(!accept(lane) || row =/= head)
+      tail := row + 1.U
+      count := ((row - head) +& 1.U) - pop.asUInt
+      lastStore := storeAtCut.get
+    }
+    // On the next edge the killed suffix and retiring older prefix
+    // have left live. Fold the survivors into current committed ownership.
+    // A free-list snapshot from dispatch would lose intervening releases.
+    val writers = for (r <- rowsRange; i <- lanes) yield
+      live(i)(r) && names(r)(i) =/= 0.U
+    restoreCount.get := PopCount(writers)
+    events.surviving.get := restoreCount.get
+    restoreNames.get := (for (r <- rowsRange; i <- lanes) yield
+      bit(names(r)(i), live(i)(r) && names(r)(i) =/= 0.U)).reduce(_ | _)
+    when(restore) {
+      assert(!push && !allocated.orR && !fMask.orR && !dMask.orR && !renameMask.orR)
+      assert((used & restoreNames.get) === 0.U && PopCount(restoreNames.get) === restoreCount.get)
+      speculative := recoverMap
+      for (i <- lanes.tail.reverse) {
+        val entry = recoverUndo(i-1)
+        val rd = entry(tagBits+4, tagBits)
+        when(i.U > recoverLane && rd =/= 0.U) { speculative(rd) := entry(tagBits-1, 0) }
+      }
+      free := ~(used | restoreNames.get)
+      busy := busy & ~wake & restoreNames.get
+    }
   }
 
   if (early) {

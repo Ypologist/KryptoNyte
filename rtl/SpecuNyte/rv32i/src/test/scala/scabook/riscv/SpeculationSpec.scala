@@ -131,6 +131,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           outstanding += allocated - value(e.freed)
           assert(outstanding >= 0)
           val redirect = high(e.redirect)
+          val cutBack = e.repair.exists(x => high(x))
           val reusedFetch = e.earlyUsed.exists(x => high(x))
           assert(!reusedFetch || redirect)
           if (width == 2 && value(e.issueMask) == 3)
@@ -159,7 +160,8 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           }
           dut.clock.step()
           if (redirect) {
-            val retained = if (config.early) occupiedNames else 0L
+            val retained = if (cutBack) value(e.surviving.get)
+                           else if (config.early) occupiedNames else 0L
             assert(retained >= 0 && retained <= outstanding)
             outstanding = retained
             // A reused packet was already on the port at cleanup.
@@ -238,7 +240,10 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         // would take the wrong path if allowed to retire during cleanup.
         val partialFault = run(Seq(0x00700113L, load, 0x00000663L, store, illegal, stop),
           1, 5, 0, errorAt = 0, requestDelay = 9)
-        assert(partialFault.writes == Vector(2 -> 7L) && partialFault.redirects.isEmpty)
+        // With checkpoints the target can execute while the load
+        // waits. Its effects still lose to the delayed load fault.
+        assert(partialFault.writes == Vector(2 -> 7L))
+        assert(partialFault.redirects == (if (config.checkpoint) Vector(5) else Vector.empty))
         assert(partialFault.requests == Vector(0L -> 0L) && partialFault.stores.isEmpty)
 
         // Three head wraps. Each WAW supersedes a still-live name.

@@ -88,3 +88,7 @@ class CoupledConfigSpec extends org.scalatest.flatspec.AnyFlatSpec {
     assertThrows[IllegalArgumentException](DeepWindow.relay.copy(probeLoads = true))
   }
 }
+
+class CheckpointSpec extends WindowChecks(DeepWindow.checkpoint)
+class CheckpointRowSpec extends RowPrecisionChecks(DeepWindow.checkpoint)
+class CheckpointReturnSpec extends ReturnChecks(DeepWindow.checkpoint)
