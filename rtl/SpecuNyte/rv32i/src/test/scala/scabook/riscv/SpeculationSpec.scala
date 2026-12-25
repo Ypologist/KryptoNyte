@@ -76,6 +76,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         val issuePairs = ArrayBuffer.empty[(Int, Int)]
         val readyOrder = ArrayBuffer.empty[Int]
 
+        dut.permitPrivate.foreach(_.poke(false.B))
         io.byteWindow.poke(false.B)
         dut.reset.poke(true.B)
         dut.clock.step(2)
@@ -303,12 +304,19 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
       assert(overlap.writes == Vector(1 -> 41L, 2 -> 7L, 3 -> 42L, 1 -> 9L, 4 -> 10L))
       assert(overlap.requests.map(_._1) == Vector(0L))
 
-      // Hold both inputs until the same physical producer wakes. A stale
-      // scratchpad response of 41 must never replace the signed byte -4.
+      // Hold both inputs until the same physical producer wakes.
+      // The original RAM contract allows a same-row bypass. On the
+      // private-load variants this address is outside private RAM.
+      // The device read returns 41, independently of the previous store.
       val forwarded = run(Seq(0xffc00093L, 0x13L, 0x13L, 0x13L,
         0x0010a023L, 0x00008103L, 0x00110193L, stop), 7, 3, base + 28, requestDelay = 5)
-      assert(forwarded.requests == Vector(0xfffffffcL -> 15L))
-      assert(forwarded.writes.takeRight(2) == Vector(2 -> 0xfffffffcL, 3 -> 0xfffffffdL))
+      if (config.privateLoads) {
+        assert(forwarded.requests == Vector(0xfffffffcL -> 15L, 0xfffffffcL -> 0L))
+        assert(forwarded.writes.takeRight(2) == Vector(2 -> 41L, 3 -> 42L))
+      } else {
+        assert(forwarded.requests == Vector(0xfffffffcL -> 15L))
+        assert(forwarded.writes.takeRight(2) == Vector(2 -> 0xfffffffcL, 3 -> 0xfffffffdL))
+      }
 
       // A partial store cannot supply a wider load, even at the same address.
       val partial = run(Seq(0x00000023L, load, stop), 2, 3, base + 8, requestDelay = 2)

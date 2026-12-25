@@ -6,7 +6,7 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
-  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|muladd|flow64|pair64)
+  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|rapid|swift|paced|muladd|flow64|pair64)
     model=DeepNyte
     processor=$name
     width=4
@@ -53,7 +53,7 @@ while IFS= read -r elf; do
   python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$dut/test.elf"
 done < <(find "$suite" -path '*/dut/test.elf' | sort)
 expected=40
-if [[ $name == d7mul || $name == mul4 || $name == mulflow || $name == flow64 || $name == pair64 || $name == muladd ]]; then
+if [[ $name == d7mul || $name == mul4 || $name == mulflow || $name == rapid || $name == swift || $name == paced || $name == flow64 || $name == pair64 || $name == muladd ]]; then
   expected=44
   for op in mul mulh mulhsu mulhu; do
     [[ $(find "$suite" -iname "*$op-*.S" -type d | wc -l) == 1 ]]
@@ -80,15 +80,21 @@ for fixture in "${fixtures[@]}"; do
   done
 done
 # Require real OoO grants, retirement-width saturation, rename reuse and
-# recovery. The signature alone cannot prove the store bypass was used.
-awk -v width="$width" 'NR>1 {
+# recovery. In the first delayed alias pair the older store holds the
+# port. The private-load variants must retry the load in order instead
+# of relying on the legacy unqualified, same-row store bypass.
+private=0
+case "$name" in rapid|swift|paced) private=1;; esac
+awk -v width="$width" -v private="$private" 'NR>1 {
   if ($4 == 2^width - 1) full++
   if ($2 && $8) bypass++
   if ($10) hits++
+  if ($9 == "ack" && $12 ~ /80000014,/) ordered++
   alloc += $6
   if ($11) redirects++
   if (split($12,pcs,",") == width+1) wide++
-} END {exit !(alloc > 128 && full && wide && bypass && redirects && hits)}' "$out/speculation.6.exec"
+} END {exit !(alloc > 128 && full && wide && bypass && redirects &&
+              (private ? (!hits && ordered == 1) : hits))}' "$out/speculation.6.exec"
 if [[ $model == SpecuNyte && -n $subdir ]]; then
   # The second delayed pair comes from the same original bank. A ready
   # unblocked first branch resolves in EX two cycles before retirement.

@@ -49,6 +49,9 @@ object DeepWindow {
   // Arithmetic and bypass are identical to mul4. A guaranteed exchange
   // covers a full ROB together with the rename and delayed-release groups.
   val mulflow = mul4.copy(stream = true, turnover = true, extraRegisters = 16)
+  val rapid = mulflow.copy(privateLoads = true)
+  val swift = rapid.copy(storeLookup = true)
+  val paced = swift.copy(paceLoads = true)
   val muladd = mulflow.copy(compound = Some { (a, b, fn, addend) =>
     val unit = Module(new LaneMultiplier(withAdd = true))
     unit.io.a := a
@@ -78,13 +81,16 @@ object GenerateDeep extends App {
 private object DeepSelection {
   def apply(args: Array[String]): Window = {
     require(args.isEmpty || (args.length == 1 &&
-      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "muladd", "flow64", "pair64").contains(args.head)),
-      "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4, mulflow, muladd, flow64 or pair64")
+      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "paced", "muladd", "flow64", "pair64").contains(args.head)),
+      "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4, mulflow, rapid, swift, paced, muladd, flow64 or pair64")
     val fuse = args.contains("fusion") || args.contains("fusion2")
     if (args.contains("btb")) DeepWindow.btb(32)
       else if (args.contains("flow64")) DeepWindow.flow64
       else if (args.contains("pair64")) DeepWindow.pair64
       else if (args.contains("muladd")) DeepWindow.muladd
+      else if (args.contains("rapid")) DeepWindow.rapid
+      else if (args.contains("paced")) DeepWindow.paced
+      else if (args.contains("swift")) DeepWindow.swift
       else if (args.contains("mulflow")) DeepWindow.mulflow
       else if (args.contains("mul4")) DeepWindow.mul4
       else if (args.contains("d7mul")) DeepWindow.d7mul
