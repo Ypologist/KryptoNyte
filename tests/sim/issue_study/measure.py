@@ -13,13 +13,13 @@ images = Path(os.environ["BOOK"]) / "src/test/resources/benchmark"
 widths = range(1, 5)
 
 
-def run(name, width):
+def run(name, width, simulator=None):
     info = manifest[name]
     binary = (images if name == "rv32i_bench" else out) / f"{name}.bin"
     if hashlib.sha256(binary.read_bytes()).hexdigest() != info["sha256"]:
         raise ValueError(f"{name} changed after reference run")
-    log = out / f"{name}.{width}.log"
-    cmd = [build / f"issue{width}_sim", "--bin", binary, "--tohost", str(info["tohost"]),
+    log = out / f"{name}.{simulator or width}.log"
+    cmd = [build / (simulator or f"issue{width}_sim"), "--bin", binary, "--tohost", str(info["tohost"]),
            "--max-cycles", str(info["limit"]), "--log", log]
     h = hashlib.sha256()
     length = 0

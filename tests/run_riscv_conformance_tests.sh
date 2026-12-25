@@ -22,6 +22,7 @@ ARCH_TEST_LAYOUT=""
 # feature_set can be: 'i', 'zmmul', 'im'
 
 AVAILABLE_PROCESSORS=(
+  "reordernyte|reordernyte|sim/build_issue_sim.sh|reorder_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/ReorderNyte/rv32i/generated/RiscvOutOfOrder.sv|runMain scabook.riscv.GenerateReorder|i"
   "duoissuenyte|duoissuenyte|sim/build_issue_sim.sh|issue2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/2/RiscvSuperscalar2Way.sv|runMain scabook.riscv.GenerateIssue 2|i"
   "issue3|duoissuenyte|sim/build_issue_sim.sh|issue3_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/3/RiscvSuperscalar3Way.sv|runMain scabook.riscv.GenerateIssue 3|i"
   "issue4|duoissuenyte|sim/build_issue_sim.sh|issue4_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/4/RiscvSuperscalar4Way.sv|runMain scabook.riscv.GenerateIssue 4|i"
@@ -290,7 +291,14 @@ fi
 echo "Cleaning stale simulation caches and forcing RTL generation via sbt $RTL_GEN_TASK ..."
 rm -f "$RTL_TOP"
 RTL_PROJECT="$REPO_ROOT/rtl"
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+ISSUE_MODEL=""
+if [[ "$DUT_NAME" == "reordernyte" ]]; then
+  ISSUE_MODEL=ReorderNyte
+  RTL_PROJECT="$RTL_PROJECT/ReorderNyte/rv32i"
+  export ISSUE_WIDTH=ooo
+  rm -rf "$SCRIPT_DIR/sim/build/reorder_obj"
+elif [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+  ISSUE_MODEL=DuoIssueNyte
   RTL_PROJECT="$RTL_PROJECT/DuoIssueNyte/rv32i"
   export ISSUE_WIDTH="${RTL_GEN_TASK##* }"
   rm -rf "$SCRIPT_DIR/sim/build/issue${ISSUE_WIDTH}_obj"
@@ -309,7 +317,7 @@ fi
 # Dynamic suite builder based on feature set
 DYN_SUITE="$SCRIPT_DIR/output/dyn_suite_$PROCESSOR"
 rm -rf "$DYN_SUITE"
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+if [[ -n "$ISSUE_MODEL" ]]; then
   # Require every base source. The legacy tree has two more plain RV32I
   # tests outside I. Keep their paths distinct, including the second fence.
   if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
@@ -367,7 +375,7 @@ mkdir -p "$OUTPUT_DIR"
 REPORT_OPTIONS=()
 REFERENCE=spike_simple
 REF_PATH="$PLUGIN_ROOT/spike_simple"
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+if [[ -n "$ISSUE_MODEL" ]]; then
   REFERENCE=spike_elf
   REPORT_OPTIONS+=(--no-browser)
   REF_PATH="$SCRIPT_DIR/riscof/spike_elf"
@@ -423,8 +431,8 @@ if $SMOKE_TEST; then
   "${RISCOF_CMD[@]}" run "${REPORT_OPTIONS[@]}" --config "$CONFIG_GENERATED" --suite "$SMOKE_SUITE_DIR" --env "$ENV_ROOT" --work-dir "$SMOKE_WORK_DIR"
   popd >/dev/null
 
-  if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
-    python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SMOKE_SUITE_DIR" "$SMOKE_WORK_DIR"
+  if [[ -n "$ISSUE_MODEL" ]]; then
+    python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SMOKE_SUITE_DIR" "$SMOKE_WORK_DIR" "$ISSUE_MODEL"
   fi
 
   # Evaluate Multi-threading coherence identically for all targets
@@ -500,7 +508,7 @@ pushd "$SCRIPT_DIR/riscof" >/dev/null
 "${RISCOF_CMD[@]}" run "${REPORT_OPTIONS[@]}" --config "$CONFIG_GENERATED" --suite "$SUITE_ROOT" --env "$ENV_ROOT" --work-dir "$OUTPUT_DIR"
 popd >/dev/null
 
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
-  python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SUITE_ROOT" "$OUTPUT_DIR"
+if [[ -n "$ISSUE_MODEL" ]]; then
+  python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SUITE_ROOT" "$OUTPUT_DIR" "$ISSUE_MODEL"
 fi
 echo "RISCV RV32 conformance results for $PROCESSOR available under $OUTPUT_DIR"
