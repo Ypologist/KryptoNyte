@@ -259,6 +259,66 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
       }
 
       if (config.early) {
+        // Signed and unsigned comparisons must distinguish -1 from +1.
+        // BLT takes the +8 target; BLTU falls through to the marker write.
+        val signedBranch = run(Seq(
+          0xfff00093L, // addi x1,x0,-1
+          0x00100113L, // addi x2,x0,1
+          0x0020c463L, // blt x1,x2,+8
+          0x00300193L, // wrong-path marker
+          stop
+        ), 4, 3, base + 16, wrongPath = Set(3))
+        assert(signedBranch.redirects == Vector(4))
+        assert(signedBranch.writes == Vector(1 -> 0xffffffffL, 2 -> 1L))
+
+        val unsignedBranch = run(Seq(
+          0xfff00093L, // addi x1,x0,-1
+          0x00100113L, // addi x2,x0,1
+          0x0020e463L, // bltu x1,x2,+8
+          0x00300193L, // marker proves the branch fell through
+          stop
+        ), 4, 3, base + 16)
+        assert(unsignedBranch.redirects.isEmpty)
+        assert(unsignedBranch.writes == Vector(1 -> 0xffffffffL, 2 -> 1L, 3 -> 3L))
+
+        // A misaligned conditional target traps only when the branch is taken.
+        val takenMisaligned = run(Seq(0x00000163L, stop), 0, 0, base + 2)
+        assert(takenMisaligned.committed.isEmpty)
+        val untakenMisaligned = run(Seq(0x00001163L, stop), 1, 3, base + 4)
+        assert(untakenMisaligned.redirects.isEmpty)
+        assert(untakenMisaligned.committed == Vector(0))
+
+        // The lane-zero alignment exception wins over a younger lane-one
+        // fetch fault in the same packet for both halfword and word accesses.
+        val halfwordAlignment = run(Seq(0x00101083L, stop), 0, 4, 1,
+          fetchErrorAt = 1)
+        assert(halfwordAlignment.requests.isEmpty && halfwordAlignment.committed.isEmpty)
+        val wordAlignment = run(Seq(0x00202083L, stop), 0, 4, 2,
+          fetchErrorAt = 1)
+        assert(wordAlignment.requests.isEmpty && wordAlignment.committed.isEmpty)
+
+        // Exercise a nonzero row and a redirect after wrapping the ROB tail.
+        val afterHeadAdvance = run(Seq(
+          0x00000013L, 0x00000013L,
+          0x00000663L, // beq x0,x0,+12 -> instruction 5
+          0x00102023L, // wrong-path store
+          0xffffffffL, // wrong-path fault
+          stop
+        ), 5, 3, base + 20, wrongPath = Set(3, 4), forbiddenAddresses = Set(0L))
+        assert(afterHeadAdvance.redirects == Vector(5))
+        assert(afterHeadAdvance.committed == Vector(0, 1, 2))
+        assert(afterHeadAdvance.requests.isEmpty)
+
+        val afterHeadWrap = run(Seq.fill(16)(0x00000013L) ++ Seq(
+          0x00000663L, // beq x0,x0,+12 -> instruction 19
+          0x00102023L, // wrong-path store
+          0xffffffffL, // wrong-path fault
+          stop
+        ), 19, 3, base + 76, wrongPath = Set(17, 18), forbiddenAddresses = Set(0L))
+        assert(afterHeadWrap.redirects == Vector(19))
+        assert(afterHeadWrap.committed == (0 until 17).toVector)
+        assert(afterHeadWrap.requests.isEmpty)
+
         // Preserve the lane-zero mapping when the second lane redirects,
         // including when both wait to retire behind a delayed load.
         val prefix = run(Seq(load, 0x00b00293L, 0x01100293L, 0x00000663L,

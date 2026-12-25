@@ -23,7 +23,7 @@ case "$width" in
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     ;;
-  specu|unified|early|combined)
+  specu|unified|early|combined|balanced)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width

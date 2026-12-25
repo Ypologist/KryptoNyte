@@ -72,10 +72,9 @@ A stalled older instruction can hide more of the refill.
 ## Reproduce
 
 Use the [RV32I study prerequisites and inputs](../../DuoIssueNyte/rv32i/STUDY.md),
-including the completed width-study manifest, reference streams, `BOOK`
-and the typical Nangate45 `LIBERTY`. The original baseline is the preserved
+including the completed width-study manifest, reference streams and `BOOK`. The original baseline is the preserved
 run from [#58](https://github.com/Ypologist/KryptoNyte/tree/9c51016e4d010c0374fcd05278c86ec09d9d7b3a)
-with the matched [#60 mapping scripts](https://github.com/Ypologist/KryptoNyte/tree/cdb023a582c52edf470fd624a53d2b08c81e7dce/tests/sim/issue_study).
+with the original banked issue and commit-time redirect.
 Use [74a3aac](https://github.com/Ypologist/KryptoNyte/tree/74a3aaccd4db9da61ab30cc6514da0b3c00b136e)
 for all three controls. Run from the KryptoNyte root.
 
@@ -85,10 +84,6 @@ for name in unified early combined
 do
   tests/sim/check_window.sh "$name"
   JOBS=4 python3 tests/sim/issue_study/window.py "$name"
-  tests/sim/issue_study/map_window.sh "$name" --direct
-  python3 tests/sim/issue_study/report_window.py "$name" --direct
-  tests/sim/issue_study/map_window.sh "$name"
-  python3 tests/sim/issue_study/report_window.py "$name"
 done
 ```
 
@@ -150,7 +145,17 @@ selection increased it by 8.96%. Of 37,963,168 fewer cycles with `early`,
 37,671,236 are accounted for by shorter total empty intervals. These
 counts describe the trace, without isolating every cause of a stall.
 
-## Core-only mapping estimates
+## Timing and area
+
+Use the [matched ASAP7 baselines](../../../physical_design/asap7/RESULTS.md)
+and the [balanced recovery experiment](../../../physical_design/asap7/BALANCE.md)
+for physical comparisons. The latter preserves the combined cycle counts
+while moving part of the recovery work into register read.
+
+## Historical Nangate45 diagnostic
+
+The archived 45 nm numbers below used the [earlier mapper](https://github.com/Ypologist/KryptoNyte/tree/cdb023a582c52edf470fd624a53d2b08c81e7dce/tests/sim/issue_study)
+and a different load and clock. They are excluded from the ASAP7 comparison.
 
 | ABC flow | Build | Cells | Area (µm²) | Reg. (ns) | All (ns) | MHz | M instr/s |
 |---|---|---:|---:|---:|---:|---:|---:|

@@ -2,9 +2,10 @@
 
 Start with the [measurement tables](RESULTS.md) for the distinction between a
 measured RTL count, a mapped estimate and a physical implementation experiment.
-These scripts consume generated Verilog. They leave the Chisel cores,
-workload runner and original [Nangate45 study](../../tests/sim/issue_study)
-unchanged. Use scratch directories outside the source tree.
+The [balanced recovery study](BALANCE.md) adds one optional build to
+the 18 original ASAP7 configurations. All physical comparisons here
+use ASAP7. The archived Nangate45 numbers are historical diagnostics.
+Use scratch directories outside the source tree.
 
 ## Recreate the inputs
 

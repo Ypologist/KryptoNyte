@@ -8,7 +8,9 @@ import chisel3.util._
   * and LSQ retain packet order even when both grants come from one bank.
   */
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
-                  deep: Boolean = false, unified: Boolean = false, early: Boolean = false) {
+                  deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
+                  balanced: Boolean = false) {
+  require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
   require(!(unified || early) || width == 2, "Issue/recovery controls use the two-wide window")
   require(isPow2(width) && width >= 2 && width <= 4)
   require(isPow2(entries) && entries >= 4 * width && extraRegisters >= 0)
@@ -214,8 +216,10 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // redirecting instruction. A fault at the head always wins.
   val startSlot = slot(head, 0)
   def age(tag: UInt): UInt = tag - startSlot
+  val prefixKeep = if (balanced) Some(Wire(UInt(entries.W))) else None
   def retain(tag: UInt): Bool =
-    if (early) !fullFlush && (!repair || age(tag) <= age(cut)) else !fullFlush
+    if (balanced) !fullFlush && (!repair || prefixKeep.get(tag))
+    else if (early) !fullFlush && (!repair || age(tag) <= age(cut)) else !fullFlush
   val keep = lanes.map(i => bits(rowsRange.map(r => retain(slot(r.U(rowBits.W), i)))))
   val released = oldNames.reduce(_ | _)
   val usedNext = (used | newNames.reduce(_ | _)) & ~released
@@ -437,6 +441,9 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val ex = Wire(lanesOf(new Scheduled(p)))
   val exResult = Wire(lanesOf(new Result))
   val exValid = Wire(lanesOf(Bool()))
+  val prefixes = if (balanced) Some(Wire(lanesOf(UInt(entries.W)))) else None
+  val fastFault = if (balanced) Some(Wire(lanesOf(Bool()))) else None
+  val fastMiss = if (balanced) Some(Wire(lanesOf(Bool()))) else None
   val wbLive = lanes.map(i => wbValid(i) && retain(location(atWb(i), i)))
   val survivors = Wire(lanesOf(UInt(rows.W)))
   for (i <- lanes) {
@@ -449,6 +456,35 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val b = RegEnable(prf(read.u.b), reading)
     val executing = RegNext(reading && retain(location(read, i)), false.B)
     val result = Scalar.execute(x.u.decoded.op, a, b, io.byteWindow)
+    if (balanced) {
+      // Form the inclusive circular prefix in register read. Retirement
+      // can remove its oldest row at the edge, but cannot pass this op.
+      // A full ROB never allocates the retiring row on that edge.
+      val limit = age(location(read, i))
+      val prefix = bits((0 until entries).map(k => age(k.U(slotBits.W)) <= limit))
+      prefixes.get(i) := RegEnable(prefix, reading)
+      val rr = read.u.decoded.op
+      val badDirect = RegEnable((rr.pc(1, 0) + rr.dec.imm(1, 0))(1), reading)
+      val indirect = RegEnable(rr.inst(6, 0) === RiscvOpcodes.JALR, reading)
+      val decodedFault = RegEnable(rr.cause =/= Cause.none, reading)
+
+      // Resolve branch direction and alignment in parallel with the ALU.
+      // JALR clears bit zero. The data port can opt into byte windows.
+      val op = x.u.decoded.op
+      val f = op.inst(14, 12)
+      val compare = Mux(f(2), Mux(f(1), a < b, a.asSInt < b.asSInt), a === b)
+      val taken = op.c.jump || (op.c.branch && (compare ^ f(0)))
+      val low = a(1, 0) + op.dec.imm(1, 0)
+      val badTarget = taken && Mux(indirect, low(1), badDirect)
+      val badData = op.memory && !io.byteWindow && Mux(f(1), low.orR, f(0) && low(0))
+      val error = decodedFault || badTarget || badData
+      fastFault.get(i) := error
+      fastMiss.get(i) := !error && (x.u.decoded.predicted =/= taken)
+      when(executing) {
+        assert(error === (result.cause =/= Cause.none))
+        assert(error || taken === result.taken)
+      }
+    }
     ex(i) := x
     exResult(i) := result
     exValid(i) := executing
@@ -538,9 +574,36 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val errors = known | positions(i => exResult(i).cause =/= Cause.none)
     val misses = positions(i => exResult(i).cause === Cause.none &&
       ex(i).u.decoded.predicted =/= exResult(i).taken)
-    cut := oldest(errors | misses, startSlot)
-    repair := !fullFlush && misses(cut)
-    val winner = lanes.map(i => exValid(i) && tags(i) === cut)
+    val reference = oldest(errors | misses, startSlot)
+    val winner = if (balanced) {
+      // Unified select grants in age order. A port-zero exception or
+      // miss takes precedence even if an older known fault blocks it.
+      val masks = prefixes.get
+      val first = exValid(0) && (fastFault.get(0) || fastMiss.get(0))
+      val selected = lanes.map { i =>
+        val barrier = (known & masks(i)).orR || (if (i == 0) false.B else first)
+        !fullFlush && exValid(i) && fastMiss.get(i) && !barrier
+      }
+      cut := Mux1H(selected, tags)
+      prefixKeep.get := Mux1H(selected, masks.toSeq)
+      repair := selected.reduce(_ || _)
+
+      // Cross-check against the original serial arbitration in simulation.
+      when(exValid.asUInt.andR) { assert(age(tags(0)) < age(tags(1))) }
+      assert(repair === (!fullFlush && misses(reference)))
+      when(repair) {
+        assert(cut === reference)
+        for (r <- rowsRange; i <- lanes) {
+          val tag = slot(r.U(rowBits.W), i)
+          when(live(i)(r)) { assert(keep(i)(r) === (age(tag) <= age(reference))) }
+        }
+      }
+      selected
+    } else {
+      cut := reference
+      repair := !fullFlush && misses(cut)
+      lanes.map(i => exValid(i) && tags(i) === cut)
+    }
     val branch = Mux1H(winner, exResult)
     correctedPc := Mux(branch.taken, branch.target, branch.pc + 4.U)
     known := errors & bits(rowsRange.flatMap(r => lanes.map(i => keep(i)(r))))
