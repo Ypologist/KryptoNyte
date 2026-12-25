@@ -1,5 +1,7 @@
 # Completing private loads before retirement
 
+For the cumulative branch, scheduler and two-port comparison, continue with [the combined designs](CUMULATIVE.md).
+
 [Flow32](../../../../physical_design/asap7/MULFLOW.md) is the control for
 these three opt-in DeepNyte settings. Keep one thread, four issue banks,
 four four-stage multipliers, 80 integer names, a 32-slot ROB, in-order

@@ -1,5 +1,6 @@
 # DeepNyte RV32I
 
+See the [cumulative return, bypass, store queue and dual-read experiments](../../../tests/sim/issue_study/lsu/CUMULATIVE.md) for the combined Zmmul configurations.
 For the optional RV32I + Zmmul load/store experiments, see [Rapid, Swift and Paced](../../../tests/sim/issue_study/lsu/README.md).
 
 For the optional Flow32 F/D design, see [DeepNyteFp and its checks](../../../tests/sim/deepfp/README.md).
