@@ -154,6 +154,13 @@ int main(int argc, char** argv) try {
 #endif
 #ifdef D7_LSU
   // Only direct, single-writer RAM. MMIO accesses take the ordered path.
+#ifdef D7_TWO_LOADS
+  unsigned wait2 = maxWait, served2 = 0;
+  uint64_t offers2 = 0, simultaneous = 0, independent = 0;
+  cpu.load2_ready = false;
+  cpu.load2_error = false;
+  cpu.load2_data = 0;
+#endif
   cpu.permitPrivate = std::getenv("D7_ORDERED_ONLY") == nullptr;
   uint64_t eligible = 0, older = 0, passed = 0, covered = 0, early = 0, completed = 0;
 #endif
@@ -215,7 +222,13 @@ int main(int argc, char** argv) try {
     FETCH(3);
 #endif
 #ifdef D7_LSU
-    // The single shared port cannot skip a delay on an early beat.
+#ifdef D7_TWO_LOADS
+    // Independent read, sampled before the binding port writes this edge.
+    // The RAM can return two windows even for the same physical word.
+    cpu.load2_ready = wait2 == 0;
+    cpu.load2_data = cpu.load2_valid ? read32(cpu.load2_addr) : 0;
+#endif
+    // The primary port cannot skip a delay on an early beat.
     cpu.io_mem_ready = delay == 0;
 #else
     cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
@@ -257,6 +270,27 @@ int main(int argc, char** argv) try {
     passed += (ramState & 256) && (ramState & 64);
     covered += (ramState & 128) && (ramState & 64);
     early += bool(ramState & 64);
+#ifdef D7_TWO_LOADS
+    const unsigned second = cpu.rootp->RiscvSpeculative__DOT__twin_watchRamSecond;
+    eligible += second >> 4;
+    older += (second >> 4) && (second & 8);
+    passed += (second & 4) && (second & 1);
+    covered += (second & 2) && (second & 1);
+    early += second & 1;
+    if (cpu.load2_valid) {
+      if (!cpu.permitPrivate || cpu.load2_addr - base > size-4)
+        throw std::runtime_error("invalid second RAM read");
+      ++offers2;
+      if (cpu.load2_ready) {
+        ++served2;
+        simultaneous += bool(ramState & 64);
+        independent += cpu.io_mem_valid && !cpu.io_mem_ready;
+        wait2 = maxWait ? ((2ull * served2 + 1) % (uint64_t(maxWait) + 1)) : 0;
+      } else --wait2;
+    }
+    if ((second & 1) != unsigned(cpu.load2_valid && cpu.load2_ready && !cpu.load2_error))
+      throw std::runtime_error("port two did not accept its own response");
+#endif
     if (cpu.privateRead &&
         (cpu.io_mem_valid || cpu.io_mem_mask || cpu.io_mem_addr - base > size-4))
       throw std::runtime_error("private RAM contract violated");
@@ -596,6 +630,10 @@ int main(int argc, char** argv) try {
       out << "linkedGrants=" << linkedGrants << " linkedRetired=" << linkedRetired << ' ';
 #endif
 #ifdef D7_LSU
+#ifdef D7_TWO_LOADS
+      out << "offers2=" << offers2 << " served2=" << served2
+          << " simultaneous=" << simultaneous << " duringWait=" << independent << ' ';
+#endif
       out << "ramEligible=" << eligible << " ramOlder=" << older
           << " ramDisjoint=" << passed << " ramCover=" << covered
           << " ramHit=" << early << " ramCommitted=" << completed << ' ';

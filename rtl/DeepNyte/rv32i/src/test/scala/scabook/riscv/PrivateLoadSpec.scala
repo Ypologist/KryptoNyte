@@ -43,6 +43,12 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
         val at = if (exception < 0) program.length - 1 else prefix.size + exception
         dut.reset.poke(true.B)
         dut.permitPrivate.get.poke(allow.B)
+        // Isolate the original denial and retry contract on either port.
+        dut.load2.foreach { port =>
+          port.ready.poke((!refuse).B)
+          port.error.poke(deny.B)
+          port.data.poke(0.U)
+        }
         io.byteWindow.poke(false.B)
         io.mem.ready.poke(true.B)
         io.mem.error.poke(false.B)
@@ -61,6 +67,14 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
           for (i <- 0 until 4) {
             io.fetch(i).inst.poke(program.lift(pos+i).getOrElse(eb).U)
             io.fetch(i).error.poke(false.B)
+          }
+          dut.load2.foreach { port =>
+            val addr = n(port.addr)
+            if (high(port.valid)) {
+              assert(allow && addr >= base && addr < base+0x400000)
+              early += addr
+            }
+            port.data.poke((if (addr == ram) memory else 0x55667788L).U)
           }
           val spec = high(dut.privateRead.get)
           val req = high(io.mem.valid)

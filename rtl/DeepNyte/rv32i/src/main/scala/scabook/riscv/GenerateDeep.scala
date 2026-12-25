@@ -63,6 +63,7 @@ object DeepWindow {
   // Compare the queue and additional physical read port with Tag's
   // original two-clock integer path, independently of the one-clock trial.
   val pqueue = ptag.copy(storeDepth = 8)
+  val ptwin = pqueue.copy(loadPorts = 2)
   val muladd = mulflow.copy(compound = Some { (a, b, fn, addend) =>
     val unit = Module(new LaneMultiplier(withAdd = true))
     unit.io.a := a
@@ -92,7 +93,7 @@ object GenerateDeep extends App {
 private object DeepSelection {
   def apply(args: Array[String]): Window = {
     require(args.isEmpty || (args.length == 1 &&
-      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "paced", "muladd", "flow64", "pair64").contains(args.head)),
+      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "ptwin", "paced", "muladd", "flow64", "pair64").contains(args.head)),
       "Expected a supported DeepWindow configuration")
     val fuse = args.contains("fusion") || args.contains("fusion2")
     if (args.contains("btb")) DeepWindow.btb(32)
@@ -105,6 +106,7 @@ private object DeepSelection {
       else if (args.contains("ptag")) DeepWindow.ptag
       else if (args.contains("plink")) DeepWindow.plink
       else if (args.contains("pqueue")) DeepWindow.pqueue
+      else if (args.contains("ptwin")) DeepWindow.ptwin
       else if (args.contains("paced")) DeepWindow.paced
       else if (args.contains("swift")) DeepWindow.swift
       else if (args.contains("mulflow")) DeepWindow.mulflow

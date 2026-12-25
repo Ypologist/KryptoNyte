@@ -25,3 +25,8 @@ class PqueueSpec extends WindowChecks(DeepWindow.pqueue)
 class PqueuePrecisionSpec extends PrivateChecks(DeepWindow.pqueue)
 class PqueueProductSpec extends ProductPrecisionChecks(DeepWindow.pqueue)
 class PqueueRowSpec extends ProductRowPrecisionChecks(DeepWindow.pqueue)
+
+class PtwinSpec extends WindowChecks(DeepWindow.ptwin)
+class PtwinPrecisionSpec extends PrivateChecks(DeepWindow.ptwin)
+class PtwinProductSpec extends ProductPrecisionChecks(DeepWindow.ptwin)
+class PtwinRowSpec extends ProductRowPrecisionChecks(DeepWindow.ptwin)
