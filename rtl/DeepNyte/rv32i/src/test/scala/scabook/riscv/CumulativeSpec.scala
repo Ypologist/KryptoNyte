@@ -15,3 +15,8 @@ class PtagSpec extends WindowChecks(DeepWindow.ptag)
 class PtagPrecisionSpec extends PrivateChecks(DeepWindow.ptag)
 class PtagProductSpec extends ProductPrecisionChecks(DeepWindow.ptag)
 class PtagRowSpec extends ProductRowPrecisionChecks(DeepWindow.ptag)
+
+class PlinkSpec extends WindowChecks(DeepWindow.plink)
+class PlinkPrecisionSpec extends PrivateChecks(DeepWindow.plink)
+class PlinkProductSpec extends ProductPrecisionChecks(DeepWindow.plink)
+class PlinkRowSpec extends ProductRowPrecisionChecks(DeepWindow.plink)

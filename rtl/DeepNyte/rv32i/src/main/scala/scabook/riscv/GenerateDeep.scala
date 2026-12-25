@@ -57,6 +57,9 @@ object DeepWindow {
   val pstack = paced.copy(returnDepth = 8)
   val pahead = pstack.copy(steer = true)
   val ptag = pahead.copy(relay = true, tagMatch = true)
+  // Same issue banks and WB reservations. Only short integer producers
+  // can supply a consumer granted on the immediately following clock.
+  val plink = ptag.copy(fastInteger = true)
   val muladd = mulflow.copy(compound = Some { (a, b, fn, addend) =>
     val unit = Module(new LaneMultiplier(withAdd = true))
     unit.io.a := a
@@ -86,7 +89,7 @@ object GenerateDeep extends App {
 private object DeepSelection {
   def apply(args: Array[String]): Window = {
     require(args.isEmpty || (args.length == 1 &&
-      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "paced", "muladd", "flow64", "pair64").contains(args.head)),
+      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "paced", "muladd", "flow64", "pair64").contains(args.head)),
       "Expected a supported DeepWindow configuration")
     val fuse = args.contains("fusion") || args.contains("fusion2")
     if (args.contains("btb")) DeepWindow.btb(32)
@@ -97,6 +100,7 @@ private object DeepSelection {
       else if (args.contains("pstack")) DeepWindow.pstack
       else if (args.contains("pahead")) DeepWindow.pahead
       else if (args.contains("ptag")) DeepWindow.ptag
+      else if (args.contains("plink")) DeepWindow.plink
       else if (args.contains("paced")) DeepWindow.paced
       else if (args.contains("swift")) DeepWindow.swift
       else if (args.contains("mulflow")) DeepWindow.mulflow

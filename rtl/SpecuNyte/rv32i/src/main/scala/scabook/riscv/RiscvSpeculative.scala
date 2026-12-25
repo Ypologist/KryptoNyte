@@ -21,7 +21,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   laneStages: Int = 0,
                   compound: Option[(UInt, UInt, UInt, UInt) => (UInt, UInt)] = None,
                   zmmul: Boolean = false, privateLoads: Boolean = false,
-                  storeLookup: Boolean = false, paceLoads: Boolean = false) {
+                  storeLookup: Boolean = false, paceLoads: Boolean = false,
+                  fastInteger: Boolean = false) {
+  require(!fastInteger || (tagMatch && paceLoads && laneStages == 4))
   require(!paceLoads || storeLookup)
   require(!storeLookup || privateLoads)
   require(!privateLoads || (width == 4 && entries == 32 && turnover && laneStages == 4 &&
@@ -1421,7 +1423,18 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     // A sampled grant candidate must still be pending. A row whose
     // pending bit fell cannot be reallocated until after retirement.
     if (localProducts) {
-      val sampled = pending(i) & RegNext(awake, 0.U(rows.W))
+      val sampled = if (!fastInteger) pending(i) & RegNext(awake, 0.U(rows.W))
+      else {
+        // Keep the normal sampled intervals for memory and M4. An RR
+        // promise can replace either or both sources on this grant. A new
+        // occupant cannot inherit a ready bit from an earlier row owner.
+        def sourceMask(tags: Vec[UInt]): UInt = {
+          val known = RegNext(pending(i) & bits(tags.map(available)), 0.U(rows.W))
+          known | bits(tags.map(t => !t.orR || lanes.map(j =>
+            relayValid.get(j) && relayTags.get(j) === t).reduce(_ || _)))
+        }
+        pending(i) & sourceMask(srcA) & sourceMask(srcB)
+      }
       val products = Reg(Vec(rows, Bool()))
       when(insert) { products(tail) := isProduct(put.u.decoded.op.inst) }
       productRows.get(i) := products.asUInt
@@ -1600,18 +1613,26 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // Its register read can overlap the producer's EX2 or WB. Compare
   // physical names in read, then use the corresponding WB or saved WB
   // result in EX1. A load remains busy through retirement.
+  // Grant G, read G+1, arithmetic G+2. A dependent grant at G+1
+  // captures a match in its read stage and consumes the registered
+  // EX1 value at G+3. EX2 and WB are still the sole architectural path.
+  val shortName = if (fastInteger) Some(Wire(lanesOf(UInt(tagBits.W)))) else None
+  val shortValid = if (fastInteger) Some(Wire(lanesOf(Bool()))) else None
+  val shortData = if (fastInteger) Some(Wire(lanesOf(UInt(32.W)))) else None
   val savedWb = if (relay) results.map(r => RegNext(r.data)) else Seq.empty
   def operand(tag: UInt, reading: Bool): UInt = {
     val file = RegEnable(prf(tag), reading)
     locally {
       def matches(s: Scheduled, valid: Bool): Bool =
         valid && s.u.dest =/= 0.U && !s.u.decoded.op.c.memRead && s.u.dest === tag
+      val earlyHits = if (fastInteger) lanes.map(i =>
+        shortValid.get(i) && shortName.get(i) === tag) else Seq.empty
       val hits = lanes.map(i => matches(ex(i), exValid(i))) ++
-        lanes.map(i => matches(atWb(i), wbValid(i)))
-      val select = Reg(UInt((2 * width).W))
+        lanes.map(i => matches(atWb(i), wbValid(i))) ++ earlyHits
+      val select = Reg(UInt(hits.size.W))
       select := bits(hits)
       when(reading && !cleanup) { assert(PopCount(hits) <= 1.U) }
-      Mux1H((!select.orR) +: select.asBools, file +: (results.map(_.data).toSeq ++ savedWb))
+      Mux1H((!select.orR) +: select.asBools, file +: (results.map(_.data).toSeq ++ savedWb ++ shortData.toSeq.flatMap(_.toSeq)))
     }
   }
 
@@ -1689,7 +1710,17 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
         (atFinish, valid, link.get.result(i))
       } else {
-        val partial = RegNext(SlicedExecute.start(op, a, b))
+        val parts = SlicedExecute.start(op, a, b)
+        val partial = RegNext(parts)
+        if (fastInteger) {
+          val short = executing && op.writes && !op.c.memRead && !isProduct(op.inst)
+          shortName.get(i) := x.u.dest
+          shortValid.get(i) := short
+          shortData.get(i) := RegNext(SlicedExecute.finish(parts, false.B).data)
+          when(RegNext(short && !cleanup, false.B)) {
+            assert(exValid(i) && shortData.get(i) === exResult(i).data)
+          }
+        }
         val atFinish = RegNext(x)
         val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
         if (localProducts) {
