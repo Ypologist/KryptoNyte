@@ -1,5 +1,7 @@
 # DeepNyte RV32I
 
+For the optional Flow32 F/D design, see [DeepNyteFp and its checks](../../../tests/sim/deepfp/README.md).
+
 For the optional single shared product pipeline see the [D7 Zmmul experiment](../../../physical_design/asap7/D7MUL.md).
 
 DeepNyte takes the [four-wide, 32-entry design](../../QuadReorderNyte/rv32i/README.md)

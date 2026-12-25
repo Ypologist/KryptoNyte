@@ -153,6 +153,10 @@ int main(int argc, char** argv) try {
   cpu.permitPreview = std::getenv("D7_NO_PEEK") == nullptr;
 #endif
   cpu.io_byteWindow = bench;
+#ifdef DEEP_FP
+  // ACT3 places 64-bit values on 32-bit signature boundaries.
+  cpu.io_byteWindow = bench || std::getenv("DEEP_FP_BYTE_WINDOW") != nullptr;
+#endif
   cpu.io_mem_ready = true;
   cpu.io_mem_error = false;
   edge();
@@ -188,6 +192,11 @@ int main(int argc, char** argv) try {
   uint32_t previousOp = 0;
   uint64_t rasHit = 0, rasWrong = 0;
 #endif
+#ifdef DEEP_FP
+  uint64_t launches = 0, chain = 0, peak = 0, bypasses = 0, cancels = 0, fpWrites = 0;
+  const char* faultAddress = std::getenv("DEEP_FP_ERROR");
+  const uint32_t inject = faultAddress ? std::stoul(faultAddress, nullptr, 0) : 0;
+#endif
   std::array<uint64_t, 10> blocks{};
   for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
     FETCH(0);
@@ -202,18 +211,35 @@ int main(int argc, char** argv) try {
 #endif
     cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
     cpu.io_mem_rdata = read32(cpu.io_mem_addr);
+#ifdef DEEP_FP
+    cpu.highIn = read32(cpu.io_mem_addr + 4);
+    cpu.io_mem_error = cpu.io_mem_valid && ((faultAddress && cpu.io_mem_addr == inject) ||
+        cpu.io_mem_addr - base > (bench ? size : 0x08000000u) - (cpu.wide ? 8u : 4u));
+#endif
     cpu.eval();
 #ifdef D7_BLOCKS
     observations.sample(cpu);
 #endif
+#ifdef DEEP_FP
+    launches += cpu.trace_launch;
+    chain = cpu.trace_launch ? chain + 1 : 0;
+    peak = std::max(chain, peak);
+    bypasses += cpu.trace_bypass;
+    cancels += cpu.trace_cancel;
+    fpWrites += cpu.trace_write;
+#endif
     if (cpu.io_halted) {
+#ifdef DEEP_FP
+      if (!bench) ram.dumpSignature(symbols.begin_signature, symbols.end_signature, signature);
+      std::cerr << "fcsr=" << unsigned(cpu.trace_fcsr) << " fpWrites=" << fpWrites << " ";
+#endif
       std::cerr << "trap cause=" << unsigned(cpu.io_trap_cause) << std::hex
                 << " pc=" << cpu.io_trap_pc << " tval=" << cpu.io_trap_tval << "\n";
       return 2;
     }
     // End the measurement at the tohost store, even with a younger
     // instruction retiring on the same edge.
-    const bool transfer = cpu.io_mem_valid && cpu.io_mem_ready;
+    const bool transfer = cpu.io_mem_valid && cpu.io_mem_ready && !cpu.io_mem_error;
     if (transfer) delay = maxWait ? (++transfers % (uint64_t(maxWait) + 1)) : 0;
     else if (cpu.io_mem_valid) --delay;
 #ifdef REORDER
@@ -434,6 +460,11 @@ int main(int argc, char** argv) try {
       stores += opcode == 0x23;
       if (bench) {
         const bool memory = opcode == 3 || opcode == 0x23;
+#ifdef DEEP_FP
+        const bool fpMemory = opcode == 7 || opcode == 0x27;
+        if (fpMemory && (!transfer || (opcode == 0x27) != bool(cpu.io_mem_mask)))
+          throw std::runtime_error("inconsistent floating-point memory operation");
+#endif
         bool internal = false;
 #ifdef SPECULATIVE
         internal = opcode == 3 && cpu.events_forwarded;
@@ -445,6 +476,19 @@ int main(int argc, char** argv) try {
           memory ? cpu.io_mem_addr : 0, opcode == 0x23 ? unsigned(cpu.io_mem_mask) : 0,
           opcode == 0x23 ? cpu.io_mem_wdata : 0};
         std::cout.write(reinterpret_cast<const char*>(record), sizeof(record));
+#ifdef DEEP_FP
+        // A terminal is the last valid lane. Suppress its sideband on older
+        // integer retirements sharing this edge. Preserve f0 writes explicitly.
+        const bool fp = fpMemory || opcode == 0x43 || opcode == 0x47 || opcode == 0x4b ||
+                        opcode == 0x4f || opcode == 0x53 || opcode == 0x73;
+        if (fp && !cpu.trace_commit) throw std::runtime_error("missing FP retirement");
+        const uint64_t fd = fp && cpu.trace_write ? cpu.trace_data : 0;
+        const uint32_t extra[] = {fpMemory ? cpu.io_mem_addr : 0,
+          opcode == 0x27 ? cpu.io_mem_wdata : 0, opcode == 0x27 && cpu.wide ? cpu.highOut : 0,
+          fp ? unsigned(cpu.trace_fcsr) | (unsigned(cpu.trace_write) << 8) : 0,
+          uint32_t(fd), uint32_t(fd >> 32)};
+        std::cout.write(reinterpret_cast<const char*>(extra), sizeof(extra));
+#endif
         if (ISSUE_WIDTH == 1) {
           replay.access(s.pc, true);
           if (memory) replay.access(cpu.io_mem_addr, false);
@@ -479,6 +523,12 @@ int main(int argc, char** argv) try {
           if (!bench) ram.write8(addr + byte, value);
           else if (addr + byte - base < size) bytes[addr + byte - base] = value;
         }
+#ifdef DEEP_FP
+      if (cpu.wide) {
+        if (!bench) ram.write32(addr + 4, cpu.highOut);
+        else for (unsigned j = 0; j < 4; ++j) bytes[addr - base + 4 + j] = cpu.highOut >> (8*j);
+      }
+#endif
       finish = addr == symbols.tohost && read32(addr) != 0;
     }
     edge();
@@ -554,6 +604,10 @@ int main(int argc, char** argv) try {
 #endif
 #ifdef D7_BLOCKS
       observations.report(out);
+#endif
+#ifdef DEEP_FP
+      out << "fpLaunch=" << launches << " peakConsecutive=" << peak << " fpBypass=" << bypasses
+          << " fpCancel=" << cancels << " fpWrites=" << fpWrites << ' ';
 #endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]
