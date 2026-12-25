@@ -42,7 +42,7 @@ class tetranyte_zmmul(pluginTemplate):
         gcc = os.environ.get("RISCV_GCC", "riscv64-unknown-elf-gcc")
         self.compile_cmd_template = (
             f"{gcc} -march={{march}} -mabi=ilp32 "
-            "-mcmodel=medany -static -nostdlib -nostartfiles -g "
+            "-mno-relax -mcmodel=medany -static -nostdlib -nostartfiles -g "
             "-T {linker} -I {local_env} -I {arch_env} {test} -o {elf} {macros}"
         )
 

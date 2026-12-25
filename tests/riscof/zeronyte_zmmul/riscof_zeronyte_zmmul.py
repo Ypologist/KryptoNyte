@@ -41,7 +41,7 @@ class zeronyte_zmmul(pluginTemplate):
 
         self.compile_cmd_template = (
             "riscv64-unknown-elf-gcc -march={march} -mabi=ilp32 "
-            "-mcmodel=medany -static -nostdlib -nostartfiles -g "
+            "-mno-relax -mcmodel=medany -static -nostdlib -nostartfiles -g "
             "-T {linker} -I {local_env} -I {arch_env} {test} -o {elf} {macros}"
         )
 
