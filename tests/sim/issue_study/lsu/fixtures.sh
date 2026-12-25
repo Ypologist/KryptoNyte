@@ -14,6 +14,10 @@ for name in lsu_overlap sustained_lsu; do
     -T tests/riscof/zeronyte/env/link.ld "$base.S" -o "$base.elf"
   timeout 90 spike --isa=rv32i_zmmul --log-commits "--log=$base.spike" \
     "+signature=$base.ref" +signature-granularity=4 "$base.elf"
+  if [[ "$name" == sustained_lsu ]]; then
+    sed -n 's/^expected_signature=//p' "$out/program.txt" | tr ' ' '\n' > "$base.expected"
+    cmp "$base.expected" "$base.ref"
+  fi
   for cpu in "$@"; do
     sim="${LSU_BIN:-tests/sim/build}/${cpu}_sim"
     for wait in 0 6 19; do
