@@ -1,0 +1,404 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.util._
+
+/** Each fetch packet occupies one ROB row. The scheduler, completion RAM
+  * and LSQ are banked by packet lane. A bank issues its oldest ready op.
+  */
+case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0) {
+  require(isPow2(width) && width >= 2 && width <= 4)
+  require(isPow2(entries) && entries >= 4 * width && extraRegisters >= 0)
+  val rows = entries / width
+  val phys = 32 + entries + extraRegisters
+  val tagBits = log2Ceil(phys)
+  val rowBits = log2Ceil(rows)
+  val slotBits = log2Ceil(entries)
+}
+
+class Decoded extends Bundle {
+  val op = new Op
+  val predicted = Bool()
+}
+
+class Renamed(p: Window) extends Bundle {
+  val decoded = new Decoded
+  val a = UInt(p.tagBits.W)
+  val b = UInt(p.tagBits.W)
+  val dest = UInt(p.tagBits.W)
+  val old = UInt(p.tagBits.W)
+}
+
+class Scheduled(p: Window) extends Bundle {
+  val u = new Renamed(p)
+  val row = UInt(p.rowBits.W)
+  val precedingStore = UInt(p.slotBits.W)
+}
+
+class Completion(p: Window) extends Bundle {
+  val result = new Result
+  val dest = UInt(p.tagBits.W)
+  val old = UInt(p.tagBits.W)
+  val miss = Bool()
+  val forwarded = Bool()
+  val value = UInt(32.W)
+}
+
+class Events(p: Window) extends Bundle {
+  val occupiedRows = UInt((p.rowBits + 1).W)
+  val pending = UInt((p.slotBits + 1).W)
+  val bypass = Bool()
+  val contention = Bool()
+  val blockedRob = Bool()
+  val blockedPrf = Bool()
+  val memoryConflict = Bool()
+  val forwarded = Bool()
+  val redirect = Bool()
+  val predictedTaken = UInt(3.W)
+  val issueMask = UInt(p.width.W)
+  val issuePc = Vec(p.width, UInt(32.W))
+  val allocated = UInt(3.W)
+  val freed = UInt(3.W)
+}
+
+class RiscvSpeculative(val p: Window = Window()) extends Module {
+  import p._
+  val io = IO(new CoreIO(width))
+  val events = IO(Output(new Events(p)))
+  private val lanes = 0 until width
+  private val rowsRange = 0 until rows
+  def lanesOf[T <: Data](gen: => T): Vec[T] = Vec(width, gen)
+  def bits(xs: Seq[Bool]): UInt = VecInit(xs).asUInt
+  def slot(row: UInt, lane: Int): UInt = Cat(row, lane.U(log2Ceil(width).W))
+
+  val halted = RegInit(false.B)
+  val trap = RegInit(0.U.asTypeOf(new Trap))
+  io.halted := halted
+  io.trap := trap
+  val pc = RegInit("h80000000".U(32.W))
+  io.fetchPc := pc
+  val head = RegInit(0.U(rowBits.W))
+  val tail = RegInit(0.U(rowBits.W))
+  val count = RegInit(0.U((rowBits + 1).W))
+  val live = RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))
+  val pending = RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))
+  val complete = RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))
+  val completion = lanes.map(_ => Mem(rows, new Completion(p)))
+  val bank = lanes.map(i => completion(i)(head))
+
+  // Physical zero is permanently reserved. A destination becomes reusable
+  // only when the instruction replacing it commits, even across multiple WAWs.
+  val prf = RegInit(VecInit(Seq.fill(phys)(0.U(32.W))))
+  val busy = RegInit(0.U(phys.W))
+  def identityMap = VecInit((0 until 32).map(_.U(tagBits.W)))
+  val speculative = RegInit(identityMap)
+  val committed = RegInit(identityMap)
+  val initial = ((BigInt(1) << 32) - 1).U(phys.W)
+  val used = RegInit(initial)
+  val free = RegInit(UInt(phys.W), ~initial)
+  def bit(tag: UInt, enable: Bool): UInt = Mux(enable, UIntToOH(tag, phys), 0.U)
+
+  // In-order commit. Allow a prefix of the head row, stopping at the first
+  // incomplete operation, second memory access, redirect or exception.
+  val active = lanes.map(i => live(i)(head))
+  val done = lanes.map(i => complete(i)(head))
+  val request = Wire(lanesOf(Bool()))
+  val mem = Mux1H(request, bank.map(_.result))
+  val forwarded = (request.asUInt & bits(bank.map(_.forwarded))).orR
+  val readData = Access(io.mem, request.asUInt.orR && !forwarded, mem, io.byteWindow)
+  val accept = Wire(lanesOf(Bool()))
+  val fault = Wire(lanesOf(Bool()))
+  val miss = Wire(lanesOf(Bool()))
+  val conflict = Wire(lanesOf(Bool()))
+  val records = Wire(lanesOf(new Commit))
+  val newNames = Wire(lanesOf(UInt(phys.W)))
+  val oldNames = Wire(lanesOf(UInt(phys.W)))
+  val retiringLoads = Wire(lanesOf(UInt(phys.W)))
+  val nextMap = WireDefault(committed)
+  var prefix: Bool = true.B
+  var seenMemory: Bool = false.B
+  for (i <- lanes) {
+    val b = bank(i)
+    val r = b.result
+    val candidate = prefix && active(i) && done(i)
+    val except = r.cause =/= Cause.none
+    conflict(i) := candidate && r.memory && seenMemory
+    request(i) := candidate && r.memory && !seenMemory && !except
+    val accessError = request(i) && !b.forwarded && io.mem.ready && io.mem.error
+    fault(i) := (candidate && except) || accessError
+    accept(i) := candidate && !except &&
+      (!r.memory || (!seenMemory && (b.forwarded || (io.mem.ready && !io.mem.error))))
+    miss(i) := accept(i) && b.miss
+    when(fault(i)) {
+      halted := true.B
+      trap.pc := r.pc
+      trap.cause := Mux(except, r.cause, Mux(r.load, Cause.loadAccess, Cause.storeAccess))
+      trap.tval := Mux(except, r.tval, r.data)
+    }
+    val rec = records(i)
+    rec.valid := accept(i)
+    rec.pc := r.pc
+    rec.inst := r.inst
+    rec.rd := r.rd
+    rec.data := Mux(r.load && !b.forwarded, readData, b.value)
+    rec.taken := r.taken
+    val write = accept(i) && r.rd =/= 0.U
+    newNames(i) := bit(b.dest, write)
+    oldNames(i) := bit(b.old, write)
+    when(write) { nextMap(r.rd) := b.dest }
+    val portLoad = write && r.load && !b.forwarded
+    retiringLoads(i) := bit(b.dest, portLoad)
+    when(portLoad) { prf(b.dest) := readData }
+    prefix = prefix && (!active(i) || (accept(i) && !b.miss))
+    seenMemory = seenMemory || request(i)
+  }
+  // Pack a partially retired row for the common Chapter 19 trace interface.
+  val first = PriorityEncoder(bits(active))
+  for (i <- lanes) {
+    io.retire(i) := records(first + i.U)
+    io.retire(i).valid := (first +& i.U) < width.U && records(first + i.U).valid
+  }
+  val pop = count =/= 0.U && prefix
+  val redirect = miss.asUInt.orR
+  val flush = redirect || fault.asUInt.orR
+  val recoveryPc = Mux1H(miss, bank.map(b =>
+    Mux(b.result.taken, b.result.target, b.result.pc + 4.U)))
+  val released = oldNames.reduce(_ | _)
+  val usedNext = (used | newNames.reduce(_ | _)) & ~released
+  committed := nextMap
+  used := usedNext
+
+  // Fetch and prediction. Direct jumps always predict taken. A 64-entry
+  // bimodal table learns conditional branches at commit. JALR predicts +4.
+  val counters = RegInit(VecInit(Seq.fill(64)(1.U(2.W))))
+  val fPc = Reg(lanesOf(UInt(32.W)))
+  val fWord = Reg(lanesOf(new FetchWord))
+  val fTaken = Reg(lanesOf(Bool()))
+  val fMask = RegInit(0.U(width.W))
+  val d = Reg(lanesOf(new Decoded))
+  val dMask = RegInit(0.U(width.W))
+  val dispatch = Reg(lanesOf(new Renamed(p)))
+  val dispatchMask = RegInit(0.U(width.W))
+  val blockedRob = dispatchMask.orR && count === rows.U
+  val push = dispatchMask.orR && !blockedRob && !flush
+  val blockedPrf = dMask.orR && PopCount(free) < width.U
+  val advance = !blockedRob && !blockedPrf && !halted
+  val predict = Wire(lanesOf(Bool()))
+  val fetchMask = Wire(lanesOf(Bool()))
+  val target = Wire(lanesOf(UInt(32.W)))
+  var sequential: Bool = true.B
+  for (i <- lanes) {
+    val addr = pc + (4 * i).U
+    val inst = io.fetch(i).inst
+    val jal = inst(6, 0) === RiscvOpcodes.JAL
+    val branch = inst(6, 0) === RiscvOpcodes.BRANCH
+    fetchMask(i) := sequential
+    predict(i) := sequential && (jal || (branch && counters(addr(7, 2))(1)))
+    target(i) := addr + Mux(jal, RiscvImmGen.immJ(inst), RiscvImmGen.immB(inst))
+    sequential = sequential && !predict(i)
+    val r = records(i)
+    val idx = r.pc(7, 2)
+    val cnt = counters(idx)
+    when(accept(i) && r.inst(6, 0) === RiscvOpcodes.BRANCH) {
+      counters(idx) := Mux(r.taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
+    }
+    val decoded = Scalar.decode(fPc(i), fWord(i))
+    when(advance) {
+      fPc(i) := addr
+      fWord(i) := io.fetch(i)
+      fTaken(i) := predict(i)
+      d(i).op := decoded
+      d(i).predicted := fTaken(i)
+    }
+  }
+  when(advance) {
+    pc := Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
+    fMask := fetchMask.asUInt
+    dMask := fMask
+    dispatchMask := dMask
+  }.elsewhen(push) { dispatchMask := 0.U }
+  when(flush) {
+    pc := recoveryPc
+    fMask := 0.U
+    dMask := 0.U
+    dispatchMask := 0.U
+  }
+
+  // Rename in lane order. Bypass earlier allocations to all three lookups,
+  // including the superseded name saved for commit.
+  val renamed = Wire(lanesOf(new Renamed(p)))
+  val allocation = Wire(lanesOf(UInt(phys.W)))
+  var available: UInt = free
+  for (i <- lanes) {
+    val op = d(i).op
+    val u = renamed(i)
+    val choice = PriorityEncoderOH(available)
+    available = available & ~choice
+    val allocate = dMask(i) && op.writes && advance && !flush
+    allocation(i) := Mux(allocate, choice, 0.U)
+    def lookup(reg: UInt): UInt =
+      (0 until i).foldLeft(speculative(reg)) { (old, j) =>
+        Mux(dMask(j) && d(j).op.writes && d(j).op.dec.rd === reg, renamed(j).dest, old)
+      }
+    u.decoded := d(i)
+    u.a := Mux(op.useA, lookup(op.dec.rs1), 0.U)
+    u.b := Mux(op.useB, lookup(op.dec.rs2), 0.U)
+    u.old := lookup(op.dec.rd)
+    u.dest := Mux(op.writes, OHToUInt(choice), 0.U)
+    when(allocate) { speculative(op.dec.rd) := u.dest }
+  }
+  when(advance) { dispatch := renamed }
+  val allocated = allocation.reduce(_ | _)
+  free := (free & ~allocated) | released
+  when(flush) {
+    speculative := nextMap
+    free := ~usedNext
+  }
+
+  // Dispatch records the exact youngest preceding store, even if its
+  // address isn't known yet. No load may forward from a more distant alias.
+  val lastStore = RegInit(0.U(slotBits.W))
+  var previous: UInt = lastStore
+  val scheduled = Wire(lanesOf(new Scheduled(p)))
+  val issue = Wire(lanesOf(Bool()))
+  val skipped = Wire(lanesOf(Bool()))
+  val contended = Wire(lanesOf(Bool()))
+  val atWb = Reg(lanesOf(new Scheduled(p)))
+  val results = Reg(lanesOf(new Result))
+  val wbValid = RegInit(VecInit(lanes.map(_ => false.B)))
+  val woken = Wire(lanesOf(UInt(phys.W)))
+  val atOrAfter = (~0.U(rows.W) << head)(rows - 1, 0)
+  def oldest(mask: UInt): UInt = {
+    val suffix = mask & atOrAfter
+    PriorityEncoder(Mux(suffix.orR, suffix, mask))
+  }
+
+  for (i <- lanes) {
+    val queue = Mem(rows, new Scheduled(p))
+    val srcA = Reg(Vec(rows, UInt(tagBits.W)))
+    val srcB = Reg(Vec(rows, UInt(tagBits.W)))
+    val insert = push && dispatchMask(i)
+    val put = Wire(new Scheduled(p))
+    put.u := dispatch(i)
+    put.row := tail
+    put.precedingStore := previous
+    previous = Mux(insert && dispatch(i).decoded.op.c.memWrite, slot(tail, i), previous)
+    when(insert) {
+      queue(tail) := put
+      srcA(tail) := put.u.a
+      srcB(tail) := put.u.b
+    }
+
+    // Wakeup/select. One oldest-ready grant per bank; no crossbar stealing.
+    val ready = pending(i) & bits(rowsRange.map(j => !busy(srcA(j)) && !busy(srcB(j))))
+    val chosen = oldest(ready)
+    issue(i) := ready.orR && !flush
+    scheduled(i) := queue(chosen)
+    skipped(i) := issue(i) && chosen =/= oldest(pending(i))
+    contended(i) := PopCount(ready) > 1.U
+    events.issuePc(i) := scheduled(i).u.decoded.op.pc
+
+    // Register read, execute and writeback use independent valid bits.
+    val read = RegEnable(scheduled(i), issue(i))
+    val reading = RegNext(issue(i), false.B)
+    val x = RegEnable(read, reading)
+    val a = RegEnable(prf(read.u.a), reading)
+    val b = RegEnable(prf(read.u.b), reading)
+    val executing = RegNext(reading && !flush, false.B)
+    val result = Scalar.execute(x.u.decoded.op, a, b, io.byteWindow)
+    wbValid(i) := executing && !flush
+    when(executing) {
+      results(i) := result
+      atWb(i) := x
+    }
+    val added = Mux(insert, UIntToOH(tail, rows), 0.U)
+    val removed = Mux(accept(i), UIntToOH(head, rows), 0.U)
+    val granted = Mux(issue(i), UIntToOH(chosen, rows), 0.U)
+    val finished = Mux(wbValid(i), UIntToOH(atWb(i).row, rows), 0.U)
+    live(i) := Mux(flush, 0.U, (live(i) & ~removed) | added)
+    pending(i) := Mux(flush, 0.U, (pending(i) & ~granted) | added)
+    complete(i) := Mux(flush, 0.U, (complete(i) & ~removed) | finished)
+    assert((pending(i) & ~live(i)) === 0.U && (complete(i) & ~live(i)) === 0.U)
+    assert((finished & ~live(i)) === 0.U)
+  }
+  lastStore := previous
+
+  // ROB-resident load/store queue. Two safe sources: the store holding
+  // the external port or an earlier store completing in the same row.
+  // Both require the nearest older store tag, identical start address
+  // and full coverage. All other loads wait for ordered port service.
+  val portTag = Mux1H(request, lanes.map(i => slot(head, i)))
+  for (i <- lanes) {
+    val w = atWb(i)
+    val r = results(i)
+    val same = (0 until i).map { j =>
+      wbValid(j) && results(j).store && results(j).cause === Cause.none &&
+        atWb(j).row === w.row && w.precedingStore === slot(w.row, j)
+    }
+    val port = io.mem.valid && mem.store && w.precedingStore === portTag
+    val source = Mux1H(port +: same, mem +: (0 until i).map(j => results(j)))
+    val hit = r.load && (port +: same).reduce(_ || _) &&
+      source.data === r.data && source.inst(13, 12) >= r.inst(13, 12)
+    val store = source.storeData
+    val signed = !r.inst(14)
+    val extract = MuxLookup(r.inst(13, 12), store)(Seq(
+      0.U -> Cat(Fill(24, signed && store(7)), store(7, 0)),
+      1.U -> Cat(Fill(16, signed && store(15)), store(15, 0))))
+    val entry = Wire(new Completion(p))
+    entry.result := r
+    entry.dest := w.u.dest
+    entry.old := w.u.old
+    entry.miss := w.u.decoded.predicted =/= r.taken
+    entry.forwarded := hit
+    entry.value := Mux(hit, extract, r.data)
+    val write = wbValid(i) && !flush && r.rd =/= 0.U && (!r.load || hit)
+    when(wbValid(i) && !flush) { completion(i)(w.row) := entry }
+    when(write) { prf(w.u.dest) := entry.value }
+    woken(i) := bit(w.u.dest, write)
+  }
+  val wake = woken.reduce(_ | _) | retiringLoads.reduce(_ | _)
+  busy := Mux(flush, 0.U, (busy & ~wake) | allocated)
+  when(push) { tail := tail + 1.U }
+  when(pop) { head := head + 1.U }
+  when(push =/= pop) { count := Mux(push, count + 1.U, count - 1.U) }
+  when(flush) {
+    head := 0.U
+    tail := 0.U
+    count := 0.U
+    lastStore := 0.U
+  }
+
+  events.occupiedRows := count
+  events.pending := PopCount(pending.asUInt)
+  events.bypass := skipped.asUInt.orR
+  events.contention := contended.asUInt.orR
+  events.blockedRob := blockedRob
+  events.blockedPrf := blockedPrf
+  events.memoryConflict := conflict.asUInt.orR
+  events.forwarded := forwarded
+  events.redirect := redirect
+  events.predictedTaken := PopCount(lanes.map(i => accept(i) && bank(i).result.taken && !miss(i)))
+  events.issueMask := issue.asUInt
+  events.allocated := PopCount(allocated)
+  events.freed := PopCount(released)
+  io.issued := PopCount(issue)
+  io.block := MuxCase(Block.full, Seq(
+    (halted || fault.asUInt.orR) -> Block.stop, redirect -> Block.redirect,
+    (io.mem.valid && !io.mem.ready) -> Block.waitMem,
+    events.memoryConflict -> Block.port, blockedRob -> Block.control,
+    blockedPrf -> Block.waw, !pending.asUInt.orR -> Block.fill, !issue.asUInt.orR -> Block.raw))
+
+  assert(count <= rows.U)
+  assert(!free(0) && !busy(0) && prf(0) === 0.U)
+  assert((used & free) === 0.U && PopCount(used) === 32.U)
+  assert((wake & ~busy) === 0.U)
+  assert(!halted || (count === 0.U && !io.mem.valid && !accept.asUInt.orR))
+}
+
+object GenerateSpecu extends App {
+  _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
+    new RiscvSpeculative(), args = Array("--target-dir", "generated"),
+    firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
+      "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
+}

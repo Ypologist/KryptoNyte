@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Full strict-RV32I gate, followed by variable-latency execution tests.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+name=${1:-specu}
+case "$name" in
+  specu) model=SpecuNyte; processor=specunyte; width=2 ;;
+  *) echo "Unknown speculative configuration" >&2; exit 1 ;;
+esac
+core="rtl/$model/rv32i"
+sim="tests/sim/build/${name}_sim"
+out="$core/target"
+export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
+(cd "$core" && sbt clean test)
+tests/run_riscv_conformance_tests.sh --processor "$processor"
+verilator --lint-only -I"$core/generated" --top-module RiscvSpeculative "$core/generated/RiscvSpeculative.sv"
+# Replay every architectural ELF with variable response latency as well.
+suite=tests/output/conformance/"$processor"
+count=0
+while IFS= read -r elf; do
+  dut=$(dirname "$elf")
+  count=$((count + 1))
+  "$sim" --elf "$dut/test.elf" --signature "$dut/wait.sig" \
+    --trace "$dut/wait.trace" --wait-cycles 6 --log "$dut/wait.log"
+  cmp "$dut/../ref/Reference-Spike.signature" "$dut/wait.sig"
+  python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$dut/test.elf"
+done < <(find "$suite" -path '*/dut/test.elf' | sort)
+[[ $count == 40 && $count == "$(find "$suite" -name "DUT-$model.signature" | wc -l)" ]]
+echo "Verified $count architectural programs with memory waits"
+for fixture in pairs width_stress rob_wrap speculation; do
+  src=rtl/DuoIssueNyte/rv32i/src/test/resources
+  if [[ $fixture == rob_wrap ]]; then src=rtl/ReorderNyte/rv32i/src/test/resources; fi
+  if [[ $fixture == speculation ]]; then src=rtl/SpecuNyte/rv32i/src/test/resources; fi
+  "${RISCV_TOOLCHAIN_PREFIX:-riscv64-unknown-elf-}gcc" -nostdlib -march=rv32i -mabi=ilp32 -mno-relax \
+    -T tests/riscof/zeronyte/env/link.ld "$src/$fixture.S" -o "$out/$fixture.elf"
+  timeout 30 spike --isa=rv32i --log-commits "--log=$out/$fixture.spike" \
+    "+signature=$out/$fixture.ref" +signature-granularity=4 "$out/$fixture.elf"
+  for delay in 0 6; do
+    run="$out/$fixture.$delay"
+    "$sim" --elf "$out/$fixture.elf" --signature "$run.sig" \
+      --trace "$run.trace" --execution "$run.exec" --wait-cycles "$delay"
+    cmp "$out/$fixture.ref" "$run.sig"
+    python3 tests/riscof/issue_trace.py "$run.trace" "$out/$fixture.spike" "$out/$fixture.elf"
+  done
+done
+# Require real OoO grants, retirement-width saturation, rename reuse and
+# recovery. The signature alone cannot prove the store bypass was used.
+awk -v width="$width" 'NR>1 {
+  if ($4 == 2^width - 1) full++
+  if ($2 && $8) bypass++
+  if ($10) hits++
+  alloc += $6
+  if ($11) redirects++
+  if (split($12,pcs,",") == width+1) wide++
+} END {exit !(alloc > 128 && full && wide && bypass && redirects && hits)}' "$out/speculation.6.exec"
+echo "$name passed RTL, lint, RISCOF, ELF and speculative execution checks"
