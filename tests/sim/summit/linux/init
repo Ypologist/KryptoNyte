@@ -1,0 +1,27 @@
+#!/bin/sh
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+echo "Online CPUs $(cat /sys/devices/system/cpu/online)"
+/bin/hart 0 & h0=$!
+/bin/hart 1 & h1=$!
+wait "$h0"; r0=$?
+wait "$h1"; r1=$?
+echo "Pinned CPU0 status $r0 CPU1 status $r1"
+if [ "$r0:$r1" = "0:0" ]; then
+    echo "Both integer and FP checks passed"
+fi
+if [ -x /bin/matrix ]; then
+    /bin/matrix 0 & m0=$!
+    /bin/matrix 1 & m1=$!
+    wait "$m0"; a=$?
+    wait "$m1"; b=$?
+    echo "Matrix 0 status $a Matrix 1 status $b"
+    if /bin/busybox gzip -c /bin/matrix > /tmp/program.gz &&
+       /bin/busybox gzip -dc /tmp/program.gz > /tmp/unpacked &&
+       /bin/busybox cmp /bin/matrix /tmp/unpacked; then
+        echo "BusyBox gzip round trip passed"
+    fi
+fi
+exec /bin/sh -i

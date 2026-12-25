@@ -1,0 +1,67 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.util._
+
+case class Widths(fetch: Int = 8, decode: Int = 8, rename: Int = 8, dispatch: Int = 8,
+                  issue: Int = 8, retire: Int = 8) {
+  require(Seq(fetch, decode, rename, dispatch, issue, retire).forall(n => n >= 1 && n <= 16))
+}
+case class Pipes(simple: Int = 6, complex: Int = 2, branch: Int = 4, loads: Int = 4,
+                 addresses: Int = 2, stores: Int = 2, floating: Int = 6) {
+  require(Seq(simple, complex, branch, loads, addresses, stores, floating).forall(_ > 0))
+}
+case class Cache(bytes: Int, ways: Int, banks: Int, ports: Int, mshrs: Int, line: Int = 64) {
+  require(Seq(line, banks).forall(isPow2(_)) && Seq(bytes, ways, ports, mshrs).forall(_ > 0))
+  require(bytes % (ways * line * banks) == 0 && isPow2(bytes / ways / line / banks))
+  val setsPerBank = bytes / ways / line / banks
+}
+case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: Int = 128,
+                  lsq: Int = 96, threads: Int = 1, pipes: Pipes = Pipes(),
+                  l1i: Cache = Cache(65536, 4, 4, 1, 8),
+                  l1d: Cache = Cache(98304, 6, 8, 1, 16),
+                  l2: Cache = Cache(2097152, 8, 8, 1, 32),
+                  iTlb: Int = 16, dTlb: Int = 16, history: Int = 256, checkpoints: Int = 16) {
+  require(threads == 1 || threads == 2)
+  require(Seq(rob, prf, iq, lsq).forall(n => n > 0 && n % threads == 0))
+  require(Seq(iTlb, dTlb, history).forall(isPow2(_)) && checkpoints > 0)
+  require(prf >= threads * 32 + width.rename && rob >= width.retire.max(width.dispatch))
+  val perHart = rob / threads
+}
+object Summit {
+  def scale(n: Int, harts: Int = 1): Summit =
+    Summit(rob = n, prf = n + 96, threads = harts)
+  val bringup = Summit(Widths(1,1,1,1,1,1), rob = 16, prf = 48, iq = 8, lsq = 8,
+    pipes = Pipes(1,1,1,1,1,1,1), iTlb = 8, dTlb = 8)
+  val eight = scale(320)
+  val spatial = scale(320, 2)
+}
+
+// Increment is bounded by the ring size. Use a carry bit even for a
+// power-of-two depth and never permit the unused binary pointer codes.
+object Ring {
+  def add(ptr: UInt, amount: UInt, size: Int): UInt = {
+    val sum = ptr +& amount
+    Mux(sum >= size.U, sum - size.U, sum)(log2Ceil(size)-1,0)
+  }
+  def distance(first: UInt, last: UInt, size: Int): UInt =
+    Mux(last >= first, last - first, (size.U +& last) - first)(log2Ceil(size)-1,0)
+}
+
+class Retirement extends Bundle {
+  val valid = Bool()
+  val pc = UInt(64.W)
+  val insn = UInt(32.W)
+  val rd = UInt(5.W)
+  val fp = Bool()
+  val data = UInt(64.W)
+  val flags = UInt(5.W)
+  val mode = UInt(2.W)
+}
+class Trap extends Bundle {
+  val valid = Bool()
+  val pc = UInt(64.W)
+  val cause = UInt(64.W)
+  val tval = UInt(64.W)
+}
