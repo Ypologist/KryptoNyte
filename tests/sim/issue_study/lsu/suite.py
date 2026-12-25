@@ -65,6 +65,16 @@ def run(task):
     return record
 
 
+def write_results(output, results):
+    # Optional port and predictor counters appear only on their own models.
+    # Preserve every available column and leave unsupported events blank.
+    columns = list(dict.fromkeys(k for r in results for k in r))
+    with output.open("w") as f:
+        table = csv.DictWriter(f, columns, lineterminator="\n")
+        table.writeheader()
+        table.writerows(results)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest", type=Path)
@@ -82,7 +92,4 @@ if __name__ == "__main__":
     rows.sort(key=lambda r: -int(r["cycles"]))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = list(pool.map(run, [(args, sim, row) for row in rows for sim in args.simulators]))
-    with (args.output / "suite.csv").open("w") as f:
-        table = csv.DictWriter(f, list(results[0]), lineterminator="\n")
-        table.writeheader()
-        table.writerows(results)
+    write_results(args.output / "suite.csv", results)
