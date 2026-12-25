@@ -3,6 +3,14 @@ package scabook.riscv
 
 object DeepWindow {
   val config = Window(width = 4, entries = 32, deep = true)
+  // The original ten-stage window can reserve nine four-writer
+  // packets before the first commit's old names are available again.
+  // Keep all eight existing ROB rows and both head snapshots.
+  val credit = config.copy(retimed = true, extraRegisters = 4)
+  // Eight ROB rows and two pre-dispatch reservation packets can
+  // occupy forty names. A further packet isolates coincident pressure.
+  val names72 = credit.copy(extraRegisters = 8)
+  val names76 = credit.copy(extraRegisters = 12)
   // Four destinations per cycle for twelve cycles from reservation
   // through delayed release. Keep the original eight four-slot rows.
   val sustained = config.copy(retimed = true, drain = true, stream = true,
@@ -22,10 +30,13 @@ object DeepWindow {
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled or tandem")
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled or tandem")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("credit")) DeepWindow.credit
+    else if (args.contains("names72")) DeepWindow.names72
+    else if (args.contains("names76")) DeepWindow.names76
     else if (args.contains("scout")) DeepWindow.scout
     else if (args.contains("coupled")) DeepWindow.coupled
     else if (args.contains("tandem")) DeepWindow.tandem

@@ -18,6 +18,9 @@ def require(cond, what):
 def measure(row, args):
     build, name = row["build"], row["program"]
     image = args.images / build / (name + ".bin")
+    if not image.is_file():
+        # The public Chapter 19 replay keeps each program in a subdirectory.
+        image = args.images / build / name / "code.bin"
     log = args.out / (build + "-" + name + ".log")
     digest = sha256(image.read_bytes()).hexdigest()
     require(digest == row["image_sha256"], image)
