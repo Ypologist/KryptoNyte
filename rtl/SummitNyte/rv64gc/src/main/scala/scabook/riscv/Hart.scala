@@ -1,0 +1,286 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.util._
+
+class PlatformIO extends Bundle {
+  val resetPc = Input(UInt(64.W))
+  val hart = Input(UInt(64.W))
+  val pending = Input(UInt(12.W))
+  val time = Input(UInt(64.W))
+  val snoop = Input(Valid(UInt(64.W)))
+  val fetch = new MemoryPort
+  val mem = new MemoryPort
+  val retire = Output(new Retirement)
+  val trap = Output(new Trap)
+  val pc = Output(UInt(64.W))
+  val state = Output(UInt(4.W))
+  val itlbMiss = Output(Bool())
+  val dtlbMiss = Output(Bool())
+  val walking = Output(Bool())
+}
+
+// Precise bring-up engine and serialized system path. All external writes
+// require the oldest instruction, an accepted response and no access fault.
+class SummitHart(p: Summit = Summit.bringup) extends Module {
+  import X._
+  val io = IO(new PlatformIO)
+  val boot :: fetch :: split :: execute :: memory :: product :: quotient :: floating :: Nil = Enum(8)
+  val state = RegInit(boot)
+  val pc = Reg(UInt(64.W))
+  val raw = Reg(UInt(32.W))
+  val x = RegInit(VecInit(Seq.fill(32)(0.U(64.W))))
+  val fp = Reg(Vec(32,UInt(64.W)))
+  val priv = Module(new Privilege).io
+  val mmu = Module(new Sv39(p)).io
+  val i = Compressed(raw)
+  val op = i(6,0)
+  val rd = i(11,7)
+  val rs1 = i(19,15)
+  val rs2 = i(24,20)
+  val a = x(rs1)
+  val b = x(rs2)
+  val f = i(14,12)
+  val fall = next(pc,raw)
+  val isM = member(op,51,59) && i(31,25) === 1.U && (!op(3) || f === 0.U || f(2))
+  val isFP = member(op,67,71,75,79,83)
+  val isFPmem = member(op,7,39)
+  val isA = op === 47.U
+  val amofn = i(31,27)
+  val lr = isA && amofn === 2.U
+  val sc = isA && amofn === 3.U
+  val store = member(op,35,39) || (isA && !lr)
+  val load = member(op,3,7)
+  val fpEnabled = priv.status(14,13).orR
+  val access = (op === 3.U && f =/= 7.U) || (op === 35.U && !f(2)) ||
+    (isFPmem && fpEnabled && member(f,2,3)) ||
+    (isA && member(f,2,3) && member(amofn,0,1,2,3,4,8,12,16,20,24,28) && (!lr || !rs2.orR))
+  val addr = a + Mux(isA,0.U,Mux(store,immS(i),immI(i)))
+  val size = f(1,0)
+  val misaligned = (addr(2,0) & VecInit(0.U,1.U,3.U,7.U)(size)).orR
+  val fetching = state === fetch || state === split
+  val ifPC = Mux(state === split, pc + 2.U, pc)
+  val boundary = state === fetch && !mmu.walking
+  val interrupt = boundary && priv.interrupt.orR
+  val retired = WireDefault(false.B)
+  val trap = WireDefault(0.U.asTypeOf(new Trap))
+  val nextPC = WireDefault(fall)
+  val value = WireDefault(0.U(64.W))
+  val intWrite = WireDefault(false.B)
+  val floatWrite = WireDefault(false.B)
+  val flags = WireDefault(0.U(5.W))
+  def fault(cause: UInt, tval: UInt): Unit = {
+    trap.valid := true.B
+    trap.cause := cause
+    trap.tval := tval
+  }
+  def illegal(): Unit = fault(2.U,raw)
+  trap.pc := pc
+  priv.hart := io.hart
+  priv.time := io.time
+  priv.pending := io.pending
+  priv.inst := i
+  priv.source := a
+  priv.commit := retired
+  priv.retired := retired.asUInt
+  priv.trap := trap
+  priv.flags := flags
+  priv.dirty := retired && (floatWrite || (isFP && flags.orR))
+  mmu.valid := (fetching && !interrupt) || state === memory
+  mmu.address := Mux(fetching,ifPC,addr)
+  mmu.exec := fetching
+  mmu.store := !fetching && store
+  mmu.flush := priv.invalidate
+  mmu.mode := Mux(state === memory && priv.status(17),priv.status(12,11),priv.mode)
+  mmu.status := priv.status
+  mmu.satp := priv.satp
+  val translated = mmu.ready && !mmu.pageFault && !mmu.accessFault
+  io.fetch.valid := fetching && !interrupt && translated && !pc(0)
+  io.fetch.address := mmu.addressOut
+  io.fetch.size := Mux(ifPC(11,0) === 4094.U || state === split,1.U,2.U)
+  io.fetch.write := false.B
+  io.fetch.data := 0.U
+  io.itlbMiss := fetching && mmu.miss
+  io.dtlbMiss := !fetching && mmu.miss
+  io.walking := mmu.walking
+  io.pc := pc
+  io.state := state
+
+  val alu = Module(new IntegerLane).io
+  alu.i := i
+  alu.pc := pc
+  alu.fall := fall
+  alu.a := a
+  alu.b := b
+  val mul = Module(new ProductLane(5)).io
+  mul.valid := state === execute && isM && !f(2)
+  mul.kill := false.B
+  mul.tag := rd
+  mul.a := a
+  mul.b := b
+  mul.func := f(1,0)
+  mul.narrow := op(3)
+  val div = Module(new QuotientLane).io
+  div.start := state === execute && isM && f(2)
+  div.kill := false.B
+  div.a := a
+  div.b := b
+  div.rem := f(1)
+  div.unsigned := f(0)
+  div.narrow := op(3)
+  val fl = Module(new FloatingLane).io
+  fl.start := state === floating
+  fl.inst := i
+  fl.a := fp(rs1)
+  fl.b := fp(rs2)
+  fl.c := fp(i(31,27))
+  fl.x := a
+  fl.frm := priv.frm
+
+  val reserved = RegInit(false.B)
+  val location = Reg(UInt(64.W))
+  val extent = Reg(UInt(2.W))
+  val lost = io.snoop.valid && io.snoop.bits(63,3) === location(63,3)
+  val success = reserved && !lost && location === mmu.addressOut && extent === size
+  val old = io.mem.read
+  val loadData = MuxLookup(f,old)(Seq(0.U -> sx(old(7,0)),1.U -> sx(old(15,0)),2.U -> word(old),
+    4.U -> old(7,0),5.U -> old(15,0),6.U -> old(31,0)))
+  val inRam = mmu.addressOut(63,28) === 8.U
+  val port = state === memory && translated && (!isA || inRam)
+  io.mem.valid := Mux(mmu.walking,mmu.mem.valid,port)
+  io.mem.address := Mux(mmu.walking,mmu.mem.address,mmu.addressOut)
+  io.mem.size := Mux(mmu.walking,mmu.mem.size,size)
+  val storeValue = Mux(isFPmem,fp(rs2),Mux(isA && !sc,Atomic(amofn,old,b,size === 2.U),b))
+  io.mem.write := Mux(mmu.walking,mmu.mem.write,port && store && (!sc || success))
+  io.mem.data := Mux(mmu.walking,mmu.mem.data,storeValue)
+  mmu.mem.ready := io.mem.ready
+  mmu.mem.read := old
+  mmu.mem.error := io.mem.error
+  when(lost || (io.mem.valid && io.mem.ready && io.mem.write && io.mem.address(63,3) === location(63,3))) {
+    reserved := false.B
+  }
+  when(state === boot) {
+    pc := io.resetPc
+    state := fetch
+  }
+  when(fetching) {
+    when(interrupt) { fault(priv.interrupt,0.U) }
+      .elsewhen(pc(0)) { fault(0.U,pc) }
+      .elsewhen(mmu.ready) {
+        when(mmu.pageFault) { fault(12.U,ifPC) }
+          .elsewhen(mmu.accessFault || (io.fetch.ready && io.fetch.error)) { fault(1.U,ifPC) }
+          .elsewhen(io.fetch.ready) {
+            val first = io.fetch.read(15,0)
+            when(state === split) {
+              raw := Cat(first,raw(15,0))
+              state := execute
+            }.elsewhen(first(1,0) =/= 3.U) {
+              raw := first
+              state := execute
+            }.elsewhen(pc(11,0) === 4094.U) {
+              raw := first
+              state := split
+            }.otherwise {
+              raw := io.fetch.read(31,0)
+              state := execute
+            }
+          }
+      }
+  }
+  when(state === execute) {
+    when(alu.legal) {
+      nextPC := alu.target
+      value := alu.value
+      intWrite := op =/= 99.U
+      retired := true.B
+    }.elsewhen(isM) { state := Mux(f(2),quotient,product) }
+      .elsewhen(isFP && fpEnabled && fl.legal) { state := floating }
+      .elsewhen(access) {
+        when(misaligned) { fault(Mux(store,6.U,4.U),addr) }.otherwise { state := memory }
+      }.elsewhen(op === 15.U && f < 2.U) { retired := true.B }
+      .elsewhen(i === "h00000073".U) { fault(8.U + priv.mode,0.U) }
+      .elsewhen(i === "h00100073".U) { fault(3.U,pc) }
+      .elsewhen(op === 115.U && priv.legal) {
+        when(i === "h30200073".U || i === "h10200073".U) { nextPC := priv.epc }
+        value := priv.csr
+        intWrite := f.orR
+        retired := true.B
+      }.otherwise { illegal() }
+  }
+  when(state === product && mul.out.valid) {
+    assert(mul.dest === rd)
+    intWrite := true.B
+    value := mul.out.bits
+    retired := true.B
+  }
+  when(state === quotient && div.out.valid) {
+    intWrite := true.B
+    value := div.out.bits
+    retired := true.B
+  }
+  when(state === floating && fl.done) {
+    intWrite := fl.toInt
+    floatWrite := !fl.toInt
+    value := fl.result
+    flags := fl.flags
+    retired := true.B
+  }
+  when(state === memory && mmu.ready) {
+    when(mmu.pageFault) { fault(Mux(store,15.U,13.U),addr) }
+      .elsewhen(mmu.accessFault || (isA && !inRam) || (io.mem.ready && io.mem.error)) {
+        fault(Mux(store,7.U,5.U),addr)
+      }.elsewhen(io.mem.ready) {
+        when(lr) {
+          reserved := true.B
+          location := mmu.addressOut
+          extent := size
+        }
+        when(sc) { reserved := false.B }
+        intWrite := (load && !isFPmem) || isA
+        floatWrite := load && isFPmem
+        value := Mux(sc,(!success).asUInt,Mux(isFPmem && size === 2.U,
+          Cat("hffffffff".U(32.W),old(31,0)),loadData))
+        retired := true.B
+      }
+  }
+  when(retired) {
+    assert(!trap.valid)
+    when(intWrite && rd.orR) { x(rd) := value }
+    when(floatWrite) { fp(rd) := value }
+    pc := nextPC
+    state := fetch
+  }
+  when(trap.valid) {
+    pc := priv.vector
+    reserved := false.B
+    state := fetch
+  }
+  io.trap := trap
+  io.retire.valid := retired
+  io.retire.pc := pc
+  io.retire.insn := raw
+  io.retire.mode := priv.mode
+  io.retire.rd := Mux(intWrite || floatWrite,rd,0.U)
+  io.retire.fp := floatWrite
+  io.retire.data := Mux((intWrite && rd.orR) || floatWrite,value,0.U)
+  io.retire.flags := flags
+  assert(!x(0).orR)
+  when(io.mem.write) { assert(io.mem.valid) }
+}
+
+object GenerateSummit extends App {
+  val name = args.headOption.getOrElse("hart")
+  val dut: () => RawModule = name match {
+    case "hart" => () => new SummitHart()
+    case "mul" => () => new ProductLane(9)
+    case "div" => () => new QuotientLane()
+    case "fpu" => () => new FloatingLane()
+    case "alu" => () => new IntegerLane()
+    case "mmu" => () => new Sv39(Summit.bringup)
+    case _ => throw new IllegalArgumentException("Unknown SummitNyte target: " + name)
+  }
+  _root_.circt.stage.ChiselStage.emitSystemVerilogFile(dut(),args=Array("--target-dir","generated/"+name),
+    firtoolOpts=Array("--disable-all-randomization","--strip-debug-info","--split-verilog",
+      "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
+}
