@@ -190,6 +190,114 @@ compiled O1 filter, the same 450,738 instructions take 332,202 clocks
 on Tag, 307,627 on Tandem, 330,793 on Scout and 306,218 on Coupled.
 Tag takes an estimated 225.726 µs versus Coupled at 302.626 µs.
 
+## Acceptance and controls
+
+The [frozen implementation](https://github.com/Ypologist/KryptoNyte/commit/ecf2cf4ac25a03a8be4b8de58c9857e595c4dcaf)
+keeps the original next-PC expression inside the enable when the
+experiment is disabled. A first refactor introduced an intermediate
+wire there. The emitted Tag RTL changed, even though the PC choice
+was intended to be the same. Keeping the original structure restored
+the reference hashes for Drain, Retimed, Sustained, Ahead, Relay
+and Tag. The five generated design files of each measured setting
+also match the files used in its own map and simulation.
+
+Run `bash tests/sim/check_window.sh NAME` for each entry. It calls
+[the conformance driver](../../tests/run_riscv_conformance_tests.sh)
+to regenerate the requested top with sbt, build its simulator and
+run the architectural programs. Use a separate build directory per
+configuration as shown below. The later map and digest check are
+separate steps. This experiment used Scala 2.13.18, Chisel 7.15.0, sbt 1.12.9, Verilator 5.032, RISCOF
+1.25.3 and Spike 1.1.1-dev for this record. The same simulated
+hardware passed all of the following checks.
+
+| Setting | Chisel tests | Architectural programs, normal / waits | Directed ELFs, normal / waits |
+|---|---:|---:|---:|
+| [tagwatch](https://github.com/Ypologist/KryptoNyte/commit/f15c2e5cf854be03e203762b31995187c270b08b) | 2 | 40 / 40 | 4 / 4 |
+| tandem | 6 | 40 / 40 | 4 / 4 |
+| scout | 7 | 40 / 40 | 4 / 4 |
+| coupled | 8 | 40 / 40 | 4 / 4 |
+
+Each gate checks signature and retirement against Spike, lints
+the top and exercises `pairs`, `width_stress`, `rob_wrap` and
+`speculation` at zero and six on the simulator's variable wait
+setting. These are bounded checks of the tested RV32I behavior.
+
+The [branch tests](../../rtl/DeepNyte/rv32i/src/test/scala/scabook/riscv/BranchFlightSpec.scala)
+observe the younger jump issuing behind an older blocked load.
+The successful run retires word offsets 0, 1, 2, 10, 20, 28 and
+29. The older fault retires none. Two stale returns expose two
+poison stores, with exactly one legitimate store accepted. Warmed
+successor prediction must fetch 8, 16 and 24 on consecutive edges.
+The [preview tests](../../rtl/DeepNyte/rv32i/src/test/scala/scabook/riscv/PreviewSpec.scala)
+hold an older store for 32 clocks, check the alias, then exercise
+denied, failed and authorized reads. A preview of 37 can enable
+the add of one. When the ordered read faults, only the preceding
+13 instructions retire and the dependent store never reaches RAM.
+
+## Choose by elapsed time
+
+Keep **Tag** as the RV32I general-workload control. All three variants
+reduce the cycle sums. None improves estimated time on any of the
+43 images. Weighted IPC divides total ISA retirements by total clocks.
+O1 denotes the 22-image archive including the historic DSP image of
+unknown compiler provenance. O3 covers the 21 source builds. There
+are 236,802,283 and 232,590,208 retirements respectively. Within a
+cohort the input hashes, ordered 28-byte retirement records and
+numerical results match. Tag uses its previously verified full runs.
+The instrumented control is used only for the pilots and diagnostics.
+
+| Setting | O1 clocks | IPC | ms | O3 clocks | IPC | ms | Reg. and all ps | Cell µm² |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Tag | 355,208,533 | 0.66666 | 241.358 | 349,546,565 | 0.66541 | 237.511 | 679.4829 | 23,211.61 |
+| Tandem | 348,655,252 | 0.67919 | 344.581 | 343,112,212 | 0.67788 | 339.103 | 988.3152 | 24,581.65 |
+| Scout | 349,510,283 | 0.67753 | 295.393 | 344,442,636 | 0.67527 | 291.110 | 845.1636 | 23,485.90 |
+| Coupled | 342,932,679 | 0.69052 | 338.910 | 337,881,848 | 0.68838 | 333.918 | 988.2696 | 24,853.99 |
+
+The isolated savings over O1 are 6,553,281 clocks for Tandem and
+5,698,250 for Scout. Coupled saves 12,275,854 clocks. The excess
+over the sum is 24,323 clocks at O1 and 126,435 at O3. With the
+measured cycle counts, matching Tag would require periods of
+703.8061 and 702.9407 ps for Coupled. The combined path misses
+both. These are execution-time comparisons at each mapping's
+estimated clock, without assuming physical closure.
+
+### Why did earlier values and targets yield so little?
+
+* **Coverage.** Scout confirms 4,362,944 of 11,181,431 O1 loads after
+  a preview. Those values lead their binding reads by 34,323,438
+  clocks in total. The reads overlap, consumers may have other
+  dependencies, and retirement must still arbitrate for the port.
+  `huffbench` saves 873,605 clocks. The unrolled load filter saves none.
+* **Control.** Tandem already supplies the decoded exit on 73,562,344
+  speculative edges. Dispatch blocking on the ROB grows from
+  63,198,462 clocks on Tag to 88,379,435 on Tandem. All four designs
+  still make 12,199,952 corrections on O1, including 12,185,806
+  conditional misses. On Coupled, 146,603,329 clocks separate a
+  correcting retirement and the next retirement. They overlap
+  other observations. More speculative work does not imply more
+  useful work.
+* **Selection.** At O1, Coupled has 1,371,730,716 possible slots.
+  Cleanup takes 3.56%, no eligible instruction 36.73%, too few
+  candidates 25.76%, and same-bank competition 3.94%. Excess grants
+  take 12.75% and useful work takes 17.26%. The longest grant-register
+  path takes about 638 ps. Replacing selection alone cannot fill an
+  empty ready set.
+* **Next test.** Try predicting direction into a small queue of
+  upcoming blocks ahead of fetch, outside the PC feedback loop.
+  Measure refills, incorrect directions and exposed recovery delay.
+  Require the older-store and older-fault tests to remain green and
+  charge every new cycle and register against the actual clock budget.
+
+A [correct-path replay](https://github.com/glossner/Structured_Computer_Architecture/tree/23967d8c27c14e9057aaf49d6ebcdddf5547da46/Latex/chapter19/taxonomy)
+with perfect control, packed targets, cross-row retirement, bypass,
+idealized ordered loads and free bank choice reached 2.068 and 2.029
+IPC. Those numbers are model outputs. In the separate
+[Flow32 record](https://github.com/glossner/Structured_Computer_Architecture/blob/23967d8c27c14e9057aaf49d6ebcdddf5547da46/Latex/chapter19/products/flow/totals.csv)
+RV32I plus Zmmul takes 213.583 and 211.126 ms for the common 21
+algorithms. Tag on the matching RV32I programs takes 241.354 and
+237.511 ms. This changes both implementation and ISA. It cannot
+isolate a multiplier or predictor effect.
+
 ## Reproduce the measurements
 
 Use [the earlier Tag environment](RELAY.md#replay), on a little-endian
@@ -211,7 +319,7 @@ at O3 as their own cohort. The FIR kernels above are separate diagnostics.
 
 ```bash
 set -euo pipefail
-export LC_ALL=C ASAP7_OUT="$W/mapped"
+export LC_ALL=C ASAP7_OUT="$W/mapped" KRYPTONYTE_REPO_ROOT="$PWD"
 mkdir -p "$W/tmp"
 export TMPDIR="$W/tmp"
 p="$PWD/rtl/DeepNyte/rv32i"
@@ -222,12 +330,13 @@ ref="$ILP/observations.csv"
 c++ -O3 -std=c++17 -Wall -Wextra -Werror "$t/block_profile.cpp" -o "$W/scanner"
 python3 -B "$t/block_scan.py" --scanner "$W/scanner" --streams "$STREAMS" \
   --reference "$ref" --out "$W/sizing.csv"
-(cd "$p" && sbt 'runMain scabook.riscv.GenerateDeep tagwatch')
-ISSUE_WIDTH=tagwatch bash "$s/build_issue_sim.sh"
+bash "$s/check_window.sh" tagwatch
 for core in tandem scout coupled; do
   bash "$s/check_window.sh" "$core"
+  (cd "$p/generated/$core" && sha256sum *.sv) > "$W/$core.sha256"
   python3 -B "$t/cadence.py" --build "$s/build" --out "$W/$core/focused" "$core"
   "$pd/map.sh" "$core" RiscvSpeculative "$p/generated/$core"
+  cmp "$W/$core.sha256" "$ASAP7_OUT/$core/rtl.sha256"
   "$pd/sta.sh" "$ASAP7_OUT/$core"
   python3 -B "$pd/budget.py" "$ASAP7_OUT/$core" "$W/budgets/$core"
 done
