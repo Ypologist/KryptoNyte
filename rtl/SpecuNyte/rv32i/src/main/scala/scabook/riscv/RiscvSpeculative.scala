@@ -1544,7 +1544,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // Pulse64 preclassifies the short result at insertion. A zero tag
   // never names a physical destination. Products, loads (including
   // denied reads), store fragments and empty grants advertise zero.
-  val shortName = if (holdPulse) Some(Reg(Vec(width, Vec(rows, UInt(tagBits.W))))) else None
+  val pulseName = if (holdPulse) Some(Reg(Vec(width, Vec(rows, UInt(tagBits.W))))) else None
   val pulse = if (holdPulse) Some(RegInit(VecInit(lanes.map(_ => 0.U(tagBits.W))))) else None
   val loadRows = if (paceLoads) Some(Wire(lanesOf(UInt(rows.W)))) else None
   val productRows = if (localProducts) Some(Wire(lanesOf(UInt(rows.W)))) else None
@@ -1558,7 +1558,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val put = Wire(new Scheduled(p))
     put.u := dispatch(i)
     put.row := tail
-    shortName.foreach { names =>
+    pulseName.foreach { names =>
       val op = put.u.decoded.op
       when(insert) {
         names(i)(tail) := Mux(op.writes && !op.c.memRead && !isProduct(op.inst), put.u.dest, 0.U)
@@ -1733,7 +1733,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       pulse.foreach { tags =>
         // Nonzero names belong only to uncontested fixed-latency ALU
         // producers. The full RR decode checks that invariant below.
-        tags(i) := Mux(cleanup, 0.U, Mux1H(one, shortName.get(i)))
+        tags(i) := Mux(cleanup, 0.U, Mux1H(one, pulseName.get(i)))
       }
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       partialGrant.foreach(_(i) := fragment)
