@@ -83,12 +83,12 @@ object DeepWindow {
   val flow64 = mulflow.copy(entries = 64)
   // Same compound datapath as muladd. Only the resident window grows.
   val pair64 = muladd.copy(entries = 64)
-  // The very next group after an RR bypass can already use both
-  // values. Sample that group even as it enters a vacant issue slot.
-  val launch64 = carry64.copy(dispatchReady = true)
   // Keep all Pfinish controls. Resize every ROB-indexed structure and
   // the PRF together, as in Flow64 (16 rows, 112 names, 7-bit tickets).
   val carry64 = pfinish.copy(entries = flow64.entries)
+  // The very next group after an RR bypass can already use both
+  // values. Sample that group even as it enters a vacant issue slot.
+  val launch64 = carry64.copy(dispatchReady = true)
 }
 
 object GenerateDeep extends App {
