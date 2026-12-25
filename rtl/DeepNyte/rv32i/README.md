@@ -98,3 +98,11 @@ The separate [indexed experiment](../../../physical_design/asap7/INDEXED.md)
 keeps both retirement points and skips a dependent issue grant for a
 same-packet ADD followed by a zero-displacement load. Compare with
 `drain`. Call fusion stays off in both.
+
+## Retiring successive ROB rows
+
+The [retirement study](../../../physical_design/asap7/RETIREMENT.md)
+starts from D7 (`drain`). Use `stream` to select the next row on
+actual pop. Use `sustained` to register permission to replace a full
+row and cover the delay in releasing physical names. The latter has
+80 physical registers. Both keep eight ROB rows and disable fusion.
