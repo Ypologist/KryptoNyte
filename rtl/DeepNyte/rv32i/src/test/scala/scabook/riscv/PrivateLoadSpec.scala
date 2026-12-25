@@ -38,15 +38,16 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
                             retired: Seq[Long], writes: Map[Long, Long])
       def run(tail: Seq[Long], allow: Boolean = true, refuse: Boolean = false,
               deny: Boolean = false, fault: Boolean = false, storeFault: Boolean = false,
-              exception: Int = -1, cause: Int = 3, tval: Long = 0L): Seen = {
+              exception: Int = -1, cause: Int = 3, tval: Long = 0L,
+              refuseSecond: Boolean = false, denySecond: Boolean = false): Seen = {
         val program = prefix ++ tail :+ eb
         val at = if (exception < 0) program.length - 1 else prefix.size + exception
         dut.reset.poke(true.B)
         dut.permitPrivate.get.poke(allow.B)
         // Isolate the original denial and retry contract on either port.
         dut.load2.foreach { port =>
-          port.ready.poke((!refuse).B)
-          port.error.poke(deny.B)
+          port.ready.poke((!refuse && !refuseSecond).B)
+          port.error.poke((deny || denySecond).B)
           port.data.poke(0.U)
         }
         io.byteWindow.poke(false.B)
@@ -128,6 +129,22 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
         cause = 5, tval = ram)
       assert(denied.early == Seq(ram) && denied.reads == Seq(ram) && denied.stores.isEmpty)
       assert(!denied.writes.contains(4) && !denied.writes.contains(5))
+      if (config.loadPorts == 2) {
+        // Different words and destinations on the two independent ports.
+        // A refusal or error on port one retries only that load at the head.
+        val pair = Seq(ld(rs=1), ld(260,2,1) + (3 << 7), addi(8,7,1))
+        val both = run(pair)
+        assert(both.reads.isEmpty && both.early.sorted == Seq(ram,ram+4))
+        assert(both.writes(4) == 0x11223344L && both.writes(8) == 0x55667789L)
+        for (retry <- Seq(run(pair, refuseSecond = true), run(pair, denySecond = true))) {
+          assert(retry.reads == Seq(ram+4) && retry.retired == both.retired)
+          assert(retry.writes == both.writes)
+        }
+        val trap = run(pair :+ sw(8), denySecond = true, fault = true,
+          exception = 1, cause = 5, tval = ram+4)
+        assert(trap.writes(4) == both.writes(4) && trap.retired.length == prefix.size + 1)
+        assert(!trap.writes.contains(7) && !trap.writes.contains(8) && trap.stores.isEmpty)
+      }
       val ioLoad = run(Seq(ld(0, 2, 0)))
       assert(ioLoad.early.isEmpty && ioLoad.reads == Seq(0L))
 

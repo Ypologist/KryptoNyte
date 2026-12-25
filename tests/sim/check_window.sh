@@ -32,6 +32,9 @@ case "$name" in
     ;;
   *) echo "Unknown speculative configuration" >&2; exit 1 ;;
 esac
+case "$name" in
+  pqueue|ptwin) testTask+=" *PendingStoresSpec" ;;
+esac
 core="rtl/$model/rv32i"
 sim="tests/sim/build/${name}_sim"
 out="$core/target$subdir"
