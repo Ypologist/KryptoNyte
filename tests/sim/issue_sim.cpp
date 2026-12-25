@@ -1,6 +1,9 @@
 // Licensed under the Solderpad Hardware License v 2.1
 // Direct memory adapter for KryptoNyte's existing ELF and signature utilities.
 #include "VScalar.h"
+#ifdef D7_INDEXED
+#include "VScalar___024root.h"
+#endif
 #include "elf_loader.h"
 #include "issue_study/cache.h"
 #include <vector>
@@ -32,8 +35,15 @@ int main(int argc, char** argv) try {
 #endif
   uint64_t limit = 1000000;
 #ifdef REGISTERED_RECOVERY
+  uint64_t fetchEdges = 0;
+#ifndef D7_INDEXED
   const bool trackCalls = std::getenv("D7_CALL_COUNTS") != nullptr;
-  uint64_t fetchEdges = 0, fusedCalls = 0;
+  uint64_t fusedCalls = 0;
+#endif
+#ifdef D7_INDEXED
+  uint64_t indexedLoads = 0, eligibleLoads = 0;
+  uint32_t previousPC = 0, previousInst = 0;
+#endif
 #endif
   for (int i = 1; i < argc; ++i) {
     std::string key(argv[i]);
@@ -249,12 +259,30 @@ int main(int argc, char** argv) try {
       execution << '\n';
     }
 #endif
+#ifdef D7_INDEXED
+    // Only the commit edge counts, including delayed memory completions.
+    bool folded = cpu.rootp->RiscvSpeculative__DOT__indexedRetired;
+#endif
     unsigned n = 0;
     for (const auto& s : slots) {
       if (!s.valid) break;
       if (events.is_open()) events << std::dec << cycle << ' ' << n << ' ' << std::hex
         << s.pc << ' ' << s.inst << ' ' << s.rd << ' ' << (s.rd ? s.data : 0) << '\n';
       unsigned opcode = s.inst & 0x7f;
+#ifdef D7_INDEXED
+      if (opcode == 3) {
+        const uint32_t d = previousInst >> 7 & 31;
+        const bool eligible = (previousInst & 0xfe00707f) == 0x33 &&
+            (previousInst >> 15 & 31) && (previousInst >> 20 & 31) && d && s.rd &&
+            previousPC + 4 == s.pc && (s.inst >> 15 & 31) == d && !(s.inst >> 20);
+        if (folded && !eligible) throw std::runtime_error("unexpected indexed retirement");
+        eligibleLoads += eligible;
+        indexedLoads += folded;
+        folded = false;
+      }
+      previousInst = s.inst;
+      previousPC = s.pc;
+#endif
 #ifdef D7_FUSION
       // The core asserts the equivalence in BOTH directions. A single
       // commit group never crosses rows and every eligible pair within
@@ -293,6 +321,9 @@ int main(int argc, char** argv) try {
       ++n;
       if (done && (s.inst & 0x7f) == 0x23) break;
     }
+#ifdef D7_INDEXED
+    if (folded) throw std::runtime_error("indexed retirement without load");
+#endif
     retired += n;
     pairs += n == 2;
     ++groups.at(n);
@@ -339,9 +370,14 @@ int main(int argc, char** argv) try {
           << " allocations=" << allocations << " releases=" << releases << ' ';
 #endif
 #ifdef REGISTERED_RECOVERY
+#ifdef D7_INDEXED
+      out << "fetchEdges=" << fetchEdges << " eligibleLoads=" << eligibleLoads
+          << " indexedLoads=" << indexedLoads << " macros=" << retired - indexedLoads << ' ';
+#else
       if (trackCalls)
         out << "fetchEdges=" << fetchEdges << " fusedCalls=" << fusedCalls
             << " macros=" << retired - fusedCalls << ' ';
+#endif
 #endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]

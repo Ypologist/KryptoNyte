@@ -10,7 +10,9 @@ import chisel3.util._
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
                   balanced: Boolean = false, retimed: Boolean = false,
-                  drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false) {
+                  drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false,
+                  indexed: Boolean = false) {
+  require(!indexed || (drain && !fusion), "Isolate the D7 data-pair experiment")
   require(!splitTarget || fusion)
   require(!fusion || drain, "Call fusion uses D7's terminal prefix and delayed load port")
   require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
@@ -69,6 +71,29 @@ object CallPair {
       (rd === 1.U || rd === 5.U) && rd === jump(19, 15) && rd === jump(11, 7) &&
       jump(6, 0) === RiscvOpcodes.JALR && jump(14, 12) === 0.U && !jump(21)
   }
+}
+
+/** The original ADD remains a real writer. Only a zero-displacement load
+  * can reuse its exact sum, with both destinations and fault PCs preserved.
+  */
+object IndexedPair {
+  def encoding(a: UInt, b: UInt): Bool = {
+    val rd = a(11, 7)
+    val width = b(14, 12)
+    (a & "hfe00707f".U) === "h33".U && rd =/= 0.U &&
+      a(19, 15) =/= 0.U && a(24, 20) =/= 0.U &&
+      b(6, 0) === RiscvOpcodes.LOAD && b(31, 20) === 0.U &&
+      (width <= 2.U || width === 4.U || width === 5.U) &&
+      b(19, 15) === rd && b(11, 7) =/= 0.U
+  }
+}
+
+class IndexedSlot(p: Window) extends Bundle {
+  val valid = Bool()
+  val pc = UInt(32.W)
+  val inst = UInt(32.W)
+  val dest = UInt(p.tagBits.W)
+  val old = UInt(p.tagBits.W)
 }
 
 class LinkPlan extends Bundle {
@@ -147,7 +172,37 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // A fault-free branch cannot need the memory handshake. Preclassify
   // it alongside the head read, while the row is still speculative.
   // Only the live retirement prefix may authorize training.
-  val plan = if (drain) Some(lanes.map(i => completion(i)(head))) else None
+  // Store a small load descriptor alongside slots 1..3. Its valid bit
+  // is replaced on every push, including nonmatches after wraparound.
+  // An ADD's completion survives partial retirement until the row pops.
+  val indexedSlots = if (indexed) Some(lanes.tail.map(_ => Mem(rows, new IndexedSlot(p)))) else None
+  val indexedHead = indexedSlots.map(_.map(_(head)))
+  val plan = if (drain) {
+    val ordinary = lanes.map(i => completion(i)(head))
+    if (!indexed) Some(ordinary)
+    else Some(lanes.map { i =>
+      if (i == 0) ordinary(i)
+      else {
+        val meta = indexedHead.get(i-1)
+        val address = ordinary(i-1).result.data
+        val unaligned = Mux(meta.inst(13), address(1, 0).orR, meta.inst(12) && address(0))
+        val entry = WireDefault(0.U.asTypeOf(new Completion(p)))
+        val r = entry.result
+        r.pc := meta.pc
+        r.inst := meta.inst
+        r.rd := meta.inst(11, 7)
+        r.load := true.B
+        r.data := address
+        r.cause := Mux(unaligned && !io.byteWindow, Cause.loadMisaligned, Cause.none)
+        r.tval := address
+        entry.dest := meta.dest
+        entry.old := meta.old
+        // No speculative access or forwarding for this load. An older
+        // store must have finished successfully before the port is used.
+        Mux(meta.valid, entry, ordinary(i))
+      }
+    })
+  } else None
   val trainable = plan.map(_.map { entry =>
     val r = entry.result
     RegNext(r.inst(6, 0) === RiscvOpcodes.BRANCH && r.cause === Cause.none, false.B)
@@ -294,6 +349,25 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       prefix = prefix && (!active(i) || (accept(i) && (early.B || !b.miss)))
       seenMemory = seenMemory || request(i)
     }
+  }
+  if (indexed) {
+    // Count the actual folded member only on a successful load commit.
+    // Verilator reads this internal observation without adding an I/O pin.
+    val consumed = lanes.tail.map { i =>
+      val member = RegNext(indexedHead.get(i-1).valid, false.B)
+      val add = bank(i-1).result
+      val load = bank(i).result
+      when(member && (request(i) || fault(i))) {
+        assert(IndexedPair.encoding(add.inst, load.inst) && load.pc === add.pc + 4.U)
+        assert(load.load && !bank(i).forwarded && load.data === add.data)
+        assert(!active(i-1) || accept(i-1))
+        assert(!pending(i)(head))
+      }
+      member && accept(i)
+    }
+    val indexedRetired = WireDefault(consumed.reduce(_ || _))
+    dontTouch(indexedRetired)
+    assert(PopCount(consumed) <= 1.U)
   }
   // Pack a partially retired row for the common Chapter 19 trace interface.
   val first = PriorityEncoder(bits(active))
@@ -547,6 +621,17 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     dMask := 0.U
     dispatchMask := 0.U
   }
+
+  // Match in reservation. Preserve the packet across both front-end
+  // enables. The live dispatch mask excludes wrong-path and stale words.
+  val indexedPairs = if (indexed) Some(lanes.tail.map { i =>
+    val a = d(i-1).op
+    val b = d(i).op
+    val matched = dMask(i-1) && dMask(i) && a.cause === Cause.none && b.cause === Cause.none &&
+      IndexedPair.encoding(a.inst, b.inst)
+    when(matched) { assert(b.pc === a.pc + 4.U && a.writes && b.writes && b.c.memRead) }
+    RegEnable(RegEnable(matched, advance), advance)
+  }) else None
 
   // D7-F. Form target and link over reservation and rename.
   // A stall holds both registers
@@ -830,6 +915,26 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         assert(dispatchMask(i-1) && !u.decoded.predicted)
         assert(!wbValid(i) || atWb(i).row =/= tail)
       }
+    } else if (indexed && i > 0) {
+      val folded = indexedPairs.get(i-1)
+      val insert = Mux(folded, added, 0.U(rows.W))
+      val meta = Wire(new IndexedSlot(p))
+      meta.valid := folded && dispatchMask(i)
+      meta.pc := dispatch(i).decoded.op.pc
+      meta.inst := dispatch(i).decoded.op.inst
+      meta.dest := dispatch(i).dest
+      meta.old := dispatch(i).old
+      when(push) { indexedSlots.get(i-1)(tail) := meta }
+      when(insert.orR) {
+        assert(dispatchMask(i-1) && dispatch(i).a === dispatch(i-1).dest)
+        assert(!wbValid(i) || atWb(i).row =/= tail)
+        terminal.get(i)(tail) := true.B
+      }
+      // The descriptor is ready, never the load value. Prefix selection
+      // waits for the immediately preceding ADD before reading its address.
+      // The load's physical name remains busy until the port responds.
+      pending(i) := (pending(i) & ~granted(i) & keep(i)) | (added & ~insert)
+      complete(i) := (complete(i) & ~removed & keep(i)) | finished | insert
     } else {
       pending(i) := (pending(i) & ~granted(i) & keep(i)) | added
       complete(i) := (complete(i) & ~removed & keep(i)) | finished

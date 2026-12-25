@@ -12,3 +12,6 @@ class FusionSpec extends WindowChecks(
 
 class Fusion2Spec extends WindowChecks(
   DeepWindow.config.copy(retimed = true, drain = true, fusion = true, splitTarget = true))
+
+class IndexedSpec extends WindowChecks(
+  DeepWindow.config.copy(retimed = true, drain = true, indexed = true))

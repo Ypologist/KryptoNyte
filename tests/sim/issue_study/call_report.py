@@ -35,10 +35,10 @@ def write(path, data):
         w.writerows(data)
 
 
-def physical(core, args, area):
+def physical(core, args, area, rtl_hashes=RTL):
     d = args.mapped / core
     rtl = sorted((d / "rtl.sha256").read_text().splitlines(), key=lambda s: s.split()[1])
-    require(sha256(("\n".join(rtl)+"\n").encode()).hexdigest() == RTL[core], f"{core} RTL")
+    require(sha256(("\n".join(rtl)+"\n").encode()).hexdigest() == rtl_hashes[core], f"{core} RTL")
     for line in rtl:
         digest, file = line.split()
         require(sha256((args.generated / core / file).read_bytes()).hexdigest() == digest, file)
@@ -61,15 +61,15 @@ def physical(core, args, area):
             (args.budgets / core / "r2r.rpt").read_bytes() == (d / "r2r.rpt").read_bytes(),
             f"{core} budget coverage")
     fields = "cells flops um2 r2r r2r_from r2r_to overall overall_from overall_to hold electrical"
-    out = dict(core=core, rtl_sha256=RTL[core], netlist_sha256=net,
+    out = dict(core=core, rtl_sha256=rtl_hashes[core], netlist_sha256=net,
                **{k: timing[k] for k in fields.split()})
     return out, [dict(core=core, **r) for r in stages]
 
 
-def metrics(r, timing):
+def metrics(r, timing, field="fusedCalls"):
     t, n = r["cycles"], r["retired"]
     require(t > 0 and 0 < r["fetchEdges"] <= t and 0 < r["issued"] <= 4*t and
-            n == r["macros"] + r["fusedCalls"] and 0 <= 2*r["fusedCalls"] <= n,
+            n == r["macros"] + r[field] and 0 <= 2*r[field] <= n,
             "Inconsistent counts")
     return dict(ipc=f"{n/t:.9f}", macro_ipc=f"{r['macros']/t:.9f}",
                 slot_fraction=f"{r['issued']/(4*t):.9f}", fetch_fraction=f"{r['fetchEdges']/t:.9f}",
