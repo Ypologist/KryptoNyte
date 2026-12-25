@@ -23,11 +23,14 @@ def sha(path):
 
 
 def main():
+    zmmul = sys.argv[-1] == "--zmmul"
+    if zmmul:
+        sys.argv.pop()
     alternate = sys.argv[-1] == "--solo-mode"
     if alternate:
         sys.argv.pop()
     if len(sys.argv) < 5 or len(sys.argv) > 6 or sys.argv[4] not in ("1", "2", "4"):
-        raise ValueError("usage: smt_reference.py <suite> <build> <output> {1,2,4} [--solo] [--solo-mode]")
+        raise ValueError("usage: smt_reference.py <suite> <build> <output> {1,2,4} [--solo] [--solo-mode] [--zmmul]")
     suite, build, output = map(Path, sys.argv[1:4])
     n = int(sys.argv[4])
     solo = len(sys.argv) == 6 and sys.argv[5] == "--solo"
@@ -36,12 +39,15 @@ def main():
     if len(sys.argv) == 6 and not solo:
         raise ValueError("only optional flag is --solo")
     name = "solo" if alternate else "simul"
+    if zmmul:
+        name += "z"
     sim = build / f"{name}{sys.argv[4]}_sim"
     if not sim.is_file():
         raise FileNotFoundError(sim)
     cases = sorted(suite.glob("*/src/*/dut/test.elf"))
-    if len(cases) != 40 or len(set(cases)) != 40:
-        raise ValueError(f"expected exactly 40 distinct dut/test.elf cases, found {len(cases)}")
+    expected_cases = 44 if zmmul else 40
+    if len(cases) != expected_cases or len(set(cases)) != expected_cases:
+        raise ValueError(f"expected exactly {expected_cases} distinct dut/test.elf cases, found {len(cases)}")
     output.mkdir(parents=True, exist_ok=False)
     checked = 0
     manifest = []
@@ -66,7 +72,7 @@ def main():
                 check(dest, hart, rows[hart], log, elf)
                 # Baseline D7 also matches cycle and lane. Solo changes
                 # timing, so compare the complete Spike records above.
-                if solo and not alternate:
+                if solo and not alternate and not zmmul:
                     archived_dir = elf.parent.parent
                     archived = archived_dir / "dut" / ("retirement.trace" if wait == 0 else "wait.trace")
                     if trace.read_bytes() != archived.read_bytes():

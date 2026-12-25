@@ -10,10 +10,12 @@ object QuadWindows {
 }
 
 object GenerateQuad extends App {
-  require(args.length == 1 && QuadWindows.configs.contains(args.head), "Expected pair32, quad32 or quad64")
+  val mul = args.length == 2 && args.last == "zmmul"
+  require((args.length == 1 || mul) && QuadWindows.configs.contains(args.head), "Expected pair32, quad32 or quad64")
   val name = args.head
+  val out = if (mul) s"generated/zmmul/$name" else s"generated/$name"
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvSpeculative(QuadWindows.configs(name)), args = Array("--target-dir", s"generated/$name"),
+    new RiscvSpeculative(QuadWindows.configs(name).copy(zmmul = mul)), args = Array("--target-dir", out),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }

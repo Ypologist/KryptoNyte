@@ -9,10 +9,11 @@ import scala.collection.mutable.ArrayBuffer
 /** Directed architectural and timing checks for the four-wide D7mul window. */
 class D7mulPrecisionSpec extends ProductPrecisionChecks(DeepWindow.d7mul)
 class Mul4PrecisionSpec extends ProductPrecisionChecks(DeepWindow.mul4)
+class TagZmmulPrecisionSpec extends ProductPrecisionChecks(DeepWindow.tag.copy(zmmul = true))
 
 abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
   private val local = config.localProducts
-  private val units = if (local) 4 else 1
+  private val units = if (local || config.zmmul) 4 else 1
   private val base = 0x80000000L
   private val stop = 0x00100073L // ebreak: precise terminal trap
   private val illegal = 0xffffffffL
@@ -113,6 +114,7 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
           }
           assert(mulGrants <= units, s"more than $units integer multiply grant in cycle $cycle")
           val redirect = high(ev.redirect)
+          val reused = ev.earlyUsed.exists(high)
 
           var gap = false
           for (lane <- 0 until 4) {
@@ -125,7 +127,9 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
           }
           dut.clock.step()
           if (redirect) {
-            redirects += index(value(io.fetchPc))
+            val after = index(value(io.fetchPc))
+            if (reused) assert(after == fetch + 4)
+            redirects += (if (reused) fetch else after)
             redirectCycles += cycle
           }
           cycle += 1
@@ -281,7 +285,7 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
       locally {
         // Local units drain an independent suffix before the late branch.
         // Make that suffix wake with the branch to force real overlap.
-        val source = if (local) 3 else 1
+        val source = if (units == 4) 3 else 1
         val p = Seq(addi(1, 0, 6), addi(2, 0, 7), r(1, 2, 1, 0, 3), beq(3, 3, 29 * 4)) ++
           Vector.fill(27)(r(1, 2, source, 0, 6)) ++
           Seq(sw(6), addi(6, 0, 5), r(1, 1, 6, 0, 7), stop)
@@ -298,7 +302,7 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
 
       // Rotate the function *within each bank* on consecutive grants.
       // Distinct high/low results make a one-cycle tag slip observable.
-      if (local) {
+      if (units == 4) {
         val count = 128
         def fn(i: Int): Int = ((i / 4) + i) % 4
         val expected = Vector(381L, 0L, 0xffffff81L, 0xffffff7eL)
@@ -331,7 +335,7 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
         assert(indices.take(4) == Vector(4, 5, 6, 7))
         assert(indices.sorted == (4 until 4 + count).toVector)
         assert(cycles.size == count)
-        if (local) {
+        if (units == 4) {
           val full = cycles.groupBy(identity).collect { case (t, grants) if grants.size == 4 => t }
           assert(full.size >= 32)
         } else assert(cycles.last - cycles.head == count - 1)

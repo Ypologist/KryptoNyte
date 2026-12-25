@@ -99,10 +99,11 @@ class TetraNyteRV32IZmmulCoreWithCache(val cosimulate: Boolean = false) extends 
   if_id.threadId := currentThread
   if_id.pc := currentPC
   // Prefer cache-provided instruction when valid, otherwise fall back to external combinational input
-  if_id.instr := Mux(icache.io.instr_valid, icache.io.instr, io.instrMem)
-  if_id.rs1 := if_id.instr(19, 15)
-  if_id.rs2 := if_id.instr(24, 20)
-  if_id.rd := if_id.instr(11, 7)
+  val fetched = Mux(icache.io.instr_valid, icache.io.instr, io.instrMem)
+  if_id.instr := fetched
+  if_id.rs1 := fetched(19, 15)
+  if_id.rs2 := fetched(24, 20)
+  if_id.rd := fetched(11, 7)
   // Stall fetch/advance when the ICache is busy
   if_id.valid := !flushThisThread && threadEnabled && !icache.io.stall
 
@@ -146,7 +147,7 @@ class TetraNyteRV32IZmmulCoreWithCache(val cosimulate: Boolean = false) extends 
   }
 
   // Register file reads
-  regFile.io.readThreadID := threadSel // Instruction fetch thread determines next execute thread
+  regFile.io.readThreadID := if_id.threadId
   regFile.io.readAddrs(0) := rs1
   regFile.io.readAddrs(1) := rs2
 
@@ -187,11 +188,12 @@ class TetraNyteRV32IZmmulCoreWithCache(val cosimulate: Boolean = false) extends 
   alu.io.b := operandB
   alu.io.opcode := id_ex.aluOp
 
-  ex_mem.aluResult := alu.io.result
+  val mul = Zmmul.product(instr)
+  ex_mem.aluResult := Mux(mul, Zmmul.result(instr, id_ex.rs1Data, id_ex.rs2Data), alu.io.result)
   ex_mem.instr := id_ex.instr
   ex_mem.threadId := id_ex.threadId
   ex_mem.rd := id_ex.rd
-  ex_mem.isALU := id_ex.isALU
+  ex_mem.isALU := mul || (id_ex.isALU && !Zmmul.mEncoding(instr))
   ex_mem.isLoad := id_ex.isLoad
   ex_mem.isStore := id_ex.isStore
   ex_mem.isBranch := id_ex.isBranch

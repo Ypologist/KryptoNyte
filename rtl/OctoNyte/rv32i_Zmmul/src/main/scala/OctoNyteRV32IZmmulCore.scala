@@ -306,7 +306,7 @@ when (dispatchReg.decodePipelineSignals.fetchSignals.valid) {
   // -----------------
   // ALU / LUI / AUIPC
   // -----------------
-  when ((decodeSignals.isALU && !isMulInstr) || decodeSignals.isLUI || decodeSignals.isAUIPC) {
+  when ((decodeSignals.isALU && !isMExt) || decodeSignals.isLUI || decodeSignals.isAUIPC) {
     val opcode = fetchSignals.instr(6, 0)
     val useImm = (opcode === RV32IDecode.OP_I) || decodeSignals.isLUI || decodeSignals.isAUIPC
 

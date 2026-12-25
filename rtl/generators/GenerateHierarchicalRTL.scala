@@ -22,7 +22,7 @@ import LoadUnit.LoadUnit
 import RegFiles.{RegFile2R1WMem, RegFileMT2R1WMem, RegFileMT2R1WVec}
 import StoreUnit.StoreUnit
 import TetraNyte.{TetraNyteRV32ICore, TetraNyteRV32IMCore, TetraNyteRV32IZmmulCore}
-import ZeroNyte.{ZeroNyteRV32ICore, ZeroNyteRV32ICoreWithCache, ZeroNyteRV32IZmmulCore, ZeroNyteRV32IMCore}
+import ZeroNyte.{ZeroNyteRV32ICore, ZeroNyteRV32ICoreWithCache, ZeroNyteRV32IZmmulCore, ZeroNyteRV32IZmmulCoreWithCache, ZeroNyteRV32IMCore}
 import OctoNyte.OctoNyteRV32ICore
 
 // Note: RV32IDecode is an object (not a Module class), so it's not imported for RTL generation
@@ -305,6 +305,10 @@ Environment Variables:
       case "rv32i_Zmmul" =>
         getRV32ILibraryModules("ZeroNyteZmmul") ++ Seq(
           ModuleSpec(() => new ZeroNyteRV32IZmmulCore(cosimulate), "ZeroNyteRV32IZmmulCore", "Single-cycle RV32I Zmmul core", "ZeroNyte", "rv32i_Zmmul")
+        )
+      case "rv32i_Zmmul_cache" =>
+        Seq(
+          ModuleSpec(() => new ZeroNyteRV32IZmmulCoreWithCache, "ZeroNyteRV32IZmmulCoreWithCache", "Single-cycle RV32I Zmmul core with I-cache", "ZeroNyte", "rv32i_Zmmul")
         )
       case "rv32im" =>
         getRV32ILibraryModules("ZeroNyteIM") ++ Seq(

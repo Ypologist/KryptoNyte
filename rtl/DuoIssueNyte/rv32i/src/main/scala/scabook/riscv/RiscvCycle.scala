@@ -7,7 +7,7 @@ import chisel3.util._
 /** One architectural context. Only MEM may use the data port,
   * retire or report an exception. Keep the teaching comparators separate.
   */
-class RiscvCycle extends Module {
+class RiscvCycle(zmmul: Boolean = false) extends Module {
   val io = IO(new CoreIO(1))
   val fetchPc = RegInit("h80000000".U(32.W))
   val packetPc = Reg(UInt(32.W))
@@ -31,6 +31,10 @@ class RiscvCycle extends Module {
   val waitMem = request && !io.mem.ready
   val stop = mv && (m.cause =/= Cause.none || (request && io.mem.ready && io.mem.error))
   val result = SlicedExecute.finish(y, io.byteWindow)
+  if (zmmul) {
+    val product = ScalarProduct.split(x.op.inst, x.a, x.b, !waitMem)
+    when(ScalarProduct.accepts(y.op.inst)) { result.data := product }
+  }
   val redirect = yv && result.taken && result.cause === Cause.none
   val kill = redirect || stop
   val wb = io.retire(0)
@@ -53,7 +57,7 @@ class RiscvCycle extends Module {
   // EX2 has priority over an older MEM producer of the same name.
   // A load in either execute stage must wait for the acknowledged data.
   // No result travels through a bypass mux and EX1 on the same edge.
-  val op = Scalar.decode(packetPc, d)
+  val op = Scalar.decode(packetPc, d, zmmul)
   def read(rs: UInt): UInt = {
     val old = Mux(mv && m.rd =/= 0.U && m.rd === rs, wb.data, registers(rs))
     Mux(yv && y.op.writes && y.op.dec.rd === rs, result.data, old)
@@ -96,8 +100,10 @@ class RiscvCycle extends Module {
 }
 
 object GenerateCycle extends App {
+  require(args.isEmpty || args.toList == List("zmmul"))
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvCycle, args = Array("--target-dir", "generated/cycle"),
+    new RiscvCycle(args.nonEmpty),
+    args = Array("--target-dir", if (args.nonEmpty) "generated/zmmul/issuecycle" else "generated/cycle"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }

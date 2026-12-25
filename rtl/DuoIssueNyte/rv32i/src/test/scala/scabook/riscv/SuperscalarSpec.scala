@@ -26,7 +26,20 @@ class SuperscalarSpec extends AnyFlatSpec {
     }
   }
 
-  private def exercise(width: Int, staged: Boolean, io: CoreIO, reset: Reset, clock: Clock): Unit = {
+  it should "hold EX1 products through memory waits and preserve fault precedence" in {
+    simulate(new RiscvCycle(zmmul = true)) { dut =>
+      exercise(1, true, dut.io, dut.reset, dut.clock, zmmul = true)
+    }
+  }
+
+  it should "retire only older products on a wide exception" in {
+    simulate(new InOrder(4, zmmul = true)) { dut =>
+      exercise(4, false, dut.io, dut.reset, dut.clock, zmmul = true)
+    }
+  }
+
+  private def exercise(width: Int, staged: Boolean, io: CoreIO, reset: Reset, clock: Clock,
+                       zmmul: Boolean = false): Unit = {
       io.byteWindow.poke(false.B)
       def high(x: Bool): Boolean = x.peek().litToBoolean
       def value(x: UInt): Long = x.peek().litValue.toLong
@@ -107,6 +120,23 @@ class SuperscalarSpec extends AnyFlatSpec {
         assert(writes.toList == List(1 -> 3L) && stores.isEmpty)
       }
 
+      val product = 0x02108133L // mul x2,x1,x1
+      val setup = 0x00700093L
+      if (zmmul) {
+        for (fn <- 4 to 7) {
+          val unsupported = product | (fn.toLong << 12)
+          run(Seq(setup, sw, product, unsupported, product, sw), 3, 2, unsupported)
+          assert(writes.toList == List(1 -> 7L, 2 -> 49L) && stores.toList == List(7L))
+        }
+        run(Seq(setup, product, sw), 1, 1, base + 4, fetchError = 1)
+        assert(writes.toList == List(1 -> 7L) && stores.isEmpty)
+        run(Seq(setup, sw, product, sw), 1, 7, 0, memError = true)
+        assert(writes.toList == List(1 -> 7L) && stores.isEmpty)
+      } else {
+        run(Seq(product, sw), 0, 2, product)
+        assert(writes.isEmpty && stores.isEmpty)
+      }
+
       // Fill the entire window and test every partial slide length.
       val independent = (1 to 12).map(i => (i.toLong << 20) | (i << 7) | 0x13)
       run(independent :+ ebreak, 12, 3, base + 48)
@@ -149,8 +179,9 @@ class SuperscalarSpec extends AnyFlatSpec {
       assert(stores.isEmpty)
       run(Seq(0x00500093L, illegal, sw), 1, 2, illegal)
       assert(writes.toList == List(1 -> 5L) && stores.isEmpty)
-      // MUL, invalid SLLI, reserved JALR funct3, FENCE.I and CSRRW.
-      for (bad <- Seq(0x020000b3L, 0x02001093L, 0x000010e7L, 0x0000100fL, 0x300010f3L)) {
+      // An unsupported M word, invalid SLLI, reserved JALR funct3, FENCE.I and CSRRW.
+      val unsupportedM = if (zmmul) 0x020040b3L else 0x020000b3L
+      for (bad <- Seq(unsupportedM, 0x02001093L, 0x000010e7L, 0x0000100fL, 0x300010f3L)) {
         run(Seq(bad, sw), 0, 2, bad)
         assert(writes.isEmpty && stores.isEmpty)
       }

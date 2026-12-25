@@ -19,7 +19,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   checkpoint: Boolean = false, stagedCut: Boolean = false, solo: Boolean = false,
                   multiply: Option[(UInt, UInt, UInt) => UInt] = None,
                   laneStages: Int = 0,
-                  compound: Option[(UInt, UInt, UInt, UInt) => (UInt, UInt)] = None) {
+                  compound: Option[(UInt, UInt, UInt, UInt) => (UInt, UInt)] = None,
+                  zmmul: Boolean = false) {
+  require(!zmmul || multiply.isEmpty, "Select only one product implementation")
   require(routes == 0 || (isPow2(routes) && routes >= 4 && routes <= 128))
   val blockStudy = routes > 0 || probeLoads || observeBlocks
   require(!blockStudy || (tagMatch && width == 4 && drain && entries == 32),
@@ -897,7 +899,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     when(!drain.B && accept(i) && r.inst(6, 0) === RiscvOpcodes.BRANCH) {
       counters(idx) := Mux(r.taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
     }
-    val decoded = Scalar.decode(fPc(i), fWord(i))
+    val decoded = Scalar.decode(fPc(i), fWord(i), zmmul)
     if (multiply.isDefined) {
       // The public decoder already assigns the register sources, destination
       // and AluOp. Relax the RV32I legality check only for a fetched product.
@@ -1593,7 +1595,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
           (Mux(long, tags.last, atFinish), short || long,
             Mux(long, value, SlicedExecute.finish(partial, io.byteWindow)))
         } else if (multiply.isEmpty) {
-          (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
+          val value = SlicedExecute.finish(partial, io.byteWindow)
+          if (zmmul) {
+            // Match the existing EX1 announcement, squash and EX2 bypass tag.
+            val product = ScalarProduct.split(op.inst, a, b, true.B)
+            when(ScalarProduct.accepts(atFinish.u.decoded.op.inst)) { value.data := product }
+          }
+          (atFinish, valid, value)
         } else {
           val value = SlicedExecute.finish(partial, io.byteWindow)
           // Select at EX2 before both completion and the PRF write. No second
@@ -1602,7 +1610,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
           (atFinish, valid, value)
         }
       }
-    } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed))
+    } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed, zmmul = zmmul))
     if (balanced) {
       // Form the inclusive circular prefix in register read. Retirement
       // can remove its oldest row at the edge, but cannot pass this op.
@@ -2131,8 +2139,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
 }
 
 object GenerateSpecu extends App {
+  require(args.isEmpty || args.toList == List("zmmul"))
+  val out = if (args.nonEmpty) "generated/zmmul/specu" else "generated"
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvSpeculative(), args = Array("--target-dir", "generated"),
+    new RiscvSpeculative(Window(zmmul = args.nonEmpty)), args = Array("--target-dir", out),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }

@@ -76,6 +76,7 @@ AVAILABLE_PROCESSORS=(
   "zeronyte-cache|zeronyte|sim/build_zeronyte_cache_sim.sh|zeronyte_cache_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/ZeroNyteRV32ICoreWithCache.v|generators/runMain generators.GenerateHierarchicalRTL --core-family ZeroNyte --core-variant rv32i --cosimulate|i"
   "zeronyte-im|zeronyte_im|sim/build_zeronyte_im_sim.sh|zeronyte_im_sim|zeronyte_im/zeronyte_im_isa.yaml|zeronyte_im/zeronyte_im_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/ZeroNyteRV32IMCore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family ZeroNyte --core-variant rv32im --cosimulate|im"
   "zeronyte-zmmul|zeronyte_zmmul|sim/build_zeronyte_zmmul_sim.sh|zeronyte_zmmul_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/ZeroNyteRV32IZmmulCore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family ZeroNyte --core-variant rv32i_Zmmul --cosimulate|zmmul"
+  "zeronyte-zmmul-cache|zeronyte_zmmul|sim/build_zeronyte_zmmul_cache_sim.sh|zeronyte_zmmul_cache_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/ZeroNyteRV32IZmmulCoreWithCache.v|generators/runMain generators.GenerateHierarchicalRTL --core-family ZeroNyte --core-variant rv32i_Zmmul_cache --cosimulate|zmmul"
 )
 
 print_usage() {
@@ -377,7 +378,7 @@ fi
 # Dynamic suite builder based on feature set
 DYN_SUITE="$SCRIPT_DIR/output/dyn_suite_$PROCESSOR"
 rm -rf "$DYN_SUITE"
-if [[ -n "$ISSUE_MODEL" ]]; then
+if [[ -n "$ISSUE_MODEL" || "$FEATURE_SET" == zmmul ]]; then
   # Require every base source. The legacy tree has two more plain RV32I
   # tests outside I. Keep their paths distinct, including the second fence.
   if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
@@ -410,10 +411,7 @@ elif [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
   cp "$BASE_SUITE_I/src/"*.S "$DYN_SUITE/I/src/" 2>/dev/null || true
   cp "$BASE_SUITE_I/references/"* "$DYN_SUITE/I/references/" 2>/dev/null || true
 
-  if [[ "$FEATURE_SET" == "zmmul" ]]; then
-    cp "$BASE_SUITE_M/src/mul"*.S "$DYN_SUITE/I/src/" 2>/dev/null || true
-    cp "$BASE_SUITE_M/references/mul"* "$DYN_SUITE/I/references/" 2>/dev/null || true
-  elif [[ "$FEATURE_SET" == "im" ]]; then
+  if [[ "$FEATURE_SET" == "im" ]]; then
     cp "$BASE_SUITE_M/src/"*.S "$DYN_SUITE/I/src/" 2>/dev/null || true
     cp "$BASE_SUITE_M/references/"* "$DYN_SUITE/I/references/" 2>/dev/null || true
   fi
@@ -422,9 +420,7 @@ else
 
   cp "$BASE_SUITE_I/"*.S "$DYN_SUITE/I/" 2>/dev/null || true
 
-  if [[ "$FEATURE_SET" == "zmmul" ]]; then
-    cp "$BASE_SUITE_M/"*mul*.S "$DYN_SUITE/I/" 2>/dev/null || true
-  elif [[ "$FEATURE_SET" == "im" ]]; then
+  if [[ "$FEATURE_SET" == "im" ]]; then
     cp "$BASE_SUITE_M/"*.S "$DYN_SUITE/I/" 2>/dev/null || true
   fi
 fi
@@ -445,13 +441,13 @@ mkdir -p "$OUTPUT_DIR"
 REPORT_OPTIONS=()
 REFERENCE=spike_simple
 REF_PATH="$PLUGIN_ROOT/spike_simple"
-if [[ -n "$ISSUE_MODEL" ]]; then
+if [[ -n "$ISSUE_MODEL" || "$FEATURE_SET" == zmmul ]]; then
   REFERENCE=spike_elf
   REPORT_OPTIONS+=(--no-browser)
   REF_PATH="$SCRIPT_DIR/riscof/spike_elf"
 fi
 SPIKE_ELF_ISA=rv32i
-if [[ "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 || "$PROCESSOR" == mulflow || "$PROCESSOR" == flow64 || "$PROCESSOR" == pair64 || "$PROCESSOR" == muladd ]]; then SPIKE_ELF_ISA=rv32i_zmmul; fi
+if [[ "$FEATURE_SET" == zmmul ]]; then SPIKE_ELF_ISA=rv32i_zmmul; fi
 CONFIG_GENERATED="$SCRIPT_DIR/riscof/.config.${PROCESSOR}.ini"
 cat >"$CONFIG_GENERATED" <<EOF
 [RISCOF]

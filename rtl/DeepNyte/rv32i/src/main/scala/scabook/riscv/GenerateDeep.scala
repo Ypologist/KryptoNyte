@@ -64,39 +64,48 @@ object DeepWindow {
 }
 
 object GenerateDeep extends App {
-  require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "muladd", "flow64", "pair64").contains(args.head)),
-    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4, mulflow, muladd, flow64 or pair64")
-  val fuse = args.contains("fusion") || args.contains("fusion2")
-  val config = if (args.contains("btb")) DeepWindow.btb(32)
-    else if (args.contains("flow64")) DeepWindow.flow64
-    else if (args.contains("pair64")) DeepWindow.pair64
-    else if (args.contains("muladd")) DeepWindow.muladd
-    else if (args.contains("mulflow")) DeepWindow.mulflow
-    else if (args.contains("mul4")) DeepWindow.mul4
-    else if (args.contains("d7mul")) DeepWindow.d7mul
-    else if (args.contains("credit")) DeepWindow.credit
-    else if (args.contains("names72")) DeepWindow.names72
-    else if (args.contains("names76")) DeepWindow.names76
-    else if (args.contains("scout")) DeepWindow.scout
-    else if (args.contains("coupled")) DeepWindow.coupled
-    else if (args.contains("tandem")) DeepWindow.tandem
-    else if (args.contains("tagwatch")) DeepWindow.tagWatch
-    else if (args.contains("tag")) DeepWindow.tag
-    else if (args.contains("relay")) DeepWindow.relay
-    else if (args.contains("prefix")) DeepWindow.prefix
-    else if (args.contains("checkpoint")) DeepWindow.checkpoint
-    else if (args.contains("ahead")) DeepWindow.ahead
-    else if (args.contains("stack")) DeepWindow.stack
-    else if (args.contains("ras")) DeepWindow.ras
-    else if (args.contains("btbif")) DeepWindow.btbIf
-    else if (args.contains("sustained")) DeepWindow.sustained else DeepWindow.config.copy(retimed = args.nonEmpty,
-    drain = args.contains("drain") || args.contains("stream") || fuse || args.contains("indexed"), fusion = fuse,
-    splitTarget = args.contains("fusion2"), indexed = args.contains("indexed"),
-    stream = args.contains("stream"))
-  val out = args.headOption.map(n => s"generated/$n").getOrElse("generated")
+  val mul = args.lastOption.contains("zmmul")
+  val names = if (mul) args.dropRight(1) else args
+  val config = DeepSelection(names)
+  val out = if (mul) "generated/zmmul/" + names.headOption.getOrElse("deep")
+    else names.headOption.map(n => s"generated/$n").getOrElse("generated")
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvSpeculative(config), args = Array("--target-dir", out),
+    new RiscvSpeculative(config.copy(zmmul = mul)), args = Array("--target-dir", out),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
+}
+
+private object DeepSelection {
+  def apply(args: Array[String]): Window = {
+    require(args.isEmpty || (args.length == 1 &&
+      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "muladd", "flow64", "pair64").contains(args.head)),
+      "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4, mulflow, muladd, flow64 or pair64")
+    val fuse = args.contains("fusion") || args.contains("fusion2")
+    if (args.contains("btb")) DeepWindow.btb(32)
+      else if (args.contains("flow64")) DeepWindow.flow64
+      else if (args.contains("pair64")) DeepWindow.pair64
+      else if (args.contains("muladd")) DeepWindow.muladd
+      else if (args.contains("mulflow")) DeepWindow.mulflow
+      else if (args.contains("mul4")) DeepWindow.mul4
+      else if (args.contains("d7mul")) DeepWindow.d7mul
+      else if (args.contains("credit")) DeepWindow.credit
+      else if (args.contains("names72")) DeepWindow.names72
+      else if (args.contains("names76")) DeepWindow.names76
+      else if (args.contains("scout")) DeepWindow.scout
+      else if (args.contains("coupled")) DeepWindow.coupled
+      else if (args.contains("tandem")) DeepWindow.tandem
+      else if (args.contains("tagwatch")) DeepWindow.tagWatch
+      else if (args.contains("tag")) DeepWindow.tag
+      else if (args.contains("relay")) DeepWindow.relay
+      else if (args.contains("prefix")) DeepWindow.prefix
+      else if (args.contains("checkpoint")) DeepWindow.checkpoint
+      else if (args.contains("ahead")) DeepWindow.ahead
+      else if (args.contains("stack")) DeepWindow.stack
+      else if (args.contains("ras")) DeepWindow.ras
+      else if (args.contains("btbif")) DeepWindow.btbIf
+      else if (args.contains("sustained")) DeepWindow.sustained else DeepWindow.config.copy(retimed = args.nonEmpty,
+      drain = args.contains("drain") || args.contains("stream") || fuse || args.contains("indexed"), fusion = fuse,
+      splitTarget = args.contains("fusion2"), indexed = args.contains("indexed"),
+      stream = args.contains("stream"))
+  }
 }

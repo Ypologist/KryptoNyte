@@ -58,11 +58,52 @@ class Result extends Bundle {
   def memory: Bool = load || store
 }
 
+/** One arithmetic operator per integer lane. The sign of each operand
+  * depends on the high-half function. The low half ignores signedness.
+  */
+object ScalarProduct {
+  def accepts(inst: UInt): Bool =
+    inst(6, 0) === RiscvOpcodes.OP && inst(31, 25) === 1.U && !inst(14)
+
+  private def extend(fn: UInt, a: UInt, b: UInt): (SInt, SInt) = {
+    val signedA = fn === 1.U || fn === 2.U
+    val signedB = fn === 1.U
+    (Cat(signedA && a(31), a).asSInt, Cat(signedB && b(31), b).asSInt)
+  }
+
+  def single(inst: UInt, a: UInt, b: UInt): UInt = {
+    val fn = inst(13, 12)
+    val (lhs, rhs) = extend(fn, a, b)
+    val full = (lhs * rhs).asUInt
+    Mux(fn.orR, full(63, 32), full(31, 0))
+  }
+
+  /** Reuse the ordinary EX1/EX2 boundary. The low digits are unsigned.
+    * Only the high digits carry a sign. All four terms and the operation
+    * advance together, including a freeze on Cycle's blocked data port.
+    */
+  def split(inst: UInt, a: UInt, b: UInt, advance: Bool): UInt = {
+    val fn = inst(13, 12)
+    val (lhs, rhs) = extend(fn, a, b)
+    val al = a(15, 0).zext
+    val bl = b(15, 0).zext
+    val ah = lhs(32, 16).asSInt
+    val bh = rhs(32, 16).asSInt
+    val ll = RegEnable(al * bl, advance)
+    val lh = RegEnable(al * bh, advance)
+    val hl = RegEnable(ah * bl, advance)
+    val hh = RegEnable(ah * bh, advance)
+    // Reconstruct modulo 2^64. Both middle terms are signed.
+    val full = ((hh << 32) + ((lh +& hl) << 16) + ll).asUInt
+    Mux(RegEnable(fn.orR, advance), full(63, 32), full(31, 0))
+  }
+}
+
 object Scalar {
   /** The book decoder also supports M encodings. Qualify all RV32I functions
     * here and distinguish operand fields from unused bits and immediates.
     */
-  def decode(pc: UInt, word: FetchWord): Op = {
+  def decode(pc: UInt, word: FetchWord, zmmul: Boolean = false): Op = {
     import RiscvOpcodes._
     val decoder = Module(new RiscvDecoder)
     decoder.io.inst := word.inst
@@ -84,18 +125,20 @@ object Scalar {
       (c.memWrite && fn <= 2.U) || (c.branch && fn =/= 2.U && fn =/= 3.U) ||
       (jalr && fn === 0.U) || f.opcode === JAL || f.opcode === AUIPC || f.opcode === LUI ||
       (f.opcode === "h0f".U && fn === 0.U) // FENCE on the ordered direct port
+    val allowed = if (zmmul) legal || ScalarProduct.accepts(word.inst) else legal
     op.useA := r || i || c.memRead || c.memWrite || c.branch || jalr
     op.useB := r || c.memWrite || c.branch
     op.cause := MuxCase(Cause.none, Seq(
       word.error -> Cause.instructionAccess,
       (word.inst === "h00100073".U) -> Cause.breakpoint,
       (word.inst === "h00000073".U) -> Cause.ecall,
-      !legal -> Cause.illegal
+      !allowed -> Cause.illegal
     ))
     op
   }
 
-  def execute(op: Op, a: UInt, b: UInt, byteWindow: Bool, parallel: Boolean = false): Result = {
+  def execute(op: Op, a: UInt, b: UInt, byteWindow: Bool, parallel: Boolean = false,
+              zmmul: Boolean = false): Result = {
     import RiscvOpcodes._
     val f = RiscvFields(op.inst)
     val c = op.c
@@ -120,6 +163,10 @@ object Scalar {
     res.inst := op.inst
     res.rd := Mux(op.writes, op.dec.rd, 0.U)
     res.data := Mux(c.jump, op.pc + 4.U, addr)
+    if (zmmul) {
+      val product = ScalarProduct.single(op.inst, a, b)
+      when(ScalarProduct.accepts(op.inst)) { res.data := product }
+    }
     res.storeData := b
     res.load := c.memRead
     res.store := c.memWrite

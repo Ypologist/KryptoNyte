@@ -56,7 +56,13 @@ case "$width" in
   2|3|4) top=RiscvSuperscalar${width}Way ;;
   *) echo "Invalid ISSUE_WIDTH" >&2; exit 1 ;;
 esac
-obj="$sim/build/${name}_obj"
+suffix=
+if [[ ${ZMMUL:-0} == 1 ]]; then
+  suffix=z
+  rtl="${rtl%%/generated*}/generated/zmmul/$name"
+  verilator --lint-only --top-module "$top" -I"$rtl" "$rtl/$top.sv"
+fi
+obj="$sim/build/$name${suffix}_obj"
 mkdir -p "$obj"
 if [[ $name == tandem || $name == tagwatch || $name == scout || $name == coupled ]]; then
   taps=(watchFront watchPush watchWrite watchPop watchReady)
@@ -82,5 +88,6 @@ fi
 verilator --cc --build -j 4 "${opt[@]}" --top-module "$top" --prefix VScalar -I"$rtl" \
   --Mdir "$obj" "$rtl/$top.sv" -CFLAGS "-std=c++17 $flags" \
   --exe "$sim/issue_sim.cpp" "$sim/elf_loader.cpp" "$sim/memory.cpp"
+name+="$suffix"
 cp "$obj/VScalar" "$obj/${name}_sim"
 mv "$obj/${name}_sim" "$sim/build/"
