@@ -51,6 +51,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         requestDelay: Int = 0,
         orderedConsumers: Int = 0,
         requirePrfStall: Boolean = false,
+        checkBufferedNames: Boolean = false,
         requireRobStall: Boolean = false,
         data: Long = 41L,
         watchWaitIssue: Boolean = false,
@@ -65,7 +66,10 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         var delay = requestDelay
         var responseCycle = -1
         var outstanding = 0L
+        var highWater = 0L
+        var exchanged = false
         var prfStalls = 0
+        var bothStalls = 0
         var robStalls = 0
         val grants = Array.fill(width)(ArrayBuffer.empty[Int])
         val redirects = ArrayBuffer.empty[Int]
@@ -118,12 +122,18 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           val allocated = value(e.allocated)
           if (high(e.blockedPrf)) prfStalls += 1
           if (high(e.blockedRob)) robStalls += 1
+          if (checkBufferedNames && high(e.blockedPrf) && high(e.blockedRob)) bothStalls += 1
           if (high(e.blockedPrf) || high(e.blockedRob))
             assert(allocated == 0, "allocated a second time while the packet was held")
           assert(outstanding + allocated <= dut.p.phys - 32)
+          highWater = math.max(highWater, outstanding + allocated)
+          exchanged ||= allocated > 0 && value(e.freed) > 0
           outstanding += allocated - value(e.freed)
           assert(outstanding >= 0)
           val redirect = high(e.redirect)
+          val cutBack = e.repair.exists(x => high(x))
+          val reusedFetch = e.earlyUsed.exists(x => high(x))
+          assert(!reusedFetch || redirect)
           if (width == 2 && value(e.issueMask) == 3)
             issuePairs += index(value(e.issuePc(0))) -> index(value(e.issuePc(1)))
           if (orderedConsumers > 0) {
@@ -150,10 +160,15 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           }
           dut.clock.step()
           if (redirect) {
-            val retained = if (config.early) occupiedNames else 0L
+            val retained = if (cutBack) value(e.surviving.get)
+                           else if (config.early) occupiedNames else 0L
             assert(retained >= 0 && retained <= outstanding)
             outstanding = retained
-            redirects += index(value(io.fetchPc))
+            // A reused packet was already on the port at cleanup.
+            // Its successor must be on the port after that same edge.
+            val after = index(value(io.fetchPc))
+            if (reusedFetch) assert(after == fetchBase + width)
+            redirects += (if (reusedFetch) fetchBase else after)
           }
           cycle += 1
         }
@@ -164,8 +179,24 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         for (lane <- 0 until width if orderedConsumers > 0 && !config.unified)
           assert(grants(lane).toVector == (1 to orderedConsumers).filter(_ % width == lane).toVector,
             "simultaneously awakened consumers must issue oldest first in each bank")
-        if (requirePrfStall) assert(prfStalls >= 8)
+        if (requirePrfStall) {
+          assert(prfStalls >= 8)
+          if (config.deep && !config.drain && config.extraRegisters == width) {
+            // Four-at-a-time allocation above bit 63 must visit all 36
+            // available names. Later replacements overlap old-name release.
+            assert(highWater == config.phys - 32 && exchanged)
+          }
+        }
         if (requireRobStall) assert(robStalls >= 8)
+        if (checkBufferedNames) {
+          // A blocked head keeps all ROB slots and the two packets
+          // between allocation and ROB insertion live at the same time.
+          val resident = config.entries + 2 * width
+          assert(highWater == resident, s"peak outstanding writers $highWater, expected $resident")
+          assert(prfStalls == bothStalls, "a name shortage independently blocked rename")
+          if (config.phys - 32 == resident) assert(bothStalls >= 8)
+          else assert(prfStalls == 0)
+        }
         io.halted.expect(true.B)
         io.trap.pc.expect((base + 4L * faultAt).U)
         io.trap.cause.expect(cause.U)
@@ -209,7 +240,10 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         // would take the wrong path if allowed to retire during cleanup.
         val partialFault = run(Seq(0x00700113L, load, 0x00000663L, store, illegal, stop),
           1, 5, 0, errorAt = 0, requestDelay = 9)
-        assert(partialFault.writes == Vector(2 -> 7L) && partialFault.redirects.isEmpty)
+        // With checkpoints the target can execute while the load
+        // waits. Its effects still lose to the delayed load fault.
+        assert(partialFault.writes == Vector(2 -> 7L))
+        assert(partialFault.redirects == (if (config.checkpoint) Vector(5) else Vector.empty))
         assert(partialFault.requests == Vector(0L -> 0L) && partialFault.stores.isEmpty)
 
         // Three head wraps. Each WAW supersedes a still-live name.
@@ -225,7 +259,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         assert(split.requests == Vector(0L -> 15L, 4L -> 15L) && split.stores == Vector(7L))
       }
 
-      if (config.turnover) {
+      if (config.stream) {
         // Exercise every possible terminal position on the first reused
         // row. A miss in lane 3 can pop while its successor is sampled.
         for (lane <- 0 until width) {
@@ -491,8 +525,12 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         // An operand in the last packet reads the last writer after refill.
         val changes = (1 to 63).map(i => (i.toLong << 20) | 0x113L)
         val dense = Seq(load) ++ changes ++ Seq(0x00110193L, stop)
+        val buffered = config.retimed && !config.drain && config.extraRegisters >= 2 * width
+        // Eight extra names can fill both pre-ROB packets. Another
+        // packet keeps the free-count guard high even on a full ROB.
         val full = run(dense, 65, 3, base + 260, requestDelay = 40,
-          requirePrfStall = !config.turnover, requireRobStall = config.turnover)
+          requirePrfStall = !config.turnover && !buffered,
+          requireRobStall = config.turnover || buffered, checkBufferedNames = buffered)
         assert(full.writes == Vector(1 -> 41L) ++ (1L to 63L).map(i => 2 -> i) ++ Vector(3 -> 64L))
         val sparse = Seq(load) ++ Seq.fill(39)(0x13L) ++ Seq(0x00108113L, stop)
         val rows = run(sparse, 41, 3, base + 164, requestDelay = 40, requireRobStall = true)

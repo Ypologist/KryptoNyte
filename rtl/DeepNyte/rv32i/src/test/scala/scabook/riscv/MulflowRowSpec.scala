@@ -7,12 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 // Adapted from StreamPrecisionSpec at KryptoNyte 26d9f79.
-class MulflowRowSpec extends RowPrecisionChecks(DeepWindow.mulflow)
+class MulflowRowSpec extends ProductRowPrecisionChecks(DeepWindow.mulflow)
 class MulflowPrecisionSpec extends ProductPrecisionChecks(DeepWindow.mulflow)
 class MulflowSpec extends WindowChecks(DeepWindow.mulflow)
 
 /** Black-box checks for D7's streamed commit and ordered retirement interface. */
-abstract class RowPrecisionChecks(config: Window) extends AnyFlatSpec {
+abstract class ProductRowPrecisionChecks(config: Window) extends AnyFlatSpec {
   it should "preserve age and precise side effects while streaming rows" in {
     simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
