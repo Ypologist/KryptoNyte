@@ -93,6 +93,7 @@ python3 "$v/workloads/build.py" --originals "$ORIGINAL" --embench "$EMBENCH" \
   --libs "$CROSS_LIB" --fir "$FIR_SOURCE" --output "$out/work"
 for file in "$out"/work/*/code.elf; do
     dir=$(dirname "$file")
+    (cd "$dir" && sha256sum code.elf > elf.sha256) || exit 1
     spike -m256 --isa=rv64gc --priv=msu --log-commits --log="$dir/ref" "$file" || exit 1
     "$sim" --elf "$file" --spike "$dir/ref" --cycles 500000000 2>"$dir/control.log" || exit 1
 done
@@ -101,7 +102,8 @@ done
 Count the reset ROM and startup through the completing store.
 Success is a mailbox value of one. Require the full checked trace, zero
 unexpected traps and a matching count on every configuration. Embench
-uses its own verification at one warm-up and unit calibration. Dhrystone runs 20 iterations and checks its final data structures.
+uses its own verification at one warm-up and unit calibration. Dhrystone
+runs 20 iterations and checks its final data structures.
 For CoreMark this is a one-iteration functional test. The local port uses
 a pointer-sized integer, requires the kernel return and verifies the CRC
 arguments delivered by the pinned source to its output routine. A pass needs
@@ -115,4 +117,4 @@ The checked image retires 405,020 instructions through the mailbox.
 Changing the expected matrix CRC from 1fd7 to 1fd6 in a scratch build
 produced status 3 on the control and Paired hardware and a failing exit on
 Spike. Debugging with just the instruction count would miss that error.
-Use \`--only coremark\` to rebuild this case in a separate output directory.
+Use `--only coremark` to rebuild this case in a separate output directory.
