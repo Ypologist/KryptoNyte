@@ -45,7 +45,8 @@ def directed(args, name):
     run("clang", "--target=riscv64-unknown-elf", "-march=rv64gc", "-mabi=lp64d",
         "-nostdlib", "-ffreestanding", "-c", FIX / (name + ".S"), "-o", obj)
     run("ld.lld", "-m", "elf64lriscv", "-T", FIX / "link.ld", obj, "-o", elf)
-    run("spike", "-m256", "--isa=rv64gc", "--priv=msu", "--log-commits", f"--log={ref}", elf)
+    isa = "rv64gc_svadu" if name == "sv39" else "rv64gc"
+    run("spike", "-m256", f"--isa={isa}", "--priv=msu", "--log-commits", f"--log={ref}", elf)
     for w in (0, 5):
         actual = args.out / f"{name}.{w}.rtl"
         run(args.sim, "--elf", elf, "--wait", str(w), "--trace", actual, "--cycles", "200000")
@@ -96,5 +97,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     directed(args, "rv64_directed")
+    directed(args, "sv39")
     if args.act:
         signatures(args)
