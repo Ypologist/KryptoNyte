@@ -6,13 +6,13 @@ project=rtl/DuoIssueNyte/rv32i
 out="$project/target"
 export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
 targets=(singleissue duoissuenyte issue3 issue4)
-if [[ ${1:-} == staged ]]; then
-  targets=(staged)
+if [[ ${1:-} == staged || ${1:-} == cycle ]]; then
+  targets=("$1")
   (cd "$project" && sbt test)
 elif [[ $# == 0 ]]; then
   (cd "$project" && sbt clean test)
 else
-  echo "Usage: check_issue.sh [staged]" >&2
+  echo "Usage: check_issue.sh [staged|cycle]" >&2
   exit 2
 fi
 for fixture in pairs width_stress; do
@@ -25,6 +25,7 @@ for fixture in pairs width_stress; do
 done
 for target in "${targets[@]}"; do
   case $target in
+    cycle) width=1; top=RiscvCycle ;;
     staged) width=1; top=RiscvStagedIssue ;;
     singleissue) width=1; top=RiscvSingleIssue ;;
     duoissuenyte) width=2; top=RiscvSuperscalar2Way ;;
@@ -32,7 +33,7 @@ for target in "${targets[@]}"; do
   esac
   tests/run_riscv_conformance_tests.sh --processor "$target"
   key=$width
-  if [[ $target == staged ]]; then key=staged; fi
+  if [[ $target == staged || $target == cycle ]]; then key=$target; fi
   rtl="$project/generated/$key"
   sim="tests/sim/build/issue${key}_sim"
   verilator --lint-only -I"$rtl" --top-module "$top" "$rtl/$top.sv"
@@ -42,7 +43,7 @@ for target in "${targets[@]}"; do
     cmp "$out/$fixture.ref" "$out/$fixture.$key"
     python3 tests/riscof/issue_trace.py "$out/$fixture.$key.trace" "$out/$fixture.spike" "$out/$fixture.elf"
     cut -d ' ' -f3- "$out/$fixture.$key.trace" > "$out/$fixture.$key.order"
-    if [[ $target == staged ]]; then
+    if [[ $target == staged || $target == cycle ]]; then
       "$sim" --elf "$out/$fixture.elf" --wait-cycles 6 \
         --signature "$out/$fixture.wait.sig" --trace "$out/$fixture.wait.trace"
       cmp "$out/$fixture.ref" "$out/$fixture.wait.sig"
@@ -55,7 +56,7 @@ for target in "${targets[@]}"; do
   awk -v slot="$((width - 1))" 'NR > 1 && $2 == slot { seen=1 } END { exit !seen }' "$out/width_stress.$key.trace"
   # Compare all retired PCs, instructions and register writes through tohost.
   suite="tests/output/conformance/$target"
-  if [[ $target == staged ]]; then
+  if [[ $target == staged || $target == cycle ]]; then
     count=0
     while IFS= read -r elf; do
       dut=$(dirname "$elf")
@@ -65,7 +66,7 @@ for target in "${targets[@]}"; do
       count=$((count + 1))
     done < <(find "$suite" -path '*/dut/test.elf' | sort)
     [[ $count == 40 ]]
-    echo "Verified $count staged architectural programs with memory waits"
+    echo "Verified $count $target architectural programs with memory waits"
     continue
   fi
   while IFS= read -r trace; do
