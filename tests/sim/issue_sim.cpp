@@ -2,6 +2,8 @@
 // Direct memory adapter for KryptoNyte's existing ELF and signature utilities.
 #include "VScalar.h"
 #include "elf_loader.h"
+#include "issue_study/cache.h"
+#include <vector>
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -16,26 +18,54 @@ struct Slot {
 #define SLOT(i) Slot{bool(cpu.io_retire_##i##_valid), cpu.io_retire_##i##_pc, \
   cpu.io_retire_##i##_inst, cpu.io_retire_##i##_rd, cpu.io_retire_##i##_data, \
   bool(cpu.io_retire_##i##_taken)}
-#define FETCH(i) cpu.io_fetch_##i##_inst = ram.read32(cpu.io_fetchPc + 4*i); \
+#define FETCH(i) cpu.io_fetch_##i##_inst = read32(cpu.io_fetchPc + 4*i); \
   cpu.io_fetch_##i##_error = false
 
 int main(int argc, char** argv) try {
-  std::string elf, signature, trace, log;
+  std::string elf, signature, trace, log, binary;
+  uint32_t tohost = 0;
   uint64_t limit = 1000000;
   for (int i = 1; i < argc; ++i) {
     std::string key(argv[i]);
     if (++i == argc) throw std::runtime_error("missing value for " + key);
     if (key == "--elf") elf = argv[i];
+    else if (key == "--bin") binary = argv[i];
+    else if (key == "--tohost") tohost = std::stoul(argv[i], nullptr, 0);
     else if (key == "--signature") signature = argv[i];
     else if (key == "--trace") trace = argv[i];
     else if (key == "--log") log = argv[i];
     else if (key == "--max-cycles") limit = std::stoull(argv[i]);
     else throw std::runtime_error("unknown option " + key);
   }
-  if (elf.empty() || signature.empty()) throw std::runtime_error("need --elf and --signature");
+  const bool bench = !binary.empty();
+  if (bench ? (!elf.empty() || !tohost || log.empty()) : (elf.empty() || signature.empty()))
+    throw std::runtime_error("need --elf and --signature, or --bin, --tohost and --log");
   Memory ram(0x80000000, 0x08000000);
   ElfSymbols symbols;
-  loadElfIntoMemory(elf, ram, symbols);
+  constexpr uint32_t base = 0x80000000, size = 4 * 1024 * 1024;
+  std::vector<uint8_t> bytes;
+  if (bench) {
+    std::ifstream input(binary, std::ios::binary | std::ios::ate);
+    if (!input || input.tellg() <= 0 || input.tellg() > size)
+      throw std::runtime_error("invalid benchmark binary");
+    auto length = input.tellg();
+    bytes.resize(size);
+    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), length))
+      throw std::runtime_error("short benchmark read");
+    symbols.tohost = tohost;
+  } else {
+    loadElfIntoMemory(elf, ram, symbols);
+  }
+  auto read32 = [&](uint32_t addr) -> uint32_t {
+    if (!bench) return ram.read32(addr);
+    uint32_t i = addr - base;
+    if (i >= size) return 0;
+    uint32_t word = 0;
+    for (unsigned b = 0; b < 4 && i + b < size; ++b)
+      word |= uint32_t(bytes[i + b]) << (8 * b);
+    return word;
+  };
+  std::ios::sync_with_stdio(false);
   std::ofstream events, report;
   if (!trace.empty()) {
     events.open(trace);
@@ -56,19 +86,28 @@ int main(int argc, char** argv) try {
   };
   cpu.clock = 0;
   cpu.reset = 1;
+  cpu.io_byteWindow = bench;
   cpu.io_mem_ready = true;
   cpu.io_mem_error = false;
   edge();
   edge();
   cpu.reset = 0;
-  uint64_t retired = 0, pairs = 0;
+  uint64_t retired = 0, pairs = 0, branches = 0, taken = 0, jumps = 0, loads = 0, stores = 0;
+  std::array<uint64_t, 5> groups{};
+  study::Replay replay;
   std::array<uint64_t, 10> blocks{};
   for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
     FETCH(0);
 #if ISSUE_WIDTH > 1
     FETCH(1);
 #endif
-    cpu.io_mem_rdata = ram.read32(cpu.io_mem_addr);
+#if ISSUE_WIDTH > 2
+    FETCH(2);
+#endif
+#if ISSUE_WIDTH > 3
+    FETCH(3);
+#endif
+    cpu.io_mem_rdata = read32(cpu.io_mem_addr);
     cpu.eval();
     if (cpu.io_halted) {
       std::cerr << "trap cause=" << unsigned(cpu.io_trap_cause) << std::hex
@@ -83,30 +122,71 @@ int main(int argc, char** argv) try {
 #if ISSUE_WIDTH > 1
       , SLOT(1)
 #endif
+#if ISSUE_WIDTH > 2
+      , SLOT(2)
+#endif
+#if ISSUE_WIDTH > 3
+      , SLOT(3)
+#endif
     };
     unsigned n = 0;
     for (const auto& s : slots) {
       if (!s.valid) break;
       if (events.is_open()) events << std::dec << cycle << ' ' << n << ' ' << std::hex
         << s.pc << ' ' << s.inst << ' ' << s.rd << ' ' << (s.rd ? s.data : 0) << '\n';
+      unsigned opcode = s.inst & 0x7f;
+      branches += opcode == 0x63;
+      taken += opcode == 0x63 && s.taken;
+      jumps += opcode == 0x6f || opcode == 0x67;
+      loads += opcode == 0x03;
+      stores += opcode == 0x23;
+      if (bench) {
+        const bool memory = opcode == 3 || opcode == 0x23;
+        if (memory && (!cpu.io_mem_valid || (opcode == 0x23) != bool(cpu.io_mem_mask)))
+          throw std::runtime_error("missing or inconsistent retired memory operation");
+        // Stream each complete architectural record to the comparison driver.
+        const uint32_t record[] = {s.pc, s.inst, s.rd, s.rd ? s.data : 0,
+          memory ? cpu.io_mem_addr : 0, opcode == 0x23 ? unsigned(cpu.io_mem_mask) : 0,
+          opcode == 0x23 ? cpu.io_mem_wdata : 0};
+        std::cout.write(reinterpret_cast<const char*>(record), sizeof(record));
+        if (ISSUE_WIDTH == 1) {
+          replay.access(s.pc, true);
+          if (memory) replay.access(cpu.io_mem_addr, false);
+        }
+      }
       ++n;
       if (done && (s.inst & 0x7f) == 0x23) break;
     }
     retired += n;
     pairs += n == 2;
+    ++groups.at(n);
     blocks.at(cpu.io_block)++;
     const auto addr = cpu.io_mem_addr;
     bool finish = false;
     if (cpu.io_mem_valid && cpu.io_mem_mask) {
       for (unsigned byte = 0; byte < 4; ++byte)
-        if (cpu.io_mem_mask & (1 << byte))
-          ram.write8(addr + byte, cpu.io_mem_wdata >> (8 * byte));
-      finish = addr == symbols.tohost && ram.read32(addr) != 0;
+        if (cpu.io_mem_mask & (1 << byte)) {
+          uint8_t value = cpu.io_mem_wdata >> (8 * byte);
+          if (!bench) ram.write8(addr + byte, value);
+          else if (addr + byte - base < size) bytes[addr + byte - base] = value;
+        }
+      finish = addr == symbols.tohost && read32(addr) != 0;
     }
     edge();
     if (finish) {
-      if (ram.read32(addr) != 1) throw std::runtime_error("failure reported to tohost");
-      ram.dumpSignature(symbols.begin_signature, symbols.end_signature, signature);
+      if (bench) {
+        if (!std::cout.flush()) throw std::runtime_error("retirement stream failed");
+        out << "result=" << read32(addr) << " branches=" << branches << " taken=" << taken
+            << " jumps=" << jumps << " loads=" << loads << " stores=" << stores
+            << " full=" << blocks[0] << " refill=" << blocks[1] << " wait=" << blocks[8]
+            << " stop=" << blocks[9];
+        for (unsigned i = 0; i < groups.size(); ++i) out << " group" << i << "=" << groups[i];
+        if (ISSUE_WIDTH == 1) replay.report(out);
+        out << " ";
+      } else {
+        if (read32(addr) != 1) throw std::runtime_error("failure reported to tohost");
+        ram.dumpSignature(symbols.begin_signature, symbols.end_signature, signature);
+      }
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]
           << " control=" << blocks[5] << " loadUse=" << blocks[6]
