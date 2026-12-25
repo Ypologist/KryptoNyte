@@ -71,8 +71,9 @@ class Training extends Bundle {
   val jalr = Bool()
 }
 
-// Pipeline fetch, boundary scan, expansion/prediction. Only one taken
-// direction is followed per scan. The speculative queue holds several blocks.
+// The default scan ends on its first predicted transfer. The paired
+// preset may continue from a predicted target still in the returned
+// bytes, once, if slot zero supplied the prediction. No second I-port.
 class BlockSupply(p: Summit, w: Int) extends Module {
   val io = IO(new Bundle {
     val fs = Input(Bool())
@@ -117,16 +118,18 @@ class BlockSupply(p: Summit, w: Int) extends Module {
   val half = io.fetch.bits.asTypeOf(Vec(2*w,UInt(16.W)))
   val limit = Seq(p.width.fetch,p.width.decode,p.width.rename,p.width.dispatch).min / p.threads
   val mask = Wire(Vec(w,Bool()))
-  var offset: UInt = 0.U(log2Ceil(2*w).W)
+  val bits = log2Ceil(2*w)
+  val cursor = if(p.stages.localPair) bits+1 else bits
+  var offset: UInt = 0.U(cursor.W)
   var live: Bool = true.B
   var pause: Bool = false.B
   var next: UInt = pc
   for (j <- 0 until w) {
     val d = enq.bits.inst(j)
-    val low = half(offset)
+    val low = half(offset(bits-1,0))
     val long = low(1,0).andR
     d.pc := pc + (offset << 1)
-    d.raw := Cat(Mux(long,half(offset+1.U),0.U(16.W)),low)
+    d.raw := Cat(Mux(long,half(offset(bits-1,0)+1.U),0.U(16.W)),low)
     d.inst := Compressed(d.raw)
     val k = d.pc(ib,1)
     val fall = X.next(d.pc,d.raw)
@@ -136,11 +139,24 @@ class BlockSupply(p: Summit, w: Int) extends Module {
       d.pc + Mux(d.op === 111.U,X.immJ(d.inst),X.immB(d.inst)),fall))
     val eligible = inRam && d.pc(63,28) === 8.U && (fall-1.U)(63,28) === 8.U &&
       (d.supported || (p.fastFp.B && io.fs && d.fpLegal(io.frm)))
-    mask(j) := live && eligible && (j < limit).B
-    pause = pause || (live && !eligible && (j < limit).B)
-    live = mask(j) && !follow && !hit
+    // A target near the end can leave only the low half of the
+    // instruction. Refetch from that PC instead of wrapping to byte 0.
+    val fits = if(p.stages.localPair) (offset +& long) < (2*w).U else true.B
+    mask(j) := live && fits && eligible && (j < limit).B
+    pause = pause || (live && fits && !eligible && (j < limit).B)
+    val taken = follow || hit
+    val step = offset + Mux(long,2.U,1.U)
+    val bridge = if(p.stages.localPair && j==0) {
+      val relative = d.prediction - pc
+      val inside = taken && relative < (4*w).U && !relative(0)
+      offset = Mux(inside,relative(bits,1),step)
+      inside
+    } else {
+      offset = step
+      false.B
+    }
+    live = mask(j) && (!taken || bridge)
     next = Mux(mask(j),d.prediction,next)
-    offset = offset + Mux(long,2.U,1.U)
   }
   enq.bits.next := next
   enq.bits.pause := pause

@@ -69,6 +69,7 @@ class WindowStats(w: Int) extends Bundle {
   val floating = UInt(w.W)
   val multiply = UInt(w.W)
   val branches = UInt(w.W)
+  val paired = Bool()
   val blocked = UInt(w.W)
   val robFull = Bool()
   val iqFull = Bool()
@@ -482,6 +483,10 @@ class Window(p: Summit) extends Module {
   stat.multiply := VecInit(requests.zipWithIndex.map { case (r,j) =>
     issued(j) && r.op.complex && !r.op.func(2)
   }).asUInt
+  stat.paired := p.stages.localPair.B && push && PopCount(
+    work.inst.zipWithIndex.map { case (d,j) =>
+      work.mask(j) && d.control && d.prediction =/= X.next(d.pc,d.raw)
+    }) >= 2.U
   stat.branches := VecInit(requests.zipWithIndex.map { case (r,j) =>
     issued(j) && r.op.control
   }).asUInt
