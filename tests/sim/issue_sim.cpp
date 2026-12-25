@@ -214,9 +214,11 @@ int main(int argc, char** argv) try {
 #if ISSUE_WIDTH > 3
     FETCH(3);
 #endif
-    cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
 #ifdef D7_LSU
-    if (cpu.privateRead) cpu.io_mem_ready = delay == 0;
+    // The single shared port cannot skip a delay on an early beat.
+    cpu.io_mem_ready = delay == 0;
+#else
+    cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
 #endif
     cpu.io_mem_rdata = read32(cpu.io_mem_addr);
 #ifdef DEEP_FP

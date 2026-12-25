@@ -21,7 +21,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   laneStages: Int = 0,
                   compound: Option[(UInt, UInt, UInt, UInt) => (UInt, UInt)] = None,
                   zmmul: Boolean = false, privateLoads: Boolean = false,
-                  storeLookup: Boolean = false) {
+                  storeLookup: Boolean = false, paceLoads: Boolean = false) {
+  require(!paceLoads || storeLookup)
   require(!storeLookup || privateLoads)
   require(!privateLoads || (width == 4 && entries == 32 && turnover && laneStages == 4 &&
     compound.isEmpty && !probeLoads && !fusion && !indexed && !checkpoint))
@@ -1360,6 +1361,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // packet. The ADD retains its own physical name and ROB entry.
   val linkReady = compound.map(_ => Wire(lanesOf(UInt(rows.W))))
   val selectedLink = compound.map(_ => Wire(lanesOf(Bool())))
+  val loadRows = if (paceLoads) Some(Wire(lanesOf(UInt(rows.W)))) else None
   val productRows = if (localProducts) Some(Wire(lanesOf(UInt(rows.W)))) else None
   def advanceValid(en: Bool): Bool = RegNext(en && !cleanup, false.B)
 
@@ -1421,6 +1423,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       val products = Reg(Vec(rows, Bool()))
       when(insert) { products(tail) := isProduct(put.u.decoded.op.inst) }
       productRows.get(i) := products.asUInt
+      loadRows.foreach { mask =>
+        val loads = Reg(Vec(rows, Bool()))
+        when(insert) { loads(tail) := put.u.decoded.op.c.memRead }
+        mask(i) := loads.asUInt
+      }
       val reserved = Seq.iterate(laneLaunch.get(i), laneStages - 1)(advanceValid).last
       ready(i) := sampled & Mux(reserved, products.asUInt, ~0.U(rows.W))
     } else ready(i) := (if (drain) pending(i) & RegNext(awake, 0.U(rows.W)) else awake)
@@ -1437,6 +1444,19 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     def select(mask: UInt): UInt = {
       val upper = mask & suffix
       Mux(upper.orR, PriorityEncoderOH(upper), PriorityEncoderOH(mask))
+    }
+    // One EX2 read slot two stages after RR. Rotate among banks with
+    // a ready load in parallel with oldest-ready selection. An older
+    // non-load may still win its bank, leaving the reservation unused.
+    // A denied load remains in the queue instead of becoming a head read.
+    val loadGrant = loadRows.map { mask =>
+      val priority = RegInit(UInt(width.W), ~0.U(width.W))
+      val requests = bits(lanes.map(i => (ready(i) & mask(i)).orR))
+      val upper = requests & priority
+      val grant = Mux(upper.orR, PriorityEncoderOH(upper), PriorityEncoderOH(requests))
+      when(requests.orR) { priority := ~(grant | (grant - 1.U)) }
+      when(cleanup) { priority := ~0.U(width.W) }
+      grant
     }
     // Each bank nominates its oldest ready operation. Only products contend
     // for the shared unit. A denied nominee stays pending. Rotate priority
@@ -1469,6 +1489,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         val candidate = ready(i).orR && !cleanup
         requests.get(i) := candidate && isProduct(scheduled(i).u.decoded.op.inst)
         issue(i) := candidate && (!requests.get(i) || winner.get(i))
+      } else if (paceLoads) {
+        issue(i) := ready(i).orR && !cleanup && (loadGrant.get(i) || !(one & loadRows.get(i)).orR)
       } else issue(i) := (ready(i).orR && !(if (checkpoint) flush else cleanup)) || coupled
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       selectedLink.foreach(_(i) := coupled)
@@ -1483,7 +1505,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       }
       skipped(i) := issue(i) && one =/= select(pending(i))
       // Losing arbitration must never dequeue an instruction.
-      granted(i) := (if (sharedProduct.isDefined) Mux(issue(i), one, 0.U)
+      granted(i) := (if (sharedProduct.isDefined || paceLoads) Mux(issue(i), one, 0.U)
         else link.map(port => Mux(port.grant(i), one, 0.U)).getOrElse(if (checkpoint) Mux(repair, 0.U, one) else one))
       if (localProducts) {
         laneLaunch.get(i) := issue(i) && ((one & productRows.get(i)).orR || coupled)
@@ -1608,7 +1630,20 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val executing = RegNext(reading && retain(location(read, i)), false.B)
     if (privateLoads) {
       ramLoad.get(i) := reading && read.u.decoded.op.c.memRead
-      ramAddress.get(i) := a + x.u.decoded.op.dec.imm
+      if (!paceLoads) ramAddress.get(i) := a + x.u.decoded.op.dec.imm
+      else {
+        // I/S offsets are signed 12-bit values. Compute both possible
+        // page crossings alongside the offset, before selecting the lane.
+        val imm = x.u.decoded.op.dec.imm
+        val offset = a(11,0) +& imm(11,0)
+        val page = a(31,12)
+        val adjacent = Mux(imm(11), page - 1.U, page + 1.U)
+        val upper = Mux(offset(12) === imm(11), page, adjacent)
+        ramAddress.get(i) := Cat(upper, offset(11,0))
+        when(executing && x.u.decoded.op.memory) {
+          assert(ramAddress.get(i) === a + imm)
+        }
+      }
       ramEx.get(i) := x
       ramValid.get(i) := executing
       ramStore.get(i) := b
@@ -1823,6 +1858,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // than after the completion-array snapshot. The EX1 address is computed
   // independently from the ordinary two-stage ALU. Verify the two agree.
   val rapid = if (privateLoads) {
+    if (paceLoads) assert(PopCount(ramLoad.get) <= 1.U)
     val pick = ramWinner.get
     val choice = Mux1H(pick, ramEx.get)
     val op = choice.u.decoded.op
