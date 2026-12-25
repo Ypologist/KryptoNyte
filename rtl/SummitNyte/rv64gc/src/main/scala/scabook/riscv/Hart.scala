@@ -294,6 +294,9 @@ object GenerateSummit extends App {
   val dut: () => RawModule = name match {
     case "hart" => () => new SummitHart()
     case "window" => () => new Window(Summit.eight)
+    case "wide" => () => new SummitSystem(Summit.eight)
+    case "small" => () => new SummitSystem(Summit.scale(160))
+    case "large" => () => new SummitSystem(Summit.scale(640))
     case "mul" => () => new ProductLane(9)
     case "div" => () => new QuotientLane()
     case "fpu" => () => new FloatingLane()
