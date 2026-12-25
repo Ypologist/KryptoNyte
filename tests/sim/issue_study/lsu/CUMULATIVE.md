@@ -151,6 +151,13 @@ binding store. `address_parts` and `data_parts` count fragments in
 register read, one clock after issue, on dual-read models. A fragment
 uses an issue opportunity and can still be squashed.
 
+The legacy `fetchEdges` counter excludes ROB, PRF and redirect blocks.
+It cannot observe an independent dispatch hold for a full store queue.
+Treat it as a capacity count. Use actual grants and retirements to
+measure progress. `robFull` counts blocked dispatch, while `occupiedRows`
+sums resident rows over clocks. A retiring row can allow a new packet
+even at full occupancy. Store fragments count as grants.
+
 Run [suite.py](suite.py) as for Paced. The optional `--compare ROOT`
 streams every retirement byte against `ROOT/<opt>/<name>/rtl.raw`
 and also checks the independent manifest hash, signature, record length

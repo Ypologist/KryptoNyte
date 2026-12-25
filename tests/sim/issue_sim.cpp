@@ -337,9 +337,10 @@ int main(int argc, char** argv) try {
 #ifdef SPECULATIVE
     robFull += cpu.events_blockedRob;
 #ifdef REGISTERED_RECOVERY
-    // D7 asserts advance == !blockedRob && !blockedPrf && !halted.
-    // A recovery overrides that advance. Count real fetch opportunities,
-    // including speculative packets subsequently discarded by prediction.
+    // Historical D7 capacity counter. This excludes visible ROB, PRF
+    // and redirect blocks. A split store queue can independently hold
+    // dispatch, so this is only an upper bound on those opportunities.
+    // Do not equate it to actual fetches or useful instructions.
     fetchEdges += !cpu.events_blockedRob && !cpu.events_blockedPrf && !cpu.events_redirect;
 #endif
     prfFull += cpu.events_blockedPrf;
