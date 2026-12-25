@@ -32,7 +32,9 @@ compressed control transfers. The Sv39 image uses Spike's Svadu option
 to match hardware PTE updates, a delegated store fault, return and a
 nonleaf global mapping. Compare PC, privilege, encoding, integer or FP
 destination and data **through the first completing HTIF store**, allowing
-only polling afterwards. This does not compare every CSR or memory event.
+polling afterwards. The Dhrystone program writes its completion marker before
+a 15-instruction function epilogue on Spike. Both sides stop counting at the
+store. This comparison omits a separate record of every CSR or memory event.
 Run message passing, fenced store buffering, AMO release/acquire and LR/SC
 interference at waits 0, 1, 5 and 11. The two-control simulator schedules
 both harts deterministically on a shared bus. Its order samples only a
@@ -99,8 +101,18 @@ done
 Count the reset ROM and startup through the completing store.
 Success is a mailbox value of one. Require the full checked trace, zero
 unexpected traps and a matching count on every configuration. Embench
-uses its own verification at one warm-up and unit calibration. The
-one-iteration CoreMark port checks return and the retirement stream.
-It suppresses printed results, so this is insufficient evidence of an
-official validated CRC or benchmark score. Use these workloads to study
-cycles and resource limits only.
+uses its own verification at one warm-up and unit calibration. Dhrystone runs 20 iterations and checks its final data structures.
+For CoreMark this is a one-iteration functional test. The local port uses
+a pointer-sized integer, requires the kernel return and verifies the CRC
+arguments delivered by the pinned source to its output routine. A pass needs
+seed e9f5, list e714, matrix 1fd7, state 8e3a and final e714. The fixed timer
+must also produce its short-run warning. This setup cannot produce a score.
+
+The initial LP64D port retained a 32-bit pointer typedef. Its silent output
+function hid both a type error and a short-run diagnostic despite a successful
+return. Those 403,643-instruction runs are historical controls only.
+The checked image retires 405,020 instructions through the mailbox.
+Changing the expected matrix CRC from 1fd7 to 1fd6 in a scratch build
+produced status 3 on the control and Paired hardware and a failing exit on
+Spike. Debugging with just the instruction count would miss that error.
+Use \`--only coremark\` to rebuild this case in a separate output directory.

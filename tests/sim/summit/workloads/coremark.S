@@ -12,7 +12,9 @@ _start:
   addi t0, t0, 8
   j 1b
 2: call main
-  snez a0, a0
+  bnez a0, 4f
+  call summit_crc_check
+4: snez a0, a0
   slli a0, a0, 1
   addi a0, a0, 1
   la t0, tohost

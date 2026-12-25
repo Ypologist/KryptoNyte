@@ -40,9 +40,15 @@ def program(name, options):
             cm = root / 'coremark'
             port = out / 'core_portme_rv64.c'
             text = (cm / 'riscv_baremetal/core_portme.c').read_text()
-            port.write_text(text[:text.index('__attribute__((naked, section(".text.init")))')])
-            flags = ['-I', cm, '-I', cm / 'riscv_baremetal', '-DITERATIONS=1']
-            src = [HERE / 'coremark.S', *[cm / f'core_{x}.c' for x in
+            header = (cm / 'riscv_baremetal/core_portme.h').read_text()
+            ptr = 'typedef ee_u32         ee_ptr_int;'
+            if header.count(ptr) != 1:
+                raise ValueError('unexpected port type')
+            (out / 'core_portme.h').write_text(header.replace(ptr,'typedef __UINTPTR_TYPE__ ee_ptr_int;'))
+            port.write_text(text[:text.index('int ee_printf(')] +
+                            '\n_Static_assert(sizeof(ee_ptr_int) == sizeof(void *), "pointer width");\n')
+            flags = ['-I', out, '-I', cm, '-I', cm / 'riscv_baremetal', '-DITERATIONS=1']
+            src = [HERE / 'coremark.S', HERE / 'check-crcs.c', *[cm / f'core_{x}.c' for x in
                    ['list_join', 'main', 'matrix', 'state', 'util']], port]
     else:
         pico = options.libs / 'picolibc/riscv64-unknown-elf'
@@ -78,9 +84,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for key in ('output', 'libs', 'embench', 'fir', 'originals'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--only', choices=['coremark', 'dhrystone', 'fir', *NAMES])
     opts = parser.parse_args()
     for tool in ['clang', 'ld.lld']:
         if '21.1.8' not in subprocess.check_output([tool, '--version'], text=True):
             raise SystemExit(f'expected version 21.1.8 of {tool}')
     for name in ['coremark', 'dhrystone', 'fir', *NAMES]:
-        program(name, opts)
+        if not opts.only or opts.only==name:
+            program(name, opts)
