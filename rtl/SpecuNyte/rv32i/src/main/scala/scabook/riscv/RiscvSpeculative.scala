@@ -10,7 +10,9 @@ import chisel3.util._
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
                   balanced: Boolean = false, retimed: Boolean = false,
-                  drain: Boolean = false) {
+                  drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false) {
+  require(!splitTarget || fusion)
+  require(!fusion || drain, "Call fusion uses D7's terminal prefix and delayed load port")
   require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
   require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
   require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
@@ -52,6 +54,27 @@ class Completion(p: Window) extends Bundle {
   val miss = Bool()
   val forwarded = Bool()
   val value = UInt(32.W)
+  val foldedLink = if (p.fusion) Some(Bool()) else None
+}
+
+/** One fetch packet and one hart. The first word always has two zero
+  * low bits in its result, so JALR immediate bit one detects a bad target
+  * before addition. Keep such faults on the ordinary two-operation path.
+  */
+object CallPair {
+  def encoding(upper: UInt, jump: UInt): Bool = {
+    val rd = upper(11, 7)
+    val kind = upper(6, 0)
+    (kind === RiscvOpcodes.LUI || kind === RiscvOpcodes.AUIPC) &&
+      (rd === 1.U || rd === 5.U) && rd === jump(19, 15) && rd === jump(11, 7) &&
+      jump(6, 0) === RiscvOpcodes.JALR && jump(14, 12) === 0.U && !jump(21)
+  }
+}
+
+class LinkPlan extends Bundle {
+  val valid = Bool()
+  val target = UInt(32.W)
+  val link = UInt(32.W)
 }
 
 class Events(p: Window) extends Bundle {
@@ -200,6 +223,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val newNames = Wire(lanesOf(UInt(phys.W)))
   val oldNames = Wire(lanesOf(UInt(phys.W)))
   val retiringLoads = Wire(lanesOf(UInt(phys.W)))
+  val linkWrites = if (fusion) Some(Wire(lanesOf(Bool()))) else None
   val nextMap = WireDefault(committed)
   var prefix: Bool = true.B
   var seenMemory: Bool = false.B
@@ -237,7 +261,25 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     oldNames(i) := bit(b.old, write)
     when(write) { nextMap(r.rd) := b.dest }
     val portLoad = write && r.load && (if (drain) true.B else !b.forwarded)
-    retiringLoads(i) := bit(b.dest, portLoad)
+    if (fusion) {
+      val link = accept(i) && b.foldedLink.get
+      linkWrites.get(i) := link
+      // A load and a folded link each end a retirement prefix. They
+      // cannot share an edge, so reuse D7's registered load write port.
+      retiringLoads(i) := bit(b.dest, portLoad || link)
+      if (i == 0) assert(!link)
+      else {
+        val prev = records(i-1)
+        val pair = accept(i-1) && accept(i) && CallPair.encoding(prev.inst, r.inst)
+        assert(link === pair)
+        when(link) {
+          assert(r.pc === prev.pc + 4.U && prev.rd === r.rd && r.rd =/= 0.U)
+          assert(b.old === bank(i-1).dest && b.value === r.pc + 4.U && miss(i))
+          val sum = prev.data + Cat(Fill(20, r.inst(31)), r.inst(31, 20))
+          assert(r.target === Cat(sum(31, 1), false.B) && !sum(1))
+        }
+      }
+    } else retiringLoads(i) := bit(b.dest, portLoad)
     if (!retimed) { when(portLoad) { prf(b.dest) := readData } }
     // An EX-corrected row already ends at the branch. Allow that row
     // to pop normally without initiating a second redirect at commit.
@@ -506,6 +548,42 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     dispatchMask := 0.U
   }
 
+  // D7-F. Form target and link over reservation and rename.
+  // A stall holds both registers
+  // with their original words. The dispatch mask kills stale plans.
+  // Fetch always constructs consecutive PCs within a row. Never look
+  // into the next row, even if its first PC happens to match.
+  val linkPlans = if (fusion) Some(lanes.map { i =>
+    val next = WireDefault(0.U.asTypeOf(new LinkPlan))
+    if (i > 0) {
+      val u = d(i-1).op
+      val j = d(i).op
+      val valid = dMask(i-1) && dMask(i) && u.cause === Cause.none && j.cause === Cause.none &&
+        CallPair.encoding(u.inst, j.inst)
+      when(valid) { assert(j.pc === u.pc + 4.U && u.writes && j.writes) }
+      val fromPc = u.inst(6, 0) === RiscvOpcodes.AUIPC
+      val pcBase = Mux(fromPc, u.pc, 0.U)
+      if (splitTarget) {
+        // F2. Use reservation for two parallel sums. The signed low
+        // result spans -2048..6142, so bits 13:12 encode -1, 0 or +1.
+        // Only that page correction crosses into the high adder at rename.
+        val hi = RegEnable(pcBase(31, 12) + u.inst(31, 12), advance)
+        val lo = RegEnable(Cat(0.U(2.W), pcBase(11, 0)) +
+          Cat(Fill(2, j.inst(31)), j.inst(31, 20)), advance)
+        val delta = Cat(Fill(19, lo(13)), lo(12))
+        next.target := Cat(hi + delta, lo(11, 1), false.B)
+      } else {
+        val base = pcBase + Cat(u.inst(31, 12), 0.U(12.W))
+        val word = renameOps(i).op.inst
+        val target = RegEnable(base, advance) + Cat(Fill(20, word(31)), word(31, 20))
+        next.target := Cat(target(31, 1), false.B)
+      }
+      next.valid := RegEnable(valid, advance) && renameMask(i-1) && renameMask(i)
+      next.link := renameOps(i).op.pc + 4.U
+    }
+    RegEnable(next, advance)
+  }) else None
+
   // Rename in lane order. Bypass earlier allocations to all three lookups,
   // including the superseded name saved for commit.
   val renamed = Wire(lanesOf(new Renamed(p)))
@@ -723,8 +801,39 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     }.reduce(_ | _)
     survivors(i) := live(i) & ~removed & keep(i)
     live(i) := survivors(i) | added
-    pending(i) := (pending(i) & ~granted(i) & keep(i)) | added
-    complete(i) := (complete(i) & ~removed & keep(i)) | finished
+    if (fusion && i > 0) {
+      // Only the upper word competes for issue. Reserve the adjacent
+      // ROB slot and both real names. The prepared link is invisible
+      // until the ALU word completes and the prefix can accept BOTH.
+      val plan = linkPlans.get(i)
+      val member = Mux(plan.valid, added, 0.U(rows.W))
+      pending(i) := (pending(i) & ~granted(i) & keep(i)) | (added & ~member)
+      complete(i) := (complete(i) & ~removed & keep(i)) | finished | member
+      when(member.orR) {
+        val u = dispatch(i)
+        val op = u.decoded.op
+        val entry = WireDefault(0.U.asTypeOf(new Completion(p)))
+        entry.result.pc := op.pc
+        entry.result.inst := op.inst
+        entry.result.rd := op.dec.rd
+        entry.result.data := plan.link
+        entry.result.taken := true.B
+        entry.result.target := plan.target
+        entry.result.cause := Cause.none
+        entry.dest := u.dest
+        entry.old := u.old
+        entry.miss := true.B // D7 always predicts sequential for JALR.
+        entry.value := plan.link
+        entry.foldedLink.get := true.B
+        completion(i)(tail) := entry
+        terminal.get(i)(tail) := true.B
+        assert(dispatchMask(i-1) && !u.decoded.predicted)
+        assert(!wbValid(i) || atWb(i).row =/= tail)
+      }
+    } else {
+      pending(i) := (pending(i) & ~granted(i) & keep(i)) | added
+      complete(i) := (complete(i) & ~removed & keep(i)) | finished
+    }
     assert((pending(i) & ~live(i)) === 0.U && (complete(i) & ~live(i)) === 0.U)
     assert((finished & ~live(i)) === 0.U)
   }
@@ -787,6 +896,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     entry.dest := w.u.dest
     entry.old := w.u.old
     entry.miss := w.u.decoded.predicted =/= r.taken
+    entry.foldedLink.foreach(_ := false.B)
     entry.forwarded := hit
     entry.value := Mux(hit, extract, r.data)
     val write = wbLive(i) && r.rd =/= 0.U && (!r.load || hit)
@@ -809,7 +919,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   }
   if (drain) {
     val loads = retiringLoads.reduce(_ | _)
-    val loadValue = Mux(forwarded, Mux1H(request, bank.map(_.value)), readData)
+    val loadValue = if (fusion) {
+      val links = linkWrites.get
+      assert(PopCount(links) <= 1.U && !(links.asUInt.orR && request.asUInt.orR))
+      val local = bits(lanes.map(i => links(i) || (request(i) && bank(i).forwarded)))
+      Mux(local.orR, Mux1H(local, bank.map(_.value)), readData)
+    } else Mux(forwarded, Mux1H(request, bank.map(_.value)), readData)
     val enables = woken.toSeq :+ RegNext(loads, 0.U(phys.W))
     val data = results.map(_.data).toSeq :+ RegNext(loadValue)
     // Unresolved promises are canceled by cleanup. Check the exact mask

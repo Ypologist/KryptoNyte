@@ -85,3 +85,9 @@ a pre-layout throughput estimate. It excludes routing, a clock tree and
 external memory timing.
 
 See [registered writes and parallel commit qualification](../../../physical_design/asap7/RETIMING.md) for the optional `retimed` setting and its matched timing and execution tests.
+
+## One issue grant for two call instructions
+
+See [D7 call fusion](../../../physical_design/asap7/FUSION.md) for the
+optional `fusion` and `fusion2` generators, precise link retirement, measured
+call opportunities and the cost of the additional completion write.
