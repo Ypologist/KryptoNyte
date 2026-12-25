@@ -14,3 +14,15 @@ class Stride64SettingsSpec extends AnyFlatSpec {
     assert(DeepWindow.stride64 == DeepWindow.pulse64.copy(responseWake = true))
   }
 }
+
+class Jet64Spec extends WindowChecks(DeepWindow.jet64)
+class Jet64CapacitySpec extends WindowCapacityChecks(DeepWindow.jet64)
+class Jet64ProductSpec extends ProductPrecisionChecks(DeepWindow.jet64)
+class Jet64RowSpec extends ProductRowPrecisionChecks(DeepWindow.jet64)
+class Jet64PrivateSpec extends PrivateChecks(DeepWindow.jet64)
+
+class Jet64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from pulse64" in {
+    assert(DeepWindow.jet64 == DeepWindow.pulse64.copy(predictLoad = true))
+  }
+}

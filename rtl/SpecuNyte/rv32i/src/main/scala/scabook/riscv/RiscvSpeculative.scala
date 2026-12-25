@@ -25,7 +25,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1,
                   balanceStores: Boolean = false, finishStores: Boolean = false,
                   dispatchReady: Boolean = false, holdPulse: Boolean = false,
-                  productReady: Boolean = false, responseWake: Boolean = false) {
+                  productReady: Boolean = false, responseWake: Boolean = false,
+                  predictLoad: Boolean = false) {
+  require(!predictLoad || (holdPulse && loadPorts == 2))
   require(!responseWake || (holdPulse && loadPorts == 2))
   require(!productReady || holdPulse)
   require(!holdPulse || (fastInteger && finishStores && !dispatchReady))
@@ -1553,6 +1555,14 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // Let the consumer select in WB and read the updated file one edge
   // later. Keep permission, alias and response checks out of select.
   val responseTags = if (responseWake) Some(Wire(Vec(loadPorts, UInt(tagBits.W)))) else None
+  // Reserve the dependent bank at the address stage. Only loads and
+  // conditional branches may consume a tentative value. Neither broadcasts
+  // an ALU pulse, launches a product, nor updates a store before validation.
+  val previewTags = if (predictLoad) Some(Wire(lanesOf(UInt(tagBits.W)))) else None
+  val previewRR = previewTags.map(_.map(t => RegNext(t, 0.U)))
+  val readOK = previewTags.map(_ => Wire(Vec(loadPorts, Bool())))
+  val readValue = previewTags.map(_ => Wire(Vec(loadPorts, UInt(32.W))))
+  val cancelRead = previewTags.map(_ => Wire(lanesOf(Bool())))
   val loadRows = if (paceLoads) Some(Wire(lanesOf(UInt(rows.W)))) else None
   val productRows = if (localProducts) Some(Wire(lanesOf(UInt(rows.W)))) else None
   def advanceValid(en: Bool): Bool = RegNext(en && !cleanup, false.B)
@@ -1637,6 +1647,12 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         // Keep the normal sampled intervals for memory and M4. An RR
         // promise can replace either or both sources on this grant. A new
         // occupant cannot inherit a ready bit from an earlier row owner.
+        val canRetry = previewTags.map { _ =>
+          val consumers = Reg(Vec(rows, Bool()))
+          val op = put.u.decoded.op
+          when(insert) { consumers(tail) := op.c.memRead || op.c.branch }
+          consumers.asUInt
+        }
         def sourceMask(tags: Vec[UInt], incoming: UInt): UInt = {
           val known = RegNext(pending(i) & bits(tags.map(available)), 0.U(rows.W))
           // With full throughput after a one-clock RAW, the next packet
@@ -1661,7 +1677,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
             else available(incoming)
             RegNext(Mux(insert && hit, UIntToOH(tail, rows), 0.U), 0.U(rows.W))
           } else 0.U(rows.W)
-          known | first | bits(tags.map(t => !t.orR || promised(t)))
+          val normal = known | first | bits(tags.map(t => !t.orR || promised(t)))
+          if (predictLoad) normal | (canRetry.get & bits(tags.map { t =>
+            previewTags.get.map(_ === t).reduce(_ || _)
+          })) else normal
         }
         pending(i) & sourceMask(srcA, put.u.a) & sourceMask(srcB, put.u.b)
       }
@@ -1871,6 +1890,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val shortValid = if (fastInteger) Some(Wire(lanesOf(Bool()))) else None
   val shortData = if (fastInteger) Some(Wire(lanesOf(UInt(32.W)))) else None
   val savedWb = if (relay) results.map(r => RegNext(r.data)) else Seq.empty
+  // Data from EX2 and the producer identity reach the consumer on
+  // the same edge. A failed response invalidates that consumer in RR.
+  def fromLoad(tag: UInt, port: Int): Bool = tag.orR &&
+    lanes.filter(_ % loadPorts == port).map(j => previewRR.get(j) === tag).reduce(_ || _)
   def operand(tag: UInt, reading: Bool): UInt = {
     val file = RegEnable(prf(tag), reading)
     locally {
@@ -1879,11 +1902,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       val earlyHits = if (fastInteger) lanes.map(i =>
         shortValid.get(i) && shortName.get(i) === tag) else Seq.empty
       val hits = lanes.map(i => matches(ex(i), exValid(i))) ++
-        lanes.map(i => matches(atWb(i), wbValid(i))) ++ earlyHits
+        lanes.map(i => matches(atWb(i), wbValid(i))) ++ earlyHits ++
+        readOK.toSeq.flatMap(_ => (0 until loadPorts).map(port => fromLoad(tag, port)))
       val select = Reg(UInt(hits.size.W))
       select := bits(hits)
       when(reading && !cleanup) { assert(PopCount(hits) <= 1.U) }
-      Mux1H((!select.orR) +: select.asBools, file +: (results.map(_.data).toSeq ++ savedWb ++ shortData.toSeq.flatMap(_.toSeq)))
+      Mux1H((!select.orR) +: select.asBools, file +: (results.map(_.data).toSeq ++ savedWb ++ shortData.toSeq.flatMap(_.toSeq) ++
+          readValue.toSeq.flatMap(_.toSeq)))
     }
   }
 
@@ -1910,7 +1935,23 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     }
     val a = if (shared) 0.U else if (relay) operand(read.u.a, reading) else RegEnable(operand(read.u.a), reading)
     val b = if (shared) 0.U else if (relay) operand(read.u.b, reading) else RegEnable(operand(read.u.b), reading)
-    val executing = RegNext(reading && retain(location(read, i)), false.B)
+    val cancel = if (predictLoad) {
+      val check = reading && !cleanup &&
+        (read.u.decoded.op.c.memRead || read.u.decoded.op.c.branch)
+      val retry = check && (0 until loadPorts).map { port =>
+        (fromLoad(read.u.a, port) || fromLoad(read.u.b, port)) && !readOK.get(port)
+      }.reduce(_ || _)
+      cancelRead.get(i) := retry
+      when(retry) {
+        assert(!relayValid.get(i) && live(i)(read.row) &&
+          !pending(i)(read.row) && !complete(i)(read.row))
+      }
+      retry
+    } else false.B
+    val executing = RegNext(reading && retain(location(read, i)) && !cancel, false.B)
+    previewTags.foreach { tags =>
+      tags(i) := Mux(executing && x.u.decoded.op.c.memRead, x.u.dest, 0.U)
+    }
     if (privateLoads) {
       ramLoad.get(i) := reading && read.u.decoded.op.c.memRead
       if (!paceLoads) ramAddress.get(i) := a + x.u.decoded.op.dec.imm
@@ -2155,7 +2196,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       pending(i) := (pending(i) & ~granted(i) & keep(i)) | (added & ~insert)
       complete(i) := (complete(i) & ~removed & keep(i)) | finished | insert
     } else {
-      pending(i) := (pending(i) & ~granted(i) & keep(i)) | added
+      // A canceled reservation consumed its issue slot, but has no EX1
+      // validity. Return its live slot to ordinary age-ordered selection.
+      val retry = if (predictLoad) Mux(cancel, UIntToOH(read.row, rows), 0.U) else 0.U
+      pending(i) := (pending(i) & ~granted(i) & keep(i)) | added | retry
       complete(i) := (complete(i) & ~removed & keep(i)) | finished
     }
     assert((pending(i) & ~live(i)) === 0.U && (complete(i) & ~live(i)) === 0.U)
@@ -2276,10 +2320,24 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         }
       }
     }
+    readOK.foreach { ready =>
+      val port = if (secondary) 1 else 0
+      ready(port) := success
+      readValue.get(port) := value
+      when(success) {
+        assert(previewRR.get.zipWithIndex.map { case (t,i) =>
+          select(i) && t === destination
+        }.reduce(_ || _))
+      }
+    }
     val saved = if (finishStores) value else RegNext(value)
     (resolved, saved, names, value, Cat(eligible, !clear, disjoint, cover, success))
   }
 
+  if (predictLoad) {
+    val watchRamRetry = WireDefault(cancelRead.get.asUInt)
+    dontTouch(watchRamRetry)
+  }
   val rapid = if (privateLoads) {
     val (resolved, saved, names, value, state) = privateBeat(ramWinner.get, false)
     // Keep the trace address for EACH retiring load. A resolved load may
