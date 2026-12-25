@@ -22,7 +22,7 @@ case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: 
                   l1i: Cache = Cache(65536, 4, 4, 1, 8),
                   l1d: Cache = Cache(98304, 6, 8, 1, 16),
                   l2: Cache = Cache(2097152, 8, 8, 1, 32),
-                  iTlb: Int = 16, dTlb: Int = 16, history: Int = 256, checkpoints: Int = 16, blocks: Int = 4) {
+                  iTlb: Int = 16, dTlb: Int = 16, history: Int = 256, checkpoints: Int = 16, blocks: Int = 4, protectedMemory: Boolean = false) {
   require(threads == 1 || threads == 2)
   require(Seq(rob, prf, iq, lsq).forall(n => n > 0 && n % threads == 0))
   require(Seq(iTlb, dTlb, history).forall(isPow2(_)) && checkpoints > 0 && blocks > 0)
