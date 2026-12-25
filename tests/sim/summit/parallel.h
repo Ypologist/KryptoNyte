@@ -46,7 +46,7 @@ struct Pins {
             port.error=0;
         }
     }
-    void read(const Platform& soc) {
+    void read(const Platform& soc,Word deny) {
         if (d.wide_fetch_valid && d.wide_fetch_ready) {
             auto a=d.wide_fetch_address;
             if (dram(a,32)) memcpy(d.wide_fetch_bits.data(),soc.ram.get()+(a-base),32);
@@ -57,6 +57,7 @@ struct Pins {
         if (d.wide_stats_running) {
             for (auto& port:data) if (port.valid && port.ready) {
                 check(dram(port.addr,1u<<port.size),"non-DRAM wide access");
+                port.error=deny!=~Word(0) && (port.addr>>3)==(deny>>3);
                 port.read=soc.load(port.addr,1u<<port.size);
             }
             d.eval();
@@ -76,7 +77,11 @@ struct Pins {
                 ++c.postHost;
                 continue;
             }
-            if (p.valid && p.ready) {
+            if (p.valid && p.ready && p.error) {
+                check(!e.valid,"failed access retired");
+                fprintf(stderr,"replay cycle=%lu slot=%u addr=%lx write=%d\n",cycle,j,p.addr,p.write);
+            }
+            if (p.valid && p.ready && !p.error) {
                 check(e.valid,"wide access without retirement");
                 if (p.write) {
                     soc.accept(p.addr,1u<<p.size,true,p.data);
