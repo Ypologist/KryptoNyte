@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Assemble once, compare the entire architectural retirement stream at each wait.
+set -euo pipefail
+cd "$(dirname "$0")/../../../.."
+export PATH="${RISCV_TOOLCHAIN_ROOT:-$PWD/.venv/tools/riscv}/bin:$PATH"
+out=${LSU_OUT:-rtl/DeepNyte/rv32i/target/cumulative}
+mkdir -p "$out"
+base="$out/cumulative"
+"${RISCV_TOOLCHAIN_PREFIX:-riscv64-unknown-elf-}gcc" -nostdlib -march=rv32i_zmmul -mabi=ilp32 -mno-relax \
+  -T tests/riscof/zeronyte/env/link.ld rtl/DeepNyte/rv32i/src/test/resources/cumulative.S -o "$base.elf"
+timeout 90 spike --isa=rv32i_zmmul --log-commits "--log=$base.spike" \
+  "+signature=$base.ref" +signature-granularity=4 "$base.elf"
+for cpu in "$@"; do
+  sim="${LSU_BIN:-tests/sim/build}/${cpu}_sim"
+  for wait in 0 6 19; do
+    run="$base.$cpu.$wait"
+    "$sim" --elf "$base.elf" --signature "$run.sig" --execution "$run.exec" \
+      --wait-cycles "$wait" --trace "$run.trace" --log "$run.log"
+    cmp "$base.ref" "$run.sig"
+    python3 tests/riscof/issue_trace.py "$run.trace" "$base.spike" "$base.elf"
+  done
+done
+python3 tests/sim/issue_study/lsu/cumulative.py "$base" "$@"
