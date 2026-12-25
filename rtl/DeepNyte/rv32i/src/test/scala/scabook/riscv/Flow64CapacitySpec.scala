@@ -42,6 +42,12 @@ abstract class WindowCapacityChecks(config: Window) extends AnyFlatSpec {
       dut.clock.step(2)
       dut.reset.poke(false.B)
       io.byteWindow.poke(false.B)
+      dut.permitPrivate.foreach(_.poke(false.B))
+      dut.load2.foreach { port =>
+        port.ready.poke(false.B)
+        port.error.poke(false.B)
+        port.data.poke(0.U)
+      }
       io.mem.ready.poke(false.B)
       io.mem.error.poke(false.B)
       io.mem.rdata.poke(loadValue.U)
