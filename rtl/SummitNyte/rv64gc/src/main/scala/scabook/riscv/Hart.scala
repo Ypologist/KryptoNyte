@@ -23,9 +23,11 @@ class PlatformIO extends Bundle {
 
 // Precise bring-up engine and serialized system path. All external writes
 // require the oldest instruction, an accepted response and no access fault.
-class SummitHart(p: Summit = Summit.bringup) extends Module {
+class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0) extends Module {
   import X._
   val io = IO(new PlatformIO)
+  val window = if (lanes > 0) Some(IO(new WindowLink(lanes))) else None
+  val held = window.map(_.hold).getOrElse(false.B)
   val boot :: fetch :: split :: execute :: memory :: product :: quotient :: floating :: Nil = Enum(8)
   val state = RegInit(boot)
   val pc = Reg(UInt(64.W))
@@ -59,7 +61,7 @@ class SummitHart(p: Summit = Summit.bringup) extends Module {
   val addr = a + Mux(isA,0.U,Mux(store,immS(i),immI(i)))
   val size = f(1,0)
   val misaligned = (addr(2,0) & VecInit(0.U,1.U,3.U,7.U)(size)).orR
-  val fetching = state === fetch || state === split
+  val fetching = (state === fetch && !held) || state === split
   val ifPC = Mux(state === split, pc + 2.U, pc)
   val boundary = state === fetch && !mmu.walking
   val interrupt = boundary && priv.interrupt.orR
@@ -159,6 +161,24 @@ class SummitHart(p: Summit = Summit.bringup) extends Module {
   mmu.mem.error := io.mem.error
   when(lost || (io.mem.valid && io.mem.ready && io.mem.write && io.mem.address(63,3) === location(63,3))) {
     reserved := false.B
+  }
+  window.foreach { w =>
+    // The precise engine owns traps, atomics, CSRs, translated memory and MMIO.
+    // It lends the current architectural boundary to the window only in bare RAM.
+    w.offer := boundary && !interrupt && pc(63,28) === 8.U && !pc(0) &&
+      !priv.status(17) && (priv.mode === 3.U || !priv.satp(63)) && !reserved
+    w.interrupt := interrupt
+    w.x := x
+    w.mode := priv.mode
+    w.pc := pc
+    when(held) {
+      assert(boundary && !retired && !trap.valid)
+      priv.retired := PopCount(w.commit.map(_.valid))
+      for (c <- w.commit) {
+        when(c.valid && c.rd.orR) { x(c.rd) := c.data }
+      }
+      when(w.commit.map(_.valid).reduce(_ || _)) { pc := w.resume }
+    }.otherwise { assert(!w.commit.map(_.valid).reduce(_ || _)) }
   }
   when(state === boot) {
     pc := io.resetPc
@@ -273,6 +293,10 @@ object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
     case "hart" => () => new SummitHart()
+    case "window" => () => new Window(Summit.eight)
+    case "wide" => () => new SummitSystem(Summit.eight)
+    case "small" => () => new SummitSystem(Summit.scale(160))
+    case "large" => () => new SummitSystem(Summit.scale(640))
     case "mul" => () => new ProductLane(9)
     case "div" => () => new QuotientLane()
     case "fpu" => () => new FloatingLane()

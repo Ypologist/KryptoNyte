@@ -1,6 +1,11 @@
 // The two-hart platform interleaves two architectural controls. This is
 // a deterministic functional SMP test, separate from shared-issue SMT.
+#ifdef PARALLEL
+#include "parallel.h"
+#else
 #include "VSummitHart.h"
+using Engine=VSummitHart;
+#endif
 #include "platform.h"
 #include "trace.h"
 #include <array>
@@ -20,7 +25,11 @@ struct Wait {
     }
 };
 struct Context {
-    VSummitHart cpu;
+    Engine cpu;
+#ifdef PARALLEL
+    Pins pins{cpu};
+    Counters stats;
+#endif
     Wait fi,ld;
     Word retired=0,traps=0,imiss=0,dmiss=0,walk=0,loads=0,stores=0,stalls=0;
     bool snoop=false;
@@ -58,6 +67,9 @@ int main(int argc,char** argv) try {
         else check(false,"unexpected option "+key);
     }
     check(harts>=1 && harts<=2 && tick>0 && wait<=1024 && limit,"bad platform parameters");
+#ifdef PARALLEL
+    check(harts==1,"use the spatial top for two wide contexts");
+#endif
     Verilated::threadContextp()->threads(1);
     auto ctx=std::make_unique<Context[]>(harts);
     for (unsigned h=0;h<harts;h++) {
@@ -70,6 +82,9 @@ int main(int argc,char** argv) try {
         soc.mtime=cycle/tick;
         for (unsigned h=0;h<harts;h++) {
             auto& s=ctx[h]; auto& d=s.cpu;
+#ifdef PARALLEL
+            s.pins.drive(cycle,wait,soc.tohost!=0);
+#endif
             d.clock=0; d.io_time=soc.mtime; d.io_pending=soc.pending(h);
             d.io_snoop_valid=s.snoop; d.io_snoop_bits=s.addr; s.snoop=false;
             d.io_fetch_ready=d.io_mem_ready=d.io_fetch_error=d.io_mem_error=0;
@@ -88,6 +103,10 @@ int main(int argc,char** argv) try {
                     (!d.io_mem_write && ma>=0x1000 && ma<=0x1028-mn));
             }
             if (d.io_fetch_ready || d.io_mem_ready) d.eval();
+#ifdef PARALLEL
+            s.pins.read(soc);
+            s.pins.step(soc,ref,cycle,s,cycle>=logFrom && cycle<logTo?events:nullptr,exitval);
+#endif
             s.stalls+=(d.io_fetch_valid && !d.io_fetch_ready) || (d.io_mem_valid && !d.io_mem_ready);
             s.imiss+=d.io_itlbMiss; s.dmiss+=d.io_dtlbMiss; s.walk+=d.io_walking;
             if (d.io_mem_ready && !d.io_mem_error) {
@@ -129,6 +148,9 @@ int main(int argc,char** argv) try {
                 "reads=%lu writes=%lu waits=%lu last=%lx state=%u exit=%lx stopped=%u\n",
                 h,cycle,s.retired,s.traps,s.imiss,s.dmiss,s.walk,s.loads,s.stores,s.stalls,
                 s.cpu.io_pc,s.cpu.io_state,exitval,soc.done);
+#ifdef PARALLEL
+        s.stats.report();
+#endif
         s.cpu.final();
     }
     return exitval==1 || soc.done ? 0:1;
