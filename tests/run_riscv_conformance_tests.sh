@@ -24,7 +24,28 @@ ARCH_TEST_LAYOUT=""
 AVAILABLE_PROCESSORS=(
   "deepnyte|deepnyte|sim/build_issue_sim.sh|deep_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep|i"
   "retimed|deepnyte|sim/build_issue_sim.sh|retimed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/retimed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep retimed|i"
+  "credit|deepnyte|sim/build_issue_sim.sh|credit_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/credit/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep credit|i"
+  "names72|deepnyte|sim/build_issue_sim.sh|names72_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/names72/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep names72|i"
+  "names76|deepnyte|sim/build_issue_sim.sh|names76_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/names76/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep names76|i"
   "drain|deepnyte|sim/build_issue_sim.sh|drain_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/drain/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep drain|i"
+  "stream|deepnyte|sim/build_issue_sim.sh|stream_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/stream/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep stream|i"
+  "sustained|deepnyte|sim/build_issue_sim.sh|sustained_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/sustained/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep sustained|i"
+  "btb|deepnyte|sim/build_issue_sim.sh|btb_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/btb/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep btb|i"
+  "btbif|deepnyte|sim/build_issue_sim.sh|btbif_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/btbif/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep btbif|i"
+  "ras|deepnyte|sim/build_issue_sim.sh|ras_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/ras/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep ras|i"
+  "stack|deepnyte|sim/build_issue_sim.sh|stack_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/stack/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep stack|i"
+  "ahead|deepnyte|sim/build_issue_sim.sh|ahead_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/ahead/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep ahead|i"
+  "relay|deepnyte|sim/build_issue_sim.sh|relay_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/relay/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep relay|i"
+  "tag|deepnyte|sim/build_issue_sim.sh|tag_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tag/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tag|i"
+  "coupled|deepnyte|sim/build_issue_sim.sh|coupled_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/coupled/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep coupled|i"
+  "scout|deepnyte|sim/build_issue_sim.sh|scout_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/scout/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep scout|i"
+  "tagwatch|deepnyte|sim/build_issue_sim.sh|tagwatch_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tagwatch/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tagwatch|i"
+  "tandem|deepnyte|sim/build_issue_sim.sh|tandem_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tandem/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tandem|i"
+  "checkpoint|deepnyte|sim/build_issue_sim.sh|checkpoint_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/checkpoint/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep checkpoint|i"
+  "prefix|deepnyte|sim/build_issue_sim.sh|prefix_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/prefix/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep prefix|i"
+  "fusion|deepnyte|sim/build_issue_sim.sh|fusion_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/fusion/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep fusion|i"
+  "fusion2|deepnyte|sim/build_issue_sim.sh|fusion2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/fusion2/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep fusion2|i"
+  "indexed|deepnyte|sim/build_issue_sim.sh|indexed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/indexed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep indexed|i"
   "d7mul|deepnyte|sim/build_issue_sim.sh|d7mul_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/d7mul/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep d7mul|zmmul"
   "mul4|deepnyte|sim/build_issue_sim.sh|mul4_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/mul4/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep mul4|zmmul"
   "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
@@ -313,7 +334,7 @@ if [[ "$DUT_NAME" == "deepnyte" ]]; then
   ISSUE_MODEL=DeepNyte
   RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
   export ISSUE_WIDTH=deep
-  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == drain || "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
+  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == credit || "$PROCESSOR" == names72 || "$PROCESSOR" == names76 || "$PROCESSOR" == drain || "$PROCESSOR" == stream || "$PROCESSOR" == sustained || "$PROCESSOR" == btb || "$PROCESSOR" == btbif || "$PROCESSOR" == ras || "$PROCESSOR" == stack || "$PROCESSOR" == ahead || "$PROCESSOR" == relay || "$PROCESSOR" == tag || "$PROCESSOR" == fusion || "$PROCESSOR" == fusion2 || "$PROCESSOR" == indexed || "$PROCESSOR" == tandem || "$PROCESSOR" == tagwatch || "$PROCESSOR" == scout || "$PROCESSOR" == coupled || "$PROCESSOR" == checkpoint || "$PROCESSOR" == prefix || "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
   rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
 elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte
