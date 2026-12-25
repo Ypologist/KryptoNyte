@@ -26,25 +26,31 @@ class ThreadIO(n: Int) extends Bundle {
   * Operands are selected in RR. The context carries the corresponding
   * scheduled operation and local squash bits alongside EX1 and EX2.
   */
-class SimulLane extends Module {
+class SimulLane(zmmul: Boolean = false) extends Module {
   val in = IO(Input(new Operands))
   val byteWindow = IO(Input(Bool()))
   val result = IO(Output(new Result))
   val x = RegNext(in)
   val partial = RegNext(SlicedExecute.start(x.op, x.a, x.b))
-  result := SlicedExecute.finish(partial, byteWindow)
+  val value = SlicedExecute.finish(partial, byteWindow)
+  if (zmmul) {
+    // The winning context supplies both operands. No product hardware in the contexts.
+    val product = ScalarProduct.split(x.op.inst, x.a, x.b, true.B)
+    when(ScalarProduct.accepts(partial.op.inst)) { value.data := product }
+  }
+  result := value
 }
 
 /** SimulNyte. One four-word fetch port, four shared issue / execution
   * lanes and one four-slot retirement port. D7 supplies partitioned
   * windows. Only the head of the selected context may touch memory.
   */
-class RiscvSimul(val n: Int, solo: Boolean = false) extends Module {
+class RiscvSimul(val n: Int, solo: Boolean = false, zmmul: Boolean = false) extends Module {
   require(Set(1, 2, 4)(n))
   val io = IO(new CoreIO(4))
   val threads = IO(new ThreadIO(n))
   val cfg = Window(width = 4, entries = 32, deep = true, retimed = true, drain = true,
-    solo = solo, extraRegisters = if (solo) 16 else 0)
+    solo = solo, zmmul = zmmul, extraRegisters = if (solo) 16 else 0)
   if (solo) {
     val previous = RegNext(threads.active, Fill(n, true.B))
     assert((threads.active & ~previous) === 0.U)
@@ -122,7 +128,7 @@ class RiscvSimul(val n: Int, solo: Boolean = false) extends Module {
   for (i <- 0 until 4) {
     val grant = arbitrate(mask(h => ports(h).ready(i)), i)
     val reading = mask(h => ports(h).reading(i))
-    val lane = Module(new SimulLane)
+    val lane = Module(new SimulLane(zmmul))
     lane.in := Mux1H(reading, ports.map(_.operands(i)))
     lane.byteWindow := io.byteWindow
     threads.issuePc(i) := Mux1H(grant, contexts.map(_.events.issuePc(i)))
@@ -137,13 +143,16 @@ class RiscvSimul(val n: Int, solo: Boolean = false) extends Module {
 }
 
 object GenerateSimul extends App {
-  require(args.length == 1 || (args.length == 2 && args.last == "solo"),
+  val mul = args.lastOption.contains("zmmul")
+  val names = if (mul) args.dropRight(1) else args
+  require(names.length == 1 || (names.length == 2 && names.last == "solo"),
     "Expected 1, 2 or 4 harts and optional solo")
   val n = args.head.toInt
-  val solo = args.length == 2
+  val solo = names.length == 2
+  val prefix = if (mul) "generated/zmmul" else "generated"
   val config = if (solo) s"solo$n" else s"simul$n"
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvSimul(n, solo), args = Array("--target-dir", s"generated/$config"),
+    new RiscvSimul(n, solo, mul), args = Array("--target-dir", s"$prefix/$config"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }
