@@ -11,14 +11,25 @@ base = Path(sys.argv[1])
 nm = os.environ.get('RISCV_TOOLCHAIN_PREFIX', 'riscv64-unknown-elf-') + 'nm'
 symbols = {r[2]:int(r[0], 16) for r in map(str.split, subprocess.check_output(
     [nm, base.with_suffix('.elf')], text=True).splitlines()) if len(r)==3}
+wide = {"carry64", "launch64"}
 rows = []
 for cpu in sys.argv[2:]:
+    # With 64 entries the signature store can share a clock with an
+    # early read. Also run the strict two-success test with that store
+    # isolated. The original binary still checks the contended case.
+    mixed = cpu in wide and base.name == "cumulative"
     for wait in (0, 6, 19):
+        beats, lanes = {}, {}
         grants, commits, reads = {}, {}, {}
         with open(f'{base}.{cpu}.{wait}.exec') as trace:
             columns = next(trace).split()
             for line in trace:
                 words = line.split()
+                if wait == 0:
+                    beats[int(words[0])] = dict(zip(columns, words))
+                    for i, pc in enumerate(words[4].split(',')):
+                        if pc != '-':
+                            lanes[int(pc, 16)] = i
                 if "primary" in columns:
                     reads[int(words[0])] = (int(words[columns.index("primary")]) & 1,
                                             int(words[columns.index("secondary")]) & 1)
@@ -45,22 +56,49 @@ for cpu in sys.argv[2:]:
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
                 elif cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64'):
-                    # Compare every load-grant clock to the two physical
-                    # EX2 handshakes, three clocks later. These regions
-                    # have no wrong-path loads or binding transfers.
-                    for tick, count in Counter(launch).items():
-                        if sum(reads[tick + 3]) != count:
-                            raise ValueError(f'{roi} grant/response mismatch at {tick}')
+                    ports = {(tick, lanes[pc] % 2) for pc, tick in zip(pcs, launch)}
+                    if len(ports) != len(pcs):
+                        raise ValueError(f'{roi} multiple grants to one physical port')
+                    if mixed:
+                        retries = set()
+                        for pc, tick, end in zip(pcs, launch, retire):
+                            port = lanes[pc] % 2
+                            beat = beats[tick + 3]
+                            flags = int(beat[("primary", "secondary")[port]])
+                            if not flags & 16:
+                                raise ValueError(f"{roi}: no EX2 beat for {pc:x}")
+                            if flags & 1:
+                                continue
+                            # No injected waits or errors. The only denials in
+                            # these ROIs are a binding transfer on port zero
+                            # or missing proof with an older store at launch.
+                            unknown = flags == 24
+                            binding = port == 0 and beat["mem"] == "ack"
+                            if not (unknown or binding):
+                                raise ValueError(f"{roi}: unaccounted denial for {pc:x}")
+                            ordered = beats[end]
+                            if (end <= tick + 3 or end in retries or ordered["mem"] != "ack"
+                                    or ordered["ordered_store"] != "0"):
+                                raise ValueError(f"{roi}: missing ordered retry for {pc:x}")
+                            retries.add(end)
+                        print(f"{roi} ordered retries {len(retries)}")
+                    else:
+                        for tick, port in ports:
+                            if not reads[tick + 3][port]:
+                                raise ValueError(f'{roi} no port {port} response at {tick + 3}')
+                        for tick, count in Counter(launch).items():
+                            if sum(reads[tick + 3]) != count:
+                                raise ValueError(f'{roi} grant/response mismatch at {tick}')
                     if roi == 'cluster':
                         if hist != Counter({1: 128}):
                             raise ValueError('same issue cluster granted twice')
-                    elif hist != Counter({2: 64}):
+                    elif not mixed and (hist != Counter({2: 64}) or (cpu in wide and row['grant_span'] != 64)):
                         raise ValueError('lost one of the two read grants')
                 elif hist != Counter({1: 128}):
                     raise ValueError('unexpected single-port load bandwidth')
         if cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64'):
             log = Path(f'{base}.{cpu}.{wait}.log').read_text()
-            if wait == 0 and int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
+            if wait == 0 and not mixed and int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
                 raise ValueError('missing concurrent physical read responses')
             if wait and not int(re.search(r'duringWait=(\d+)', log)[1]):
                 raise ValueError('second port did not complete during ordered backpressure')

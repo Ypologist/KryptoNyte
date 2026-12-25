@@ -19,6 +19,13 @@ integer_begin:
     .endr
 integer_end:
     sw      a0, 144(gp)
+#ifdef ISOLATE_READS
+    # Additional diagnostic only. Put the preceding signature store
+    # beyond the largest live window before measuring both read paths.
+    .rept   128
+    nop
+    .endr
+#endif
     .rept 24
     nop
     .endr
