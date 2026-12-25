@@ -159,9 +159,9 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
       val bottom = prefix(head)
       val crosses = t(indexBits) =/= retired(indexBits)
       val interval = Mux(crosses, top | ~bottom, top & ~bottom)
-      val mask = RegNext(interval) & valid.asUInt
+      val mask = RegNext(interval)(n - 1, 0) & valid.asUInt
       when(enabled) { assert(mask === VecInit(expected).asUInt) }
-      (mask.asBools, RegNext(top))
+      (mask.asBools, RegNext(top)(n - 1, 0))
     } else (expected, prefix(index(ticket)))
     when(enabled) { assert(count <= n.U) }
     def aligned(a: UInt, sz: UInt) = !Mux(sz(1), a(1,0).orR, sz(0) && a(0))
