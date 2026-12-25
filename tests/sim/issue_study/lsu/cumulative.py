@@ -38,10 +38,10 @@ for cpu in sys.argv[2:]:
             if wait == 0:
                 print(row)
                 if roi == 'integer':
-                    gap = {'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1}.get(cpu, 2)
+                    gap = {'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1, 'pburst': 1}.get(cpu, 2)
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
-                elif cpu in ('ptwin', 'pslice'):
+                elif cpu in ('ptwin', 'pslice', 'pburst'):
                     if roi == 'cluster':
                         if hist != Counter({1: 128}):
                             raise ValueError('same issue cluster granted twice')
@@ -49,10 +49,12 @@ for cpu in sys.argv[2:]:
                         raise ValueError('lost one of the two read grants')
                 elif hist != Counter({1: 128}):
                     raise ValueError('unexpected single-port load bandwidth')
-        if cpu in ('ptwin', 'pslice') and wait == 0:
+        if cpu in ('ptwin', 'pslice', 'pburst'):
             log = Path(f'{base}.{cpu}.{wait}.log').read_text()
-            if int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
+            if wait == 0 and int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
                 raise ValueError('missing concurrent physical read responses')
+            if wait and not int(re.search(r'duringWait=(\d+)', log)[1]):
+                raise ValueError('second port did not complete during ordered backpressure')
 with open(base.with_suffix('.csv'),'w') as out:
     w = csv.DictWriter(out, list(rows[0]), lineterminator='\n')
     w.writeheader()

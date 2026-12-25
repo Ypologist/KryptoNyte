@@ -35,3 +35,8 @@ class PsliceSpec extends WindowChecks(DeepWindow.pslice)
 class PslicePrecisionSpec extends PrivateChecks(DeepWindow.pslice)
 class PsliceProductSpec extends ProductPrecisionChecks(DeepWindow.pslice)
 class PsliceRowSpec extends ProductRowPrecisionChecks(DeepWindow.pslice)
+
+class PburstSpec extends WindowChecks(DeepWindow.pburst)
+class PburstPrecisionSpec extends PrivateChecks(DeepWindow.pburst)
+class PburstProductSpec extends ProductPrecisionChecks(DeepWindow.pburst)
+class PburstRowSpec extends ProductRowPrecisionChecks(DeepWindow.pburst)
