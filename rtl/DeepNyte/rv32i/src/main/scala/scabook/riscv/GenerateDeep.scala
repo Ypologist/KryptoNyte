@@ -57,14 +57,20 @@ object DeepWindow {
     unit.io.addend.get := addend
     (unit.io.result, unit.io.sum.get)
   })
+  // Match Flow32, including four spare rows of physical names.
+  val flow64 = mulflow.copy(entries = 64)
+  // Same compound datapath as muladd. Only the resident window grows.
+  val pair64 = muladd.copy(entries = 64)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "muladd").contains(args.head)),
-    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4, mulflow or muladd")
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "muladd", "flow64", "pair64").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4, mulflow, muladd, flow64 or pair64")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("flow64")) DeepWindow.flow64
+    else if (args.contains("pair64")) DeepWindow.pair64
     else if (args.contains("muladd")) DeepWindow.muladd
     else if (args.contains("mulflow")) DeepWindow.mulflow
     else if (args.contains("mul4")) DeepWindow.mul4

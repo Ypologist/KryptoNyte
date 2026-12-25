@@ -289,3 +289,72 @@ both reads, two issued positions, two writeback ports and two retirement
 positions. `granted_pairs` includes speculative activity. `filter.csv`
 counts full rows, pending but ungranted work, actual memory events and
 retired opcodes during the compiled filter. The counts overlap.
+
+## Compare eight and sixteen resident rows
+
+Use the preceding controls and the same Bash session. Keep `$F`
+(Flow), `$P` (Pair), `$C` (local C) and all their inputs. Each new
+case first runs the real sbt, lint, ELF and Spike gate. The two
+larger windows are independent settings. See the
+[window change record](../../../../physical_design/asap7/MULFLOW64.md).
+
+```bash
+W="$OUT/window"
+F64="$W/flow"
+P64="$W/pair"
+mkdir -p "$F64" "$P64"
+product_trial flow64 "$F64"
+product_trial pair64 "$P64"
+python3 "$Z/flow_report.py" "$ASAP7_LIB" "$LEF" "$F/pairs.csv" "$W/comparison" \
+  "${report_cases[@]}" --case muladd "$P" --case flow64 "$F64" --case pair64 "$P64"
+python3 "$Z/window_paths.py" "$W/selection" "$F" "$F64" "$P" "$P64"
+```
+
+`window_paths.py` recognizes the two generated names for the
+LaneMultiplier instances. It reads the same netlists, SDC and flop maps.
+The resulting `select.csv` covers only final product selection. Use
+`comparison/timing.csv` for whole-core clock and interface estimates.
+
+Use Verilator 5.032 with the per-core build directories produced above.
+The loop rebuilds any missing archive from its generated RTL.
+The probe binds to the internal names
+of this elaboration. It requires neither new ports nor a different
+synthesis build.
+
+```bash
+for core in mulflow flow64 muladd pair64; do
+  if ! test -s "$S/${core}_obj/VScalar__ALL.a"; then
+    ISSUE_WIDTH="$core" bash tests/sim/build_issue_sim.sh
+  fi
+  mkdir -p "$W/probe/$core"
+  make -C "$S/${core}_obj" -f VScalar.mk -f "$Z/window_probe.mk" window-probe \
+    DRIVER="$PWD/tests/sim/issue_sim.cpp" OBS="$W/probe/$core/observer"
+done
+cases=(--case mulflow "$F" --case flow64 "$F64" --case muladd "$P" --case pair64 "$P64")
+python3 "$Z/window_profiles.py" "$W/probe" "${cases[@]}"
+python3 "$Z/window_profiles.py" "$W/probe" "${cases[@]}" --check
+python3 "$Z/cadence.py" "$W/cadence" \
+  --case flow64 "$F64/products" "$F64/z" "$F64/sim" \
+  --case pair64 "$P64/products" "$P64/z" "$P64/sim"
+for model in four flow pair; do
+  for opt in o1 o3; do
+    d="$model-$opt"
+    if test -s "$P/cadence/$d/execution"; then
+      ln -sfn "$P/cadence/$d" "$W/cadence/$d"
+    fi
+  done
+done
+python3 "$Z/fir_events.py" "$W/cadence" "$OUT" "$C/z" "$F/z" "$P/z" \
+  --large "$F64/z" "$P64/z"
+```
+
+Keep `$P/cadence/cadence.csv` for the previous 104 records. The 52 new
+ones are in `$W/cadence/cadence.csv`. The new `filter.csv` covers
+both sizes and includes the older controls. The 32 small observer runs
+compare binary traces, retirement cycles and counters with the original
+simulation. `--check` validates saved runs without executing them again.
+`profiles.csv` gives both program and retirement intervals. In
+`histograms.csv`, a missing bin denotes zero clocks. Sampled readiness
+is masked by pending and cleanup. Eligibility also considers reserved
+writeback slots. One normal grant per eligible bank plus any linked
+ADDs must reproduce the actual issue mask population on every edge.

@@ -73,7 +73,8 @@ def fir(root, design, sim, r, out):
         require(sha(raw) == r["trace_sha256"], "FIR replay")
     require(sha(folder/"code.bin") == r["sha256"], "input")
     rows = list(table(exe, " "))
-    require(len(rows)==int(r["cycles"]), "FIR end cycle")
+    require(len(rows)==int(r["cycles"]) and all(int(row["cycle"])==i
+            for i, row in enumerate(rows, 1)), "FIR cycles missing or out of order")
     grants = {int(x["cycle"]): int(x["issue_mask"]).bit_count() for x in rows}
     retired = {int(x["cycle"]): x["retire_pcs"].count(",") for x in rows}
     require(sum(grants.values()) == int(r["issued"]) and sum(retired.values()) == int(r["retired"]), r)

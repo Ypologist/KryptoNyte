@@ -4,6 +4,9 @@
 #if defined(D7_INDEXED) || defined(D7_BLOCKS)
 #include "VScalar___024root.h"
 #endif
+#ifdef PRODUCT_WINDOW_TRACE
+#include "issue_study/d7mul/window_probe.h"
+#endif
 #include "elf_loader.h"
 #include "issue_study/cache.h"
 #include <vector>
@@ -67,6 +70,9 @@ int main(int argc, char** argv) try {
 #ifdef D7_CHECKPOINT
       execution << " repair repaired_miss surviving";
 #endif
+#endif
+#ifdef PRODUCT_WINDOW_TRACE
+      execution << " rob_block prf_block free_names cleanup awake eligible banks joined linked";
 #endif
       execution << '\n';
 #else
@@ -364,6 +370,9 @@ int main(int argc, char** argv) try {
       execution << ' ' << unsigned(cpu.events_repair) << ' ' << unsigned(cpu.events_repairedMiss)
                 << ' ' << unsigned(cpu.events_surviving);
 #endif
+#endif
+#ifdef PRODUCT_WINDOW_TRACE
+      observeWindow(execution, cpu);
 #endif
       execution << '\n';
     }
