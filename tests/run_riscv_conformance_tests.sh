@@ -22,6 +22,7 @@ ARCH_TEST_LAYOUT=""
 # feature_set can be: 'i', 'zmmul', 'im'
 
 AVAILABLE_PROCESSORS=(
+  "deepnyte|deepnyte|sim/build_issue_sim.sh|deep_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep|i"
   "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
   "pair32|quadreordernyte|sim/build_issue_sim.sh|pair32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/pair32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad pair32|i"
   "quad32|quadreordernyte|sim/build_issue_sim.sh|quad32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad32|i"
@@ -296,7 +297,12 @@ echo "Cleaning stale simulation caches and forcing RTL generation via sbt $RTL_G
 rm -f "$RTL_TOP"
 RTL_PROJECT="$REPO_ROOT/rtl"
 ISSUE_MODEL=""
-if [[ "$DUT_NAME" == "specunyte" ]]; then
+if [[ "$DUT_NAME" == "deepnyte" ]]; then
+  ISSUE_MODEL=DeepNyte
+  RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
+  export ISSUE_WIDTH=deep
+  rm -rf "$SCRIPT_DIR/sim/build/deep_obj"
+elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte
   RTL_PROJECT="$RTL_PROJECT/SpecuNyte/rv32i"
   export ISSUE_WIDTH=specu
