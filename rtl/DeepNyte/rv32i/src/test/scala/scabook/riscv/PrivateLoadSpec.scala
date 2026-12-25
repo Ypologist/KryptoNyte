@@ -117,6 +117,23 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
       val ioLoad = run(Seq(ld(0, 2, 0)))
       assert(ioLoad.early.isEmpty && ioLoad.reads == Seq(0L))
 
+      // A device may return a different value after a write to the same
+      // address. An ordered read must actually happen and can also fault.
+      val device = Seq(sw(2,0,2,0), ld(0,2,0), consumer)
+      val observed = run(device)
+      assert(observed.stores == Seq(0L) && observed.reads == Seq(0L))
+      assert(observed.early.isEmpty && observed.writes(5) == 0x55667789L)
+      val rejected = run(device :+ sw(5), fault = true, exception = 1, cause = 5)
+      assert(rejected.stores == Seq(0L) && rejected.reads == Seq(0L))
+      assert(!rejected.writes.contains(4) && !rejected.writes.contains(5))
+      // Even a same-row store hit is insufficient if the RAM declines
+      // the read. A failing head retry must still report the load PC.
+      val deniedPair = run(Seq(sw(2),ld(rs=1),consumer,sw(5)), deny = true,
+        fault = true, exception = 1, cause = 5, tval = ram)
+      assert(deniedPair.stores == Seq(ram) && deniedPair.reads == Seq(ram))
+      assert(!deniedPair.writes.contains(4) && !deniedPair.writes.contains(5))
+
+
       // Value 0xffffff81 in the pending store. RAM still contains 0x11223344.
       for ((off, fn, expected) <- Seq((256,2,0xffffff81L), (256,0,0xffffff81L),
           (257,4,255L), (258,1,0xffffffffL), (258,5,65535L), (260,2,0x55667788L))) {
