@@ -7,7 +7,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Black-box precision and recovery checks for the speculative core. */
-class SpeculationSpec extends AnyFlatSpec {
+class SpeculationSpec extends WindowChecks(Window())
+
+abstract class WindowChecks(config: Window) extends AnyFlatSpec {
   private val base = 0x80000000L
   private val stop = 0x00100073L
   private val illegal = 0xffffffffL
@@ -15,10 +17,10 @@ class SpeculationSpec extends AnyFlatSpec {
   private val store = 0x00102023L      // sw x1,0(x0)
 
   it should "retire only precise prefixes, recover redirects, and keep issuing independent work" in {
-    simulate(new RiscvSpeculative()) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val width = io.retire.length
-      assert(width == 2)
+      assert(width == config.width)
 
       def high(x: Bool): Boolean = x.peek().litToBoolean
       def value(x: UInt): Long = x.peek().litValue.toLong
@@ -215,6 +217,21 @@ class SpeculationSpec extends AnyFlatSpec {
         stop
       ), 3, 3, base + 12, wrongPath = Set(1, 2), forbiddenAddresses = Set(0L))
       assert(redirect.committed == Vector(0) && redirect.requests.isEmpty)
+
+      if (width == 4) {
+        // A predicted-sequential branch in lane two kills a fault in lane
+        // three. The target must read the younger of the prefix's two WAWs.
+        val prefix = run(Seq(0x00100093L, 0x00200093L, 0x00000463L, illegal,
+          0x00108113L, stop), 5, 3, base + 20, wrongPath = Set(3))
+        assert(prefix.writes == Vector(1 -> 1L, 1 -> 2L, 2 -> 3L))
+
+        // The closest store is a byte write. An earlier same-row word
+        // store must never satisfy this wider load through the bypass.
+        val alias = run(Seq(0x00002023L, 0x00000023L, load, stop),
+          3, 3, base + 12, requestDelay = 3, data = 0L)
+        assert(alias.requests == Vector(0L -> 15L, 0L -> 1L, 0L -> 0L))
+        assert(alias.writes == Vector(1 -> 0L))
+      }
 
       // A misaligned taken jump reports its target and suppresses its suffix.
       run(Seq(0x00000163L, store), 0, 0, base + 2, forbiddenAddresses = Set(0L))

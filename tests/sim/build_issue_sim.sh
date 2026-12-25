@@ -7,6 +7,15 @@ rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
 flags="-DISSUE_WIDTH=$width"
 opt=()
 case "$width" in
+  pair32|quad32|quad64)
+    opt=(-MAKEFLAGS "OPT_FAST=-O3")
+    top=RiscvSpeculative
+    name=$width
+    lanes=4
+    if [[ $name == pair32 ]]; then lanes=2; fi
+    flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
+    rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
+    ;;
   specu)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative

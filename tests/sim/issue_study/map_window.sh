@@ -7,6 +7,7 @@ export LIBERTY
 constraints="$PWD/abc.constr"
 case "${1:-}" in
   specu) project=SpecuNyte/rv32i/generated ;;
+  pair32|quad32|quad64) project=QuadReorderNyte/rv32i/generated/$1 ;;
   *) echo "Supply the speculative build name" >&2; exit 1 ;;
 esac
 export TOP=RiscvSpeculative
@@ -31,7 +32,7 @@ sta -no_init -exit timing.tcl > "$out/sta.log" 2>&1
 # issue counter as unconstrained endpoints. Check the actual tie-offs.
 if grep -E '^Error:|No paths found' "$out/sta.log"; then exit 1; fi
 if grep -q '^Warning:' "$out/sta.log"; then
-  [[ $1 == specu && $(grep -c '^Warning:' "$out/sta.log") == 1 ]]
+  [[ ( $1 == specu || $1 == pair32 ) && $(grep -c '^Warning:' "$out/sta.log") == 1 ]]
   grep -Fx 'Warning: There are 4 unconstrained endpoints.' "$out/sta.log"
   for pin in events_allocated events_freed events_predictedTaken io_issued; do
     grep -Fx "  ${pin}[2]" "$out/sta.log"
