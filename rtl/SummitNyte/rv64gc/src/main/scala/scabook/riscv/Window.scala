@@ -85,6 +85,7 @@ class WindowIO(p: Summit) extends Bundle {
   val h = Flipped(new WindowLink(w))
   val fetch = new FetchBlock(w)
   val data = Vec(w,new MemoryPort)
+  val preview = Output(Vec(w,new Probe))
   val enable = Input(Bool())
   val stats = Output(new WindowStats(w))
 }
@@ -314,6 +315,13 @@ class Window(p: Summit) extends Module {
     }.foldLeft(false.B)(_ || _)
     val capacity = Mux(d.store,countBefore(storeRet,j)<ns.U,countBefore(loadRet,j)<nl.U)
     bankConflict(j) := can && mem && (conflict || !capacity)
+    // The cache may read ordinary DRAM speculatively, but all externally
+    // visible stores and actual load consumption still require the prefix.
+    io.preview(j).valid := active && !abort && mask(j) && complete(j)(head) && mem && legal
+    io.preview(j).addr := addr
+    io.preview(j).store := d.store
+    io.preview(j).size := size
+    io.preview(j).data := v
     port.valid := can && mem && legal && capacity && !conflict
     port.address := addr
     port.size := size
