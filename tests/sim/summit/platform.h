@@ -36,7 +36,7 @@ struct Platform {
     Word priority=0, enable[4]={}, threshold[4]={};
     int claim=-1;
     unsigned char uart[8]={}, divisor[2]={};
-    std::string tail, stop, input;
+    std::string tail, stop, input, trigger, script;
     bool tx=false, done=false;
     void raw(const std::string& path, Word address) {
         File f(path);
@@ -146,6 +146,9 @@ struct Platform {
                 tail+=char(v);
                 if (tail.size()>256) tail.erase(0,1);
                 if (!stop.empty() && tail.find(stop)!=std::string::npos) done=true;
+                if (!trigger.empty() && tail.find(trigger)!=std::string::npos) {
+                    input=script; trigger.clear();
+                }
                 tx=uart[1]&2;
             } else {
                 if (i==1) tx=v&2;

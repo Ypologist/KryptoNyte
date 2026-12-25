@@ -2,6 +2,7 @@
 // a deterministic functional SMP test, separate from shared-issue SMT.
 #include "VSummitHart.h"
 #include "platform.h"
+#include "trace.h"
 #include <array>
 #include <cstdlib>
 
@@ -27,6 +28,7 @@ struct Context {
 };
 int main(int argc,char** argv) try {
     Platform soc;
+    Reference ref;
     unsigned harts=1,wait=0,tick=1,traplog=20;
     Word limit=10000000,logFrom=0,logTo=~0ul,progress=0;
     const char *sig=nullptr;
@@ -45,11 +47,13 @@ int main(int argc,char** argv) try {
         else if (key=="--cycles") limit=num();
         else if (key=="--until") soc.stop=arg();
         else if (key=="--input") soc.input=arg();
+        else if (key=="--on") { soc.trigger=arg(); soc.script=arg(); }
         else if (key=="--from") logFrom=num();
         else if (key=="--to") logTo=num();
         else if (key=="--progress") progress=num();
         else if (key=="--traps") traplog=num();
         else if (key=="--signature") sig=arg();
+        else if (key=="--spike") ref.start(arg());
         else if (key=="--trace") { events=fopen(arg(),"w"); check(events,"trace output"); }
         else check(false,"unexpected option "+key);
     }
@@ -100,6 +104,7 @@ int main(int argc,char** argv) try {
             }
             if (d.io_retire_valid) {
                 ++s.retired;
+                ref.consume(d.io_retire_mode,d.io_retire_pc,d.io_retire_insn,d.io_retire_fp,d.io_retire_rd,d.io_retire_data);
                 if (events && cycle>=logFrom && cycle<logTo)
                     fprintf(events,"%lu %u %u %016lx %08x %c%u %016lx %02x\n",
                         cycle,h,d.io_retire_mode,d.io_retire_pc,d.io_retire_insn,
@@ -115,6 +120,7 @@ int main(int argc,char** argv) try {
         }
         ++cycle;
     }
+    if (ref.stream) { fprintf(stderr,"matched=%lu\n",ref.count); fclose(ref.stream); }
     if (events) check(!fclose(events),"close trace");
     if (sig) soc.signature(sig);
     for (unsigned h=0;h<harts;h++) {
