@@ -23,7 +23,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   zmmul: Boolean = false, privateLoads: Boolean = false,
                   storeLookup: Boolean = false, paceLoads: Boolean = false,
                   fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1,
-                  balanceStores: Boolean = false) {
+                  balanceStores: Boolean = false, finishStores: Boolean = false) {
+  require(!finishStores || balanceStores)
   require(!balanceStores || storeDepth > 0)
   require(loadPorts == 1 || (loadPorts == 2 && storeDepth > 0))
   val splitStores = storeDepth > 0
@@ -145,8 +146,14 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
   // The load's ticket excludes itself and every younger store. Reject
   // unknown or crossing addresses. A younger partial overlap vetoes even
   // a fully covering older word. Never merge an unproven byte from RAM.
+  def lanesFor(a: UInt, sz: UInt): UInt =
+    Mux(sz(1), 15.U(4.W), Mux(sz(0), Mux(a(1), 12.U(4.W), 3.U(4.W)), UIntToOH(a(1,0), 4)))
+
+  // With finishStores the third field belongs to WB. Permission and
+  // the decision to wake a destination always remain in EX2.
   def lookup(ticket: UInt, addr: UInt, width: UInt, enabled: Bool,
-             launchTicket: Option[UInt] = None, format: UInt => UInt = x => x): (Bool, Bool, UInt) = {
+             launchTicket: Option[UInt] = None, format: UInt => UInt = x => x,
+             launchMask: Option[UInt] = None): (Bool, Bool, UInt) = {
     val count = ticket - retired
     val expected = slots.map(i => (i.U(indexBits.W) - head) < count)
     def prefix(slot: UInt): UInt = UIntToOH(slot, n) - 1.U
@@ -171,8 +178,12 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
     def aligned(a: UInt, sz: UInt) = !Mux(sz(1), a(1,0).orR, sz(0) && a(0))
     def lanes(a: UInt, sz: UInt) =
       (Mux(sz(1), 15.U(4.W), Mux(sz(0), 3.U(4.W), 1.U(4.W))) << a(1,0))(3,0)
-    val need = lanes(addr, width)
-    val masks = slots.map(i => lanes(address(i), size(i)))
+    val need = if (p.finishStores) RegNext(launchMask.get) else lanes(addr, width)
+    val masks = slots.map(i => if (p.finishStores) lanesFor(address(i), size(i))
+      else lanes(address(i), size(i)))
+    if (p.finishStores) {
+      when(enabled && aligned(addr, width)) { assert(need === lanes(addr, width)) }
+    }
     val known = slots.map(i => !older(i) ||
       (valid(i) && addressValid(i) && aligned(address(i), size(i)))).reduce(_ && _)
     val any = if (p.balanceStores) older.reduce(_ || _) else count.orR
@@ -187,10 +198,19 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
     val covered = Mux1H(last, slots.map(i => dataValid(i) && (masks(i) & need) === need))
     // In the balanced version, shift and sign-extend each candidate
     // in parallel with address comparison and circular priority.
-    val raw = if (p.balanceStores) Mux1H(last, slots.map { i =>
-      val offset = addr(1,0) - address(i)(1,0)
-      format(payload(i) >> (offset << 3))
-    }) else {
+    val raw = if (p.balanceStores) {
+      val choices = slots.map { i =>
+        val offset = addr(1,0) - address(i)(1,0)
+        format(payload(i) >> (offset << 3))
+      }
+      // Capture both the data and the winner on the same edge. The
+      // physical slot can be reused before this load reaches retirement.
+      if (p.finishStores) {
+        val pick = Reg(UInt(n.W))
+        pick := last
+        Mux1H(pick, choices.map(x => RegNext(x)))
+      } else Mux1H(last, choices)
+    } else {
       val offset = addr(1,0) - Mux1H(last, address.map(_(1,0)))
       format(Mux1H(last, payload) >> (offset << 3))
     }
@@ -2127,7 +2147,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     // An evicted, unknown or partially covering store forces ordered replay.
     // Never infer absence of a dependency from a cache miss.
     val (disjoint, cover, bytes) = if (splitStores) {
-      storeQueue.get.lookup(RegNext(ticket), addr, size, select.orR && !cleanup, Some(ticket), extend)
+      val q = storeQueue.get
+      // Compute the byte mask before the lane mux. Misaligned accesses
+      // with older stores still require ordered service.
+      val need = if (finishStores) Some(Mux1H(pick, lanes.map { i =>
+        q.lanesFor(ramAddress.get(i), ramEx.get(i).u.decoded.op.inst(13,12))
+      })) else None
+      q.lookup(RegNext(ticket), addr, size, select.orR && !cleanup, Some(ticket), extend, need)
     } else if (storeLookup) {
       val valid = RegInit(VecInit(lanes.map(_ => false.B)))
       val tags = Reg(lanesOf(UInt((slotBits + 1).W)))
@@ -2182,7 +2208,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       }
       (privateRead.get, privateRead.get && io.mem.ready && !io.mem.error)
     }
-    val value = Mux(cover, bytes, extend(rawRead))
+    val value = if (finishStores) Mux(RegNext(cover), bytes, RegNext(extend(rawRead)))
+      else Mux(cover, bytes, extend(rawRead))
     val resolved = RegNext(Mux(success, select, 0.U), 0.U(width.W))
     val names = bit(destination, success && destination.orR)
     when(sent) {
@@ -2194,7 +2221,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         }
       }
     }
-    (resolved, RegNext(value), names, value, Cat(eligible, !clear, disjoint, cover, success))
+    val saved = if (finishStores) value else RegNext(value)
+    (resolved, saved, names, value, Cat(eligible, !clear, disjoint, cover, success))
   }
 
   val rapid = if (privateLoads) {
@@ -2390,7 +2418,12 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     // transfer and an accepted early read can never contend for this port.
     val returned = if (privateLoads) Mux(request.asUInt.orR, loadValue, rapid.get._4)
       else fp.map(port => Mux(port.valid, port.result, loadValue)).getOrElse(loadValue)
-    val data = (results.map(_.data).toSeq :+ RegNext(returned)) ++ twin.map(_._2)
+    val data = if (finishStores) {
+      // Permission and the one-hot physical write mask are unchanged.
+      // Select the matching saved private or ordered result in WB.
+      val portData = Mux(RegNext(request.asUInt.orR), RegNext(loadValue), rapid.get._2)
+      (results.map(_.data).toSeq :+ portData) ++ twin.map(_._2)
+    } else (results.map(_.data).toSeq :+ RegNext(returned)) ++ twin.map(_._2)
     // Unresolved promises are canceled by cleanup. Check the exact mask
     // at WB, including simultaneous four-lane writes and back-to-back WAWs.
     if (checkpoint) {

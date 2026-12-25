@@ -40,3 +40,8 @@ class PburstSpec extends WindowChecks(DeepWindow.pburst)
 class PburstPrecisionSpec extends PrivateChecks(DeepWindow.pburst)
 class PburstProductSpec extends ProductPrecisionChecks(DeepWindow.pburst)
 class PburstRowSpec extends ProductRowPrecisionChecks(DeepWindow.pburst)
+
+class PfinishSpec extends WindowChecks(DeepWindow.pfinish)
+class PfinishPrecisionSpec extends PrivateChecks(DeepWindow.pfinish)
+class PfinishProductSpec extends ProductPrecisionChecks(DeepWindow.pfinish)
+class PfinishRowSpec extends ProductRowPrecisionChecks(DeepWindow.pfinish)
