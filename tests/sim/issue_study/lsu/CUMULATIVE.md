@@ -1,5 +1,8 @@
 # DeepNyte with return prediction, a short integer bypass and two load ports
 
+For 16 ROB rows with the four product lanes, RAS, short integer bypass and
+two load ports, see [Pulse64 and its matched controls](CARRY64.md).
+
 Start with [Paced](README.md). It descends from Flow32. The earlier Tag
 path used a different control and scheduler. Generating `tag zmmul`
 adds a product in its original execute stages. It does not select the
