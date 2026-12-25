@@ -35,7 +35,7 @@ def write(path, data):
         w.writerows(data)
 
 
-def physical(core, args, area, rtl_hashes=RTL):
+def physical(core, args, area, rtl_hashes=RTL, outputs=747):
     d = args.mapped / core
     rtl = sorted((d / "rtl.sha256").read_text().splitlines(), key=lambda s: s.split()[1])
     require(sha256(("\n".join(rtl)+"\n").encode()).hexdigest() == rtl_hashes[core], f"{core} RTL")
@@ -46,12 +46,12 @@ def physical(core, args, area, rtl_hashes=RTL):
     require(net == (d / "netlist.sha256").read_text().split()[0], f"{core} netlist")
     sta = (d / "sta.log").read_text()
     require(" time 1ps" in sta and " capacitance 1fF" in sta and
-            "168 data_inputs 747 outputs" in sta, f"{core} STA units or ports")
+            f"168 data_inputs {outputs} outputs" in sta, f"{core} STA units or ports")
     commands = Counter(line.split(" [")[0] for line in (d / "constraints.sdc").read_text().splitlines()
                        if line and not line.startswith(("#", "current_design ")))
     require(commands == {"create_clock -name clk -period 1000.0000": 1,
                          "set_input_delay 0.0000 -clock": 168, "set_input_transition 50.0000": 168,
-                         "set_output_delay 0.0000 -clock": 747, "set_load -pin_load 2.0000": 747},
+                         "set_output_delay 0.0000 -clock": outputs, "set_load -pin_load 2.0000": outputs},
             f"{core} different SDC")
     timing = row(d, area, {})
     stages = read_csv(args.budgets / core / "budget.csv")

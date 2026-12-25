@@ -139,6 +139,11 @@ int main(int argc, char** argv) try {
 #endif
   uint64_t recovering = 0, recoveryBubbles = 0, recoveries = 0, allocations = 0, releases = 0;
 #endif
+#ifdef D7_BTB
+  uint64_t indirects = 0, targetHits = 0, wrongTargets = 0, indirectMiss = 0, branchMiss = 0;
+  uint64_t returns = 0, returnHits = 0, returnWrong = 0;
+  uint32_t previousOp = 0;
+#endif
   std::array<uint64_t, 10> blocks{};
   for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
     FETCH(0);
@@ -210,6 +215,17 @@ int main(int argc, char** argv) try {
     issued += cpu.io_issued;
     peakIssue = std::max(peakIssue, uint64_t(cpu.io_issued));
     predictedTaken += cpu.events_predictedTaken;
+#ifdef D7_BTB
+    // With registered recovery the last retiree on the preceding edge
+    // identifies the branch. No younger lane can retire with a miss.
+    if (cpu.events_redirect) {
+      if (previousOp == 0x67) ++indirectMiss;
+      else if (previousOp == 0x63) ++branchMiss;
+      else throw std::runtime_error("unexpected redirect class");
+    }
+    targetHits += cpu.events_btbHit;
+    wrongTargets += cpu.events_btbWrong;
+#endif
     allocations += cpu.events_allocated;
     releases += cpu.events_freed;
     if (recovering && slots[0].valid) {
@@ -295,6 +311,18 @@ int main(int argc, char** argv) try {
           ++fusedCalls;
       }
 #endif
+#ifdef D7_BTB
+      previousOp = opcode;
+      if (opcode == 0x67) {
+        ++indirects;
+        const auto rs = (s.inst >> 15) & 31;
+        if ((rs == 1 || rs == 5) && !(s.inst >> 20) && !s.rd) {
+          ++returns;
+          returnHits += cpu.events_btbHit;
+          returnWrong += cpu.events_btbWrong;
+        }
+      }
+#endif
       branches += opcode == 0x63;
       taken += opcode == 0x63 && s.taken;
       jumps += opcode == 0x6f || opcode == 0x67;
@@ -378,6 +406,15 @@ int main(int argc, char** argv) try {
         out << "fetchEdges=" << fetchEdges << " fusedCalls=" << fusedCalls
             << " macros=" << retired - fusedCalls << ' ';
 #endif
+#endif
+#ifdef D7_BTB
+      if (wrongTargets > targetHits || targetHits > indirects ||
+          indirectMiss != indirects - targetHits + wrongTargets ||
+          indirectMiss + branchMiss != blocks[7])
+        throw std::runtime_error("BTB event conservation");
+      out << "jalr=" << indirects << " btbHit=" << targetHits << " btbWrong=" << wrongTargets
+          << " jalrMiss=" << indirectMiss << " branchMiss=" << branchMiss
+          << " returns=" << returns << " returnHit=" << returnHits << " returnWrong=" << returnWrong << ' ';
 #endif
       out << "cycles=" << cycle << " retired=" << retired << " pairs=" << pairs
           << " raw=" << blocks[2] << " waw=" << blocks[3] << " port=" << blocks[4]

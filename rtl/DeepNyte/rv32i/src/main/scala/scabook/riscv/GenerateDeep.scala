@@ -7,14 +7,18 @@ object DeepWindow {
   // through delayed release. Keep the original eight four-slot rows.
   val sustained = config.copy(retimed = true, drain = true, stream = true,
     turnover = true, extraRegisters = 16)
+  def btb(size: Int): Window = sustained.copy(btbEntries = size)
+  val btbIf = btb(32).copy(classifyInFetch = true)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained").contains(args.head)),
-    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream or sustained")
+    Set("retimed", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif").contains(args.head)),
+    "Expected no argument, retimed, drain, fusion, fusion2, indexed, stream, sustained, btb or btbif")
   val fuse = args.contains("fusion") || args.contains("fusion2")
-  val config = if (args.contains("sustained")) DeepWindow.sustained else DeepWindow.config.copy(retimed = args.nonEmpty,
+  val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("btbif")) DeepWindow.btbIf
+    else if (args.contains("sustained")) DeepWindow.sustained else DeepWindow.config.copy(retimed = args.nonEmpty,
     drain = args.contains("drain") || args.contains("stream") || fuse || args.contains("indexed"), fusion = fuse,
     splitTarget = args.contains("fusion2"), indexed = args.contains("indexed"),
     stream = args.contains("stream"))

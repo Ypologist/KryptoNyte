@@ -12,7 +12,11 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   balanced: Boolean = false, retimed: Boolean = false,
                   drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false,
                   indexed: Boolean = false, stream: Boolean = false,
-                  turnover: Boolean = false) {
+                  turnover: Boolean = false, btbEntries: Int = 0,
+                  classifyInFetch: Boolean = false) {
+  require(!classifyInFetch || btbEntries > 0)
+  require(btbEntries == 0 || (turnover && isPow2(btbEntries) && btbEntries >= 4 &&
+    btbEntries <= 1024), "Use a power-of-two JALR table on the sustained D7 control")
   require(!turnover || stream, "Full-row reuse requires a successor snapshot")
   require(!stream || (drain && !indexed && !fusion), "Isolate D7 retirement experiments")
   require(!indexed || (drain && !fusion), "Isolate the D7 data-pair experiment")
@@ -59,6 +63,7 @@ class Completion(p: Window) extends Bundle {
   val miss = Bool()
   val forwarded = Bool()
   val value = UInt(32.W)
+  val indirectHit = if (p.btbEntries > 0) Some(Bool()) else None
   val foldedLink = if (p.fusion) Some(Bool()) else None
 }
 
@@ -116,6 +121,9 @@ class Events(p: Window) extends Bundle {
   val forwarded = Bool()
   val redirect = Bool()
   val predictedTaken = UInt(3.W)
+  // Attribute hits at acceptance. A stale target counts in both totals.
+  val btbHit = if (p.btbEntries > 0) Some(Bool()) else None
+  val btbWrong = if (p.btbEntries > 0) Some(Bool()) else None
   val issueMask = UInt(p.width.W)
   val issuePc = Vec(p.width, UInt(32.W))
   val allocated = UInt(3.W)
@@ -445,7 +453,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   used := usedNext
 
   // Fetch and prediction. Direct jumps always predict taken. A 64-entry
-  // bimodal table learns conditional branches at commit. JALR predicts +4.
+  // bimodal table learns conditional branches at commit. JALR predicts +4
+  // unless the optional indirect target table supplies a validated tag.
   val counters = RegInit(VecInit(Seq.fill(64)(1.U(2.W))))
   val fPc = Reg(lanesOf(UInt(32.W)))
   val fWord = Reg(lanesOf(new FetchWord))
@@ -549,6 +558,52 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     running.get := !halted && !stopping.get && (cleanup || !stall)
   }
 
+  // A predicted jump ends its packet. A missed JALR ends the retirement
+  // prefix. Either way there can be at most one accepted JALR in a row.
+  // Register the write before decoding its index. Even on cleanup an older
+  // accepted jump trains once. Squashed, faulting and pending jumps never do.
+  val indirect = if (btbEntries > 0) {
+    val indexBits = log2Ceil(btbEntries)
+    val train = lanes.map(i => accept(i) && records(i).inst(6, 0) === RiscvOpcodes.JALR)
+    val hit = lanes.map(i => train(i) && bank(i).indirectHit.get)
+    assert(PopCount(train) <= 1.U)
+    events.btbHit.get := hit.reduce(_ || _)
+    events.btbWrong.get := lanes.map(i => hit(i) && miss(i)).reduce(_ || _)
+    val write = RegNext(train.reduce(_ || _), false.B)
+    val source = RegNext(Mux1H(train, records.map(_.pc)))
+    val dest = RegNext(Mux1H(train, bank.map(_.result.target)))
+    val index = source(indexBits + 1, 2)
+    val valid = RegInit(VecInit(Seq.fill(btbEntries)(false.B)))
+    val tags = Reg(Vec(btbEntries, UInt((30 - indexBits).W)))
+    val targets = Reg(Vec(btbEntries, UInt(30.W)))
+    when(write) {
+      assert(!source(1, 0).orR && !dest(1, 0).orR)
+      valid(index) := true.B
+      tags(index) := source(31, indexBits + 2)
+      targets(index) := dest(31, 2)
+    }
+    // Read the four consecutive word indices in IF. Register the full tag,
+    // validity and target together, then compare with the actual lane PC
+    // in decode. A stalled packet holds the sampled prediction across writes.
+    Some(lanes.map { i =>
+      val select = pc(indexBits + 1, 2) + i.U
+      val tag = RegEnable(tags(select), advance)
+      val saved = RegEnable(targets(select), advance)
+      val present = RegEnable(valid(select), advance)
+      // The first map made fWord -> JALR recognition -> priority -> PC
+      // critical. Move the type check to IF beside the tag lookup.
+      def appliesTo(w: FetchWord): Bool =
+        w.inst(6, 0) === RiscvOpcodes.JALR && w.inst(14, 12) === 0.U && !w.error
+      val applies = if (classifyInFetch) {
+        val sampled = RegEnable(appliesTo(io.fetch(i)), advance)
+        when(fMask(i)) { assert(sampled === appliesTo(fWord(i))) }
+        sampled
+      } else appliesTo(fWord(i))
+      val matched = present && tag === fPc(i)(31, indexBits + 2) && applies
+      (matched, Cat(saved, 0.U(2.W)))
+    })
+  } else None
+
   val predict = Wire(lanesOf(Bool()))
   val fetchMask = Wire(lanesOf(Bool()))
   val target = Wire(lanesOf(UInt(32.W)))
@@ -595,11 +650,17 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         pieces(k) := chosen(7, 0)
         carry = chosen(8)
       }
-      predict(i) := sequential && fMask(i) && fTaken(i)
-      target(i) := pieces.asUInt
+      if (btbEntries > 0) {
+        val (hit, address) = indirect.get(i)
+        predict(i) := sequential && fMask(i) && (fTaken(i) || hit)
+        target(i) := Mux(hit, address, pieces.asUInt)
+      } else {
+        predict(i) := sequential && fMask(i) && fTaken(i)
+        target(i) := pieces.asUInt
+      }
       val word = fWord(i).inst
       val disp = Mux(word(6, 0) === RiscvOpcodes.JAL, RiscvImmGen.immJ(word), RiscvImmGen.immB(word))
-      when(fMask(i)) { assert(target(i) === fPc(i) + disp) }
+      when(fMask(i)) { assert(pieces.asUInt === fPc(i) + disp) }
     } else {
       predict(i) := sequential && direction
       target(i) := addr + displacement
@@ -656,6 +717,21 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     dMask := 0.U
     dispatchMask := 0.U
   }
+
+  // Only one predicted transfer can survive packet truncation. Save the
+  // exact selected word address once per row, through the same three
+  // enables as decode, reservation and dispatch. Never re-read a BTB
+  // entry at resolution; another committed instruction may have changed it.
+  val predictedRows = if (btbEntries > 0) {
+    val rowTargets = Reg(Vec(rows, UInt(30.W)))
+    val selected = Mux1H(predict, target)(31, 2)
+    val decoded = RegEnable(selected, advance)
+    val reserved = RegEnable(decoded, advance)
+    val dispatchTarget = RegEnable(reserved, advance)
+    when(push) { rowTargets(tail) := dispatchTarget }
+    assert(PopCount(predict) <= 1.U)
+    Some(rowTargets)
+  } else None
 
   // Match in reservation. Preserve the packet across both front-end
   // enables. The live dispatch mask excludes wrong-path and stale words.
@@ -1036,7 +1112,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     entry.result := r
     entry.dest := w.u.dest
     entry.old := w.u.old
-    entry.miss := w.u.decoded.predicted =/= r.taken
+    if (btbEntries > 0) {
+      // EX2 reads the immutable prediction alongside the actual sum.
+      // Validate the complete address with the result in WB. A wrong
+      // target is a terminal even when the jump direction was correct.
+      val saved = RegEnable(predictedRows.get(ex(i).row), exValid(i))
+      val indirectHit = w.u.decoded.predicted && r.inst(6, 0) === RiscvOpcodes.JALR
+      entry.indirectHit.get := indirectHit
+      entry.miss := (w.u.decoded.predicted =/= r.taken) ||
+        (indirectHit && Cat(saved, 0.U(2.W)) =/= r.target)
+    } else entry.miss := w.u.decoded.predicted =/= r.taken
     entry.foldedLink.foreach(_ := false.B)
     entry.forwarded := hit
     entry.value := Mux(hit, extract, r.data)
