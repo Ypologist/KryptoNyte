@@ -143,3 +143,10 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
     }
   }
 }
+
+class RapidProductSpec extends ProductPrecisionChecks(DeepWindow.rapid)
+class RapidRowSpec extends ProductRowPrecisionChecks(DeepWindow.rapid)
+class SwiftProductSpec extends ProductPrecisionChecks(DeepWindow.swift)
+class SwiftRowSpec extends ProductRowPrecisionChecks(DeepWindow.swift)
+class PacedProductSpec extends ProductPrecisionChecks(DeepWindow.paced)
+class PacedRowSpec extends ProductRowPrecisionChecks(DeepWindow.paced)
