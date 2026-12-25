@@ -59,12 +59,14 @@ class Pending(tagBits: Int) extends Bundle {
   val tag = UInt(tagBits.W)
   val a = new Wake(tagBits)
   val b = new Wake(tagBits)
+  val c = new Wake(tagBits)
 }
 
 class WindowStats(w: Int) extends Bundle {
   val running = Bool()
   val dispatch = UInt(w.W)
   val issue = UInt(w.W)
+  val floating = UInt(w.W)
   val multiply = UInt(w.W)
   val branches = UInt(w.W)
   val blocked = UInt(w.W)
@@ -100,6 +102,8 @@ class Window(p: Summit) extends Module {
   val width = p.width
   val ways = p.threads
   val np = p.pipes.complex / ways
+  val nf = p.pipes.floating / ways
+  require(!p.fastFp || (nf >= 1 && nf <= w))
   val nb = p.pipes.branch / ways
   val nl = p.pipes.loads / ways
   val ns = p.pipes.addresses.min(p.pipes.stores) / ways
@@ -125,13 +129,17 @@ class Window(p: Summit) extends Module {
   val start = h.offer && !active && !precise && io.enable
   val abort = active && (h.interrupt || !io.enable)
   val front = Module(new BlockSupply(p,w)).io
+  front.fs := h.fs
+  front.frm := h.frm
   io.fetch <> front.fetch
   val head = RegInit(0.U(rb.W))
   val tail = RegInit(0.U(rb.W))
   val rows = RegInit(0.U(log2Ceil(rowCount+1).W))
   val branches = RegInit(0.U(log2Ceil(p.checkpoints+1).W))
   val memories = RegInit(0.U(log2Ceil(maxEntries+1).W))
-  val rat = Reg(Vec(32,new Wake(tb)))
+  val rat = Reg(Vec(if(p.fastFp) 64 else 32,new Wake(tb)))
+  def name(d: Decoded): UInt = if(p.fastFp) Cat(d.floating,d.rd) else d.rd
+  def fp(d: Decoded): Bool = if(p.fastFp) d.floating else false.B
   val live = RegInit(VecInit(Seq.fill(w)(0.U(rowCount.W))))
   val complete = RegInit(VecInit(Seq.fill(w)(0.U(rowCount.W))))
   val bypass = RegInit(VecInit(Seq.fill(w)(0.U(rowCount.W))))
@@ -141,6 +149,8 @@ class Window(p: Summit) extends Module {
   val nextPc = Seq.fill(w)(Mem(rowCount,UInt(64.W)))
   val aq = Seq.fill(w)(Module(new Queue(new Pending(tb),quota,hasFlush=true)).io)
   val m = Seq.fill(np)(Module(new ComplexPipe(tb)).io)
+  val floating = Seq.fill(if(p.fastFp) nf else 0)(Module(new FmaPipe(tb)).io)
+  val flags = Seq.fill(w)(Mem(rowCount,UInt(5.W)))
   val issued = Wire(Vec(w,Bool()))
   val pop = Wire(Vec(w,Bool()))
   val alloc = Wire(Vec(w,Bool()))
@@ -171,6 +181,7 @@ class Window(p: Summit) extends Module {
   def countBefore(bits: Vec[Bool],j: Int): UInt =
     if (j == 0) 0.U else PopCount(bits.take(j))
   val pA = Wire(Vec(w,UInt(64.W)))
+  val pC = Wire(Vec(w,UInt(64.W)))
   val pB = Wire(Vec(w,UInt(64.W)))
   val waiting = Wire(Vec(w,Bool()))
   val grants = Wire(Vec(w,Bool()))
@@ -190,15 +201,21 @@ class Window(p: Summit) extends Module {
     def rename(r: UInt): Wake = {
       val s = WireDefault(rat(r))
       for (k <- 0 until j) {
-        when(work.inst(k).rd === r && r.orR) {
+        when(name(work.inst(k)) === r && r.orR) {
           s.mapped := true.B
           s.tag := tag(tail,k)
         }
       }
       s
     }
-    q.enq.bits.a := rename(d.r1)
-    q.enq.bits.b := rename(d.r2)
+    // f0 is a writable architectural register. Its RAT index is 32.
+    def sources(u: Decoded): (UInt,UInt,UInt) = if(p.fastFp) (
+      Cat(u.floating,u.r1),Cat(u.floating,Mux(u.floating,u.inst(24,20),u.r2)),
+      Mux(u.fusion,Cat(true.B,u.inst(31,27)),0.U(6.W))) else (u.r1,u.r2,0.U(5.W))
+    val (n1,n2,n3) = sources(d)
+    q.enq.bits.a := rename(n1)
+    q.enq.bits.b := rename(n2)
+    q.enq.bits.c := rename(n3)
     when(alloc(j)) { inst(j)(tail) := d }
     val req = requests(j)
     def read(src: Wake, r: UInt): (Bool,UInt) = {
@@ -207,14 +224,18 @@ class Window(p: Summit) extends Module {
       val before = age(id) < age(row(req.tag)) || (id === row(req.tag) && k < j.U)
       val renamed = src.mapped && before && live(k)(id)
       val data = VecInit(values.map(_(id)))(k)
-      (!renamed || bypass(k)(id), Mux(renamed,data,h.x(r)))
+      val base = if(p.fastFp) Mux(r(5),h.f(r(4,0)),h.x(r(4,0))) else h.x(r)
+      (!renamed || bypass(k)(id), Mux(renamed,data,base))
     }
-    val (av,a) = read(req.a,req.op.r1)
-    val (bv,b) = read(req.b,req.op.r2)
+    val (r1,r2,r3) = sources(req.op)
+    val (av,a) = read(req.a,r1)
+    val (bv,b) = read(req.b,r2)
+    val (cv,c) = if(p.fastFp) read(req.c,r3) else (true.B,0.U(64.W))
+    pC(j) := c
     pA(j) := a
     pB(j) := b
-    waiting(j) := q.deq.valid && !(av && bv)
-    available(j) := q.deq.valid && av && bv &&
+    waiting(j) := q.deq.valid && !(av && bv && cv)
+    available(j) := q.deq.valid && av && bv && cv &&
       !(req.op.complex && req.op.func(2) && m(j%np).dividing)
   }
   // One age-arbitrated request per execution group. Integer operations can
@@ -229,7 +250,8 @@ class Window(p: Summit) extends Module {
     val me = requests(j).op
     val occupied = (0 until w).filter(_ != j).map { k =>
       val other = requests(k).op
-      val clash = ((k%np==j%np).B && me.complex && other.complex) ||
+      val sameFp = if(p.fastFp && k%nf == j%nf) fp(me) && fp(other) else false.B
+      val clash = sameFp || ((k%np==j%np).B && me.complex && other.complex) ||
         ((k%nb==j%nb).B && me.control && other.control)
       available(k) && clash && earlier(k,j)
     }.reduce(_ || _)
@@ -239,6 +261,21 @@ class Window(p: Summit) extends Module {
     qReady(j) := grants(j) && !older
     issued(j) := qReady(j) && active && !abort
     aq(j).deq.ready := issued(j)
+  }
+  for (k <- floating.indices) {
+    val group = k until w by nf
+    val select = group.map(j => issued(j) && fp(requests(j).op))
+    val f = floating(k)
+    assert(PopCount(select) <= 1.U)
+    def pick(g: Int => UInt) = Mux1H(select,group.map(g))
+    f.valid := select.reduce(_ || _)
+    f.cancel := flush
+    f.a := pick(pA(_))
+    f.b := pick(pB(_))
+    f.c := pick(pC(_))
+    f.inst := pick(j => requests(j).op.inst)
+    f.tag := pick(j => requests(j).tag)
+    f.frm := h.frm
   }
   for (k <- m.indices) {
     val group = (k until w by np)
@@ -259,7 +296,7 @@ class Window(p: Summit) extends Module {
     val d = req.op
     val alu = Module(new IntegerLane).io
     val r = row(req.tag)
-    val simple = issued(j) && !d.complex
+    val simple = issued(j) && !d.complex && !fp(d)
     alu.i := d.inst
     alu.a := pA(j)
     alu.b := pB(j)
@@ -267,14 +304,25 @@ class Window(p: Summit) extends Module {
     alu.fall := X.next(d.pc,d.raw)
     when(issued(j)) {
       assert(live(j)(r))
-      nextPc(j)(r) := alu.target
+      nextPc(j)(r) := Mux(fp(d),alu.fall,alu.target)
       addresses(j)(r) := pA(j) + Mux(d.store,X.immS(d.inst),X.immI(d.inst))
     }
     when(simple) {
       assert(alu.legal || d.store || d.load)
       values(j)(r) := Mux(d.store,pB(j),alu.value)
     }
-    val extra = m(j%np).result.map { out =>
+    val fpDone = if (p.fastFp) {
+      val out = floating(j%nf).out
+      val select = out.valid && lane(out.bits.tag) === j.U
+      val index = row(out.bits.tag)
+      when(select) {
+        assert(live(j)(index))
+        values(j)(index) := out.bits.data
+        flags(j)(index) := out.bits.flags
+      }
+      Mux(select,UIntToOH(index,rowCount),0.U)
+    } else 0.U
+    val extra = fpDone | m(j%np).result.map { out =>
       val select = out.valid && lane(out.bits.tag) === j.U
       val index = row(out.bits.tag)
       when(select) {
@@ -345,9 +393,9 @@ class Window(p: Summit) extends Module {
     c.rd := d.rd
     c.pc := d.pc
     c.insn := d.raw
-    c.fp := false.B
-    c.data := Mux(!d.rd.orR,0.U,Mux(d.load,load,v))
-    c.flags := 0.U
+    c.fp := fp(d)
+    c.data := Mux(!fp(d) && !d.rd.orR,0.U,Mux(d.load,load,v))
+    c.flags := Mux(fp(d),flags(j)(head),0.U)
     c.mode := h.mode
     train(j).valid := branchRet(j) && d.op =/= 111.U
     train(j).bits.pc := d.pc
@@ -382,11 +430,11 @@ class Window(p: Summit) extends Module {
   branches := branches + Mux(push,allocBr,0.U) - PopCount(branchRet)
   memories := memories + Mux(push,allocMem,0.U) - PopCount(memRet)
   for (j <- 0 until w) {
-    val rd = retiring(j).rd
+    val rd = name(retiring(j))
     when(pop(j) && rd.orR && rat(rd).tag === tag(head,j)) { rat(rd).mapped := false.B }
   }
   for (j <- 0 until w) {
-    val rd = work.inst(j).rd
+    val rd = name(work.inst(j))
     when(alloc(j) && rd.orR) {
       rat(rd).mapped := true.B
       rat(rd).tag := tag(tail,j)
@@ -403,6 +451,9 @@ class Window(p: Summit) extends Module {
   stat.running := active
   stat.dispatch := alloc.asUInt
   stat.issue := issued.asUInt
+  stat.floating := VecInit(requests.zipWithIndex.map { case (r,j) =>
+    issued(j) && fp(r.op)
+  }).asUInt
   stat.multiply := VecInit(requests.zipWithIndex.map { case (r,j) =>
     issued(j) && r.op.complex && !r.op.func(2)
   }).asUInt

@@ -7,6 +7,9 @@ import chisel3.util._
 class WindowLink(w: Int) extends Bundle {
   val offer = Output(Bool())
   val interrupt = Output(Bool())
+  val f = Output(Vec(32,UInt(64.W)))
+  val fs = Output(Bool())
+  val frm = Output(UInt(3.W))
   val x = Output(Vec(32,UInt(64.W)))
   val pc = Output(UInt(64.W))
   val mode = Output(UInt(2.W))
@@ -36,6 +39,10 @@ class Decoded extends Bundle {
   def control = X.member(op,99,103,111)
   def complex = X.member(op,51,59) && inst(31,25) === 1.U
   def func = inst(14,12)
+  def fusion = X.member(op,67,71,75,79)
+  def floating = fusion || (op === 83.U && inst(31,27) <= 2.U)
+  def fpLegal(frm: UInt): Bool = floating && !inst(26) &&
+    Mux(func === 7.U,frm <= 4.U,func <= 4.U)
   def supported: Bool = {
     val shift = X.member(func,1,5)
     val high = inst(31,25)
@@ -68,6 +75,8 @@ class Training extends Bundle {
 // direction is followed per scan. The speculative queue holds several blocks.
 class BlockSupply(p: Summit, w: Int) extends Module {
   val io = IO(new Bundle {
+    val fs = Input(Bool())
+    val frm = Input(UInt(3.W))
     val start = Flipped(Valid(UInt(64.W)))
     val cancel = Input(Bool())
     val fetch = new FetchBlock(w)
@@ -125,7 +134,8 @@ class BlockSupply(p: Summit, w: Int) extends Module {
     val hit = d.op === 103.U && mapped(k) && tags(k) === d.pc
     d.prediction := Mux(hit,targets(k),Mux(follow,
       d.pc + Mux(d.op === 111.U,X.immJ(d.inst),X.immB(d.inst)),fall))
-    val eligible = inRam && d.pc(63,28) === 8.U && (fall-1.U)(63,28) === 8.U && d.supported
+    val eligible = inRam && d.pc(63,28) === 8.U && (fall-1.U)(63,28) === 8.U &&
+      (d.supported || (p.fastFp.B && io.fs && d.fpLegal(io.frm)))
     mask(j) := live && eligible && (j < limit).B
     pause = pause || (live && !eligible && (j < limit).B)
     live = mask(j) && !follow && !hit

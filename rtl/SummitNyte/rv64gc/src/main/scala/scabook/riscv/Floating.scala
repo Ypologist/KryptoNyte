@@ -7,7 +7,7 @@ import hardfloat._
 
 // Standard F/D wrapper around Berkeley HardFloat (see prepare.py).
 // recoded values never cross the register-file or retirement boundary.
-class FloatingLane extends Module {
+class FloatingLane(pipeline: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val start = Input(Bool())
     val inst = Input(UInt(32.W))
@@ -113,8 +113,10 @@ class FloatingLane extends Module {
     when(selected) {
       ready := d.inReady
       divDone := d.outValid_div || d.outValid_sqrt
-      io.flags := m.exceptionFlags
-      io.result := box(canonical(normal(m.out)))
+      if (!pipeline) {
+        io.flags := m.exceptionFlags
+        io.result := box(canonical(normal(m.out)))
+      }
       when(ordinary) {
         when(longOp) {
           io.flags := d.exceptionFlags
@@ -140,6 +142,28 @@ class FloatingLane extends Module {
           is(30.U) { io.flags := 0.U; io.result := box(io.x(w-1,0)) }
         }
       }
+    }
+  }
+  // The assist path also executes translated code and instructions that
+  // cannot enter the wide window. There is one non-concurrent fallback FMA.
+  if (pipeline) {
+    val arithmetic = fused || (ordinary && f <= 2.U)
+    val unit = Module(new FmaPipe(1)).io
+    val launched = RegInit(false.B)
+    unit.valid := io.start && arithmetic && !launched
+    unit.inst := i
+    unit.a := io.a
+    unit.b := io.b
+    unit.c := io.c
+    unit.frm := io.frm
+    unit.cancel := false.B
+    unit.tag := 0.U
+    when(unit.valid) { launched := true.B }
+    when(unit.out.valid) { launched := false.B }
+    when(arithmetic) {
+      io.done := unit.out.valid
+      io.result := unit.out.bits.data
+      io.flags := unit.out.bits.flags
     }
   }
 }
