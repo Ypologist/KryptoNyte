@@ -42,3 +42,15 @@ class Pulse64SettingsSpec extends AnyFlatSpec {
     assert(DeepWindow.launch64 == DeepWindow.carry64.copy(dispatchReady = true))
   }
 }
+
+class Surge64Spec extends WindowChecks(DeepWindow.surge64)
+class Surge64CapacitySpec extends WindowCapacityChecks(DeepWindow.surge64)
+class Surge64ProductSpec extends ProductPrecisionChecks(DeepWindow.surge64)
+class Surge64RowSpec extends ProductRowPrecisionChecks(DeepWindow.surge64)
+class Surge64PrivateSpec extends PrivateChecks(DeepWindow.surge64)
+
+class Surge64SettingsSpec extends AnyFlatSpec {
+  it should "allow product admission without changing the memory policy" in {
+    assert(DeepWindow.surge64 == DeepWindow.pulse64.copy(productReady = true))
+  }
+}

@@ -24,7 +24,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   storeLookup: Boolean = false, paceLoads: Boolean = false,
                   fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1,
                   balanceStores: Boolean = false, finishStores: Boolean = false,
-                  dispatchReady: Boolean = false, holdPulse: Boolean = false) {
+                  dispatchReady: Boolean = false, holdPulse: Boolean = false,
+                  productReady: Boolean = false) {
+  require(!productReady || holdPulse)
   require(!holdPulse || (fastInteger && finishStores && !dispatchReady))
   require(!dispatchReady || (fastInteger && finishStores))
   require(!finishStores || balanceStores)
@@ -1644,7 +1646,14 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
           // short producer broadcast coinciding with this insertion.
           // Ordinary names still wait for the sampled scoreboard.
           val first = if (dispatchReady || holdPulse) {
-            val hit = if (holdPulse) incoming.orR && promised(incoming) else available(incoming)
+            // A later product can arrive after the pulse has ended.
+            // Check its renamed operands at insertion without advancing
+            // independent loads ahead of an older address calculation.
+            val hit = if (productReady)
+              (incoming.orR && promised(incoming)) ||
+                (isProduct(put.u.decoded.op.inst) && available(incoming))
+            else if (holdPulse) incoming.orR && promised(incoming)
+            else available(incoming)
             RegNext(Mux(insert && hit, UIntToOH(tail, rows), 0.U), 0.U(rows.W))
           } else 0.U(rows.W)
           known | first | bits(tags.map(t => !t.orR || promised(t)))
