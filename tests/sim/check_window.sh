@@ -6,7 +6,7 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
-  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix)
+  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul)
     model=DeepNyte
     processor=$name
     width=4
@@ -52,7 +52,14 @@ while IFS= read -r elf; do
   cmp "$dut/../ref/Reference-Spike.signature" "$dut/wait.sig"
   python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$dut/test.elf"
 done < <(find "$suite" -path '*/dut/test.elf' | sort)
-[[ $count == 40 && $count == "$(find "$suite" -name "DUT-$model.signature" | wc -l)" ]]
+expected=40
+if [[ $name == d7mul ]]; then
+  expected=44
+  for op in mul mulh mulhsu mulhu; do
+    [[ $(find "$suite" -iname "*$op-*.S" -type d | wc -l) == 1 ]]
+  done
+fi
+[[ $count == "$expected" && $count == "$(find "$suite" -name "DUT-$model.signature" | wc -l)" ]]
 echo "Verified $count architectural programs with memory waits"
 fixtures=(pairs width_stress rob_wrap speculation)
 if [[ $model == SpecuNyte && -n $subdir ]]; then fixtures+=(control); fi

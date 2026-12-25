@@ -1,0 +1,226 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.simulator.EphemeralSimulator._
+import org.scalatest.flatspec.AnyFlatSpec
+import scala.collection.mutable.ArrayBuffer
+
+/** Directed architectural and timing checks for the four-wide D7mul window. */
+class D7mulPrecisionSpec extends AnyFlatSpec {
+  private val base = 0x80000000L
+  private val stop = 0x00100073L // ebreak: precise terminal trap
+  private val illegal = 0xffffffffL
+
+  private def r(f7: Int, rs2: Int, rs1: Int, f3: Int, rd: Int): Long =
+    ((f7.toLong << 25) | (rs2.toLong << 20) | (rs1.toLong << 15) |
+      (f3.toLong << 12) | (rd.toLong << 7) | 0x33L) & 0xffffffffL
+  private def addi(rd: Int, rs1: Int, imm: Int): Long =
+    (((imm.toLong & 0xfffL) << 20) | (rs1.toLong << 15) | (rd.toLong << 7) | 0x13L) & 0xffffffffL
+  private def lui(rd: Int, imm20: Int): Long =
+    ((imm20.toLong << 12) | (rd.toLong << 7) | 0x37L) & 0xffffffffL
+  private def lw(rd: Int, rs1: Int = 0, imm: Int = 0): Long =
+    (((imm.toLong & 0xfffL) << 20) | (rs1.toLong << 15) | (2L << 12) | (rd.toLong << 7) | 0x03L) & 0xffffffffL
+  private def sw(rs2: Int, rs1: Int = 0, imm: Int = 0): Long = {
+    val u = imm.toLong & 0xfffL
+    (((u >> 5) << 25) | (rs2.toLong << 20) | (rs1.toLong << 15) | (2L << 12) |
+      ((u & 31L) << 7) | 0x23L) & 0xffffffffL
+  }
+  private def beq(rs1: Int, rs2: Int, offset: Int): Long = {
+    val u = offset.toLong & 0x1fffL
+    ((((u >> 12) & 1L) << 31) | (((u >> 5) & 0x3fL) << 25) |
+      (rs2.toLong << 20) | (rs1.toLong << 15) | (((u >> 1) & 0xfL) << 8) |
+      (((u >> 11) & 1L) << 7) | 0x63L) & 0xffffffffL
+  }
+
+  it should "execute one product per cycle and preserve precise D7 retirement" in {
+    simulate(new RiscvSpeculative(DeepWindow.d7mul)) { dut =>
+      final case class Run(
+        writes: Vector[(Int, Long)], retired: Vector[Int], requests: Vector[(Long, Long, Long)],
+        issueCycles: Vector[(Int, Int)], requestCycles: Vector[Int], redirects: Vector[Int],
+        redirectCycles: Vector[Int], trapPc: Long, trapCause: Long
+      )
+
+      def run(program: Seq[Long], delay: Int = 0, loadData: Long = 0L,
+                  errorRequest: Int = -1): Run = {
+        val io = dut.io
+        assert(io.retire.length == 4, "D7mul must retain four fetch/retire lanes")
+        def high(x: Bool): Boolean = x.peek().litToBoolean
+        def value(x: UInt): Long = x.peek().litValue.toLong & 0xffffffffL
+        def index(pc: Long): Int = ((pc - base) / 4).toInt
+        val writes = ArrayBuffer.empty[(Int, Long)]
+        val retired = ArrayBuffer.empty[Int]
+        val requests = ArrayBuffer.empty[(Long, Long, Long)]
+        val requestCycles = ArrayBuffer.empty[Int]
+        val issueCycles = ArrayBuffer.empty[(Int, Int)]
+        val redirects = ArrayBuffer.empty[Int]
+        val redirectCycles = ArrayBuffer.empty[Int]
+        var requestWait = delay
+        var pending = Option.empty[(Long, Long, Long)]
+        var cycle = 0
+        io.byteWindow.poke(false.B)
+        io.mem.ready.poke(false.B)
+        io.mem.error.poke(false.B)
+        io.mem.rdata.poke(0.U)
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+
+        while (!high(io.halted) && cycle < 1200) {
+          val fetch = index(value(io.fetchPc))
+          for (lane <- 0 until 4) {
+            val i = fetch + lane
+            io.fetch(lane).inst.poke(program.lift(i).getOrElse(illegal).U)
+            io.fetch(lane).error.poke(false.B)
+          }
+
+          val req = high(io.mem.valid)
+          val accepted = req && requestWait == 0
+          io.mem.ready.poke((!req || requestWait == 0).B)
+          io.mem.error.poke((accepted && requests.size == errorRequest).B)
+          io.mem.rdata.poke(loadData.U)
+          val reqBits = (value(io.mem.addr), value(io.mem.mask), value(io.mem.wdata))
+          assert(pending.isEmpty || (req && pending.contains(reqBits)), "memory request changed while stalled")
+          pending = None
+          if (req) {
+            if (requestWait > 0) {
+              pending = Some(reqBits)
+              requestWait -= 1
+            } else {
+              requests += reqBits
+              requestCycles += cycle
+              requestWait = delay
+            }
+          }
+
+          val ev = dut.events
+          val mask = value(ev.issueMask).toInt
+          var mulGrants = 0
+          for (lane <- 0 until 4 if (mask & (1 << lane)) != 0) {
+            val pcIndex = index(value(ev.issuePc(lane)))
+            issueCycles += cycle -> pcIndex
+            if (program.lift(pcIndex).exists(inst => ((inst >> 25) & 0x7fL) == 1L && (inst & 0x407fL) == 0x33L))
+              mulGrants += 1
+          }
+          assert(mulGrants <= 1, s"more than one integer multiply grant in cycle $cycle")
+          val redirect = high(ev.redirect)
+
+          var gap = false
+          for (lane <- 0 until 4) {
+            val wb = io.retire(lane)
+            if (high(wb.valid)) {
+              assert(!gap, "retirement must be a packed prefix")
+              retired += index(value(wb.pc))
+              if (value(wb.rd) != 0) writes += value(wb.rd).toInt -> value(wb.data)
+            } else gap = true
+          }
+          dut.clock.step()
+          if (redirect) {
+            redirects += index(value(io.fetchPc))
+            redirectCycles += cycle
+          }
+          cycle += 1
+        }
+        io.halted.expect(true.B)
+        Run(writes.toVector, retired.toVector, requests.toVector, issueCycles.toVector, requestCycles.toVector,
+          redirects.toVector, redirectCycles.toVector, value(io.trap.pc), value(io.trap.cause))
+      }
+
+      // compute all four RV32M multiply variants with precise signedness
+      locally {
+        val p = Seq(addi(1, 0, -2), lui(2, 0x80000),
+          r(1, 2, 1, 0, 3),   // mul
+          r(1, 2, 1, 1, 4),   // mulh: signed x signed
+          r(1, 2, 1, 2, 5),   // mulhsu: signed x unsigned
+          r(1, 2, 1, 3, 6),   // mulhu: unsigned x unsigned
+          stop)
+        val got = run(p)
+        assert(got.writes == Vector(1 -> 0xfffffffeL, 2 -> 0x80000000L,
+          3 -> 0L, 4 -> 1L, 5 -> 0xffffffffL, 6 -> 0x7fffffffL))
+        assert(got.retired == (0 until 6).toVector)
+      }
+
+      // preserve RAW and WAW values while serializing multiply grants
+      locally {
+        val p = Seq(addi(1, 0, 6), addi(2, 0, 7), r(1, 2, 1, 0, 3),
+          r(1, 2, 3, 0, 1), // dependent WAW to x1, result 294
+          r(1, 1, 1, 0, 4), stop)
+        val got = run(p)
+        assert(got.writes == Vector(1 -> 6L, 2 -> 7L, 3 -> 42L, 1 -> 294L, 4 -> 86436L))
+        val mulCycles = got.issueCycles.collect { case (c, i) if Set(2, 3, 4)(i) => c }
+        assert(mulCycles.size == 3 && mulCycles.sliding(2).forall(x => x(1) > x(0)))
+      }
+
+      // redirect from a multiply-dependent branch and suppress wrong-path effects
+      locally {
+        val p = Seq(addi(1, 0, 9), addi(2, 0, 9), r(1, 2, 1, 0, 3),
+          beq(3, 3, 12), r(1, 2, 1, 0, 4), sw(3), addi(5, 0, 5), stop)
+        val got = run(p)
+        assert(got.retired == Vector(0, 1, 2, 3, 6))
+        assert(got.writes == Vector(1 -> 9L, 2 -> 9L, 3 -> 81L, 5 -> 5L))
+        assert(got.requests.isEmpty)
+        assert(got.redirects.contains(6))
+      }
+
+      // commit an older multiply before an unsupported DIV traps and block younger work
+      locally {
+        val div = r(1, 2, 1, 4, 4) // DIV encoding is unsupported by Zmmul
+        val p = Seq(addi(1, 0, 12), addi(2, 0, 3), r(1, 2, 1, 0, 3), div,
+          addi(5, 0, 77), stop)
+        val got = run(p)
+        assert(got.retired == Vector(0, 1, 2))
+        assert(got.writes == Vector(1 -> 12L, 2 -> 3L, 3 -> 36L))
+        assert(got.trapPc == base + 12 && got.trapCause == 2L)
+      }
+
+      // hold dependent load, multiply, and store ordering across memory wait
+      locally {
+        val p = Seq(addi(3, 0, 5), lw(1), r(1, 3, 1, 0, 2), sw(2), stop)
+        val got = run(p, delay = 9, loadData = 9)
+        assert(got.writes == Vector(3 -> 5L, 1 -> 9L, 2 -> 45L))
+        assert(got.requests == Vector((0L, 0L, 0L), (0L, 15L, 45L)))
+        val dependentMulCycle = got.issueCycles.collectFirst { case (c, 2) => c }.get
+        assert(dependentMulCycle > got.requestCycles.head, "load dependent multiply issued before load response")
+        val fail = run(p, delay = 4, errorRequest = 0)
+        assert(fail.trapPc == base + 4 && fail.trapCause == 5L)
+        assert(fail.writes == Vector(3 -> 5L) && fail.requests.length == 1)
+        assert(got.retired == (0 until 4).toVector)
+      }
+
+      // A younger product must really occupy EX at the redirect edge.
+      // Reuse x6 immediately on the corrected path and consume that value.
+      locally {
+        val p = Seq(addi(1, 0, 6), addi(2, 0, 7), r(1, 2, 1, 0, 3), beq(3, 3, 29 * 4)) ++
+          Vector.fill(27)(r(1, 2, 1, 0, 6)) ++
+          Seq(sw(6), addi(6, 0, 5), r(1, 1, 6, 0, 7), stop)
+        val got = run(p)
+        assert(got.redirects == Vector(32))
+        val kill = got.redirectCycles.head
+        assert(got.issueCycles.exists { case (c, i) =>
+          i >= 4 && i < 31 && (kill - c == 2 || kill - c == 3)
+        })
+        assert(got.retired == Vector(0, 1, 2, 3, 32, 33))
+        assert(got.writes.takeRight(2) == Vector(6 -> 5L, 7 -> 30L))
+        assert(got.requests.isEmpty)
+      }
+
+      // Wrap the ROB and reuse destination names while the unit stays full.
+      locally {
+        val count = 256
+        val p = Seq(addi(1, 0, 6), addi(2, 0, 7), addi(3, 0, 0), addi(4, 0, 0)) ++
+          Vector.tabulate(count)(i => r(1, 2, 1, 0, 5 + (i % 16))) ++
+          Seq(addi(21, 20, 1), r(1, 2, 1, 0, 0), stop)
+        val got = run(p)
+        assert(got.retired == (0 until p.length - 1).toVector)
+        assert(got.writes.drop(4) == (Vector.tabulate(count)(i => (5 + (i % 16)) -> 42L) :+ (21 -> 43L)))
+        val cycles = got.issueCycles.collect { case (c, i) if i >= 4 && i < 4 + count => c }
+        val indices = got.issueCycles.collect { case (_, i) if i >= 4 && i < 4 + count => i }
+        // The first four all wait for the same two producers. Each bank
+        // wins once before any bank can take a second product.
+        assert(indices.take(4) == Vector(4, 5, 6, 7))
+        assert(indices.sorted == (4 until 4 + count).toVector)
+        assert(cycles.size == count && cycles.last - cycles.head == count - 1)
+      }
+    }
+  }
+}

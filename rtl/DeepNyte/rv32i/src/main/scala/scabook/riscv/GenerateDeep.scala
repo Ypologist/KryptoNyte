@@ -1,6 +1,9 @@
 // Licensed under the Solderpad Hardware License v 2.1
 package scabook.riscv
 
+import chisel3._
+import scabook.multipliers.PipelinedMultiplier
+
 object DeepWindow {
   val config = Window(width = 4, entries = 32, deep = true)
   // The original ten-stage window can reserve nine four-writer
@@ -28,14 +31,22 @@ object DeepWindow {
   val tagWatch = tag.copy(observeBlocks = true)
   val checkpoint = ahead.copy(checkpoint = true)
   val prefix = checkpoint.copy(stagedCut = true)
+  val d7mul = config.copy(retimed = true, drain = true, multiply = Some { (a, b, fn) =>
+    val unit = Module(new PipelinedMultiplier)
+    unit.io.a := a
+    unit.io.b := b
+    unit.io.mulOp := fn
+    unit.io.result
+  })
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix").contains(args.head)),
-    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint or prefix")
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix or d7mul")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("d7mul")) DeepWindow.d7mul
     else if (args.contains("credit")) DeepWindow.credit
     else if (args.contains("names72")) DeepWindow.names72
     else if (args.contains("names76")) DeepWindow.names76

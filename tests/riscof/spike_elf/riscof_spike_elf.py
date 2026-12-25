@@ -1,4 +1,4 @@
-"""Run an independent Spike instance on the exact RV32I ELF under test."""
+"""Run an independent Spike instance on the exact ELF under test."""
 from pathlib import Path
 import subprocess
 from riscof.pluginTemplate import pluginTemplate
@@ -11,6 +11,7 @@ class spike_elf(pluginTemplate):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         cfg = kwargs["config"]
+        self.isa = cfg.get("elf_isa", "rv32i")
         self.spike = Path(cfg["PATH"]).resolve() / "spike"
         self.isa_spec = str(Path(cfg["ispec"]).resolve())
         self.platform_spec = str(Path(cfg["pspec"]).resolve())
@@ -29,7 +30,7 @@ class spike_elf(pluginTemplate):
             work = Path(test["work_dir"])
             sig = work / (self.name[:-1] + ".signature")
             sig.unlink(missing_ok=True)
-            subprocess.run([self.spike, "--isa=rv32i", "--log-commits", "--log=spike.log",
+            subprocess.run([self.spike, "--isa=" + self.isa, "--log-commits", "--log=spike.log",
                             f"+signature={sig}",
                             "+signature-granularity=4", work.parent / "dut/test.elf"],
                            cwd=work, check=True, timeout=60)
