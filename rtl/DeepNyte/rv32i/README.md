@@ -1,5 +1,8 @@
 # DeepNyte RV32I
 
+For 16 ROB rows with the four product lanes, RAS, short integer bypass and
+two load ports, see [Pulse64 and its matched controls](../../../tests/sim/issue_study/lsu/CARRY64.md).
+
 See the [cumulative return, bypass, store queue and dual-read experiments](../../../tests/sim/issue_study/lsu/CUMULATIVE.md) for the combined Zmmul configurations.
 For the optional RV32I + Zmmul load/store experiments, see [Rapid, Swift and Paced](../../../tests/sim/issue_study/lsu/README.md).
 
