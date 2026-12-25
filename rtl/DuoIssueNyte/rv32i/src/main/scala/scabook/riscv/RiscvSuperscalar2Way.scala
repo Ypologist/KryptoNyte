@@ -41,7 +41,7 @@ object Block {
 /** Chapter 19 IF / ID / EX / MEM+WB with one architectural context.
   * The width-one comparator changes only the number of slots.
   */
-class InOrder(val width: Int, val staged: Boolean = false) extends Module {
+class InOrder(val width: Int, val staged: Boolean = false, val zmmul: Boolean = false) extends Module {
   require(!staged || width == 1)
   require(width >= 1 && width <= 4)
   val io = IO(new CoreIO(width))
@@ -116,9 +116,9 @@ class InOrder(val width: Int, val staged: Boolean = false) extends Module {
         assert(!op.useA || a === bypass(op.dec.rs1, x(i).a))
         assert(!op.useB || b === bypass(op.dec.rs2, x(i).b))
       }
-      Scalar.execute(op, a, b, io.byteWindow, parallel = true)
+      Scalar.execute(op, a, b, io.byteWindow, parallel = true, zmmul = zmmul)
     } else {
-      Scalar.execute(op, bypass(op.dec.rs1, x(i).a), bypass(op.dec.rs2, x(i).b), io.byteWindow)
+      Scalar.execute(op, bypass(op.dec.rs1, x(i).a), bypass(op.dec.rs2, x(i).b), io.byteWindow, zmmul = zmmul)
     }
   }
   val cuts = lanes.map(i => xv(i) && (results(i).taken || results(i).cause =/= Cause.none))
@@ -135,7 +135,7 @@ class InOrder(val width: Int, val staged: Boolean = false) extends Module {
   // blocked instruction. Younger writers may follow older readers (WAR).
   val packetPc = if (staged) Some(Reg(UInt(32.W))) else None
   val base = packetPc.getOrElse(fetchPc - (4 * width).U)
-  val ops = lanes.map(i => Scalar.decode(base + (4 * i).U, d(i)))
+  val ops = lanes.map(i => Scalar.decode(base + (4 * i).U, d(i), zmmul))
   val reasons = lanes.map { i =>
     val op = ops(i)
     def older(test: Op => Bool): Bool = ops.take(i).map(test).foldLeft(false.B)(_ || _)
@@ -219,29 +219,33 @@ class InOrder(val width: Int, val staged: Boolean = false) extends Module {
   }
 }
 
-class RiscvSuperscalar2Way extends InOrder(2)
-class RiscvSingleIssue extends InOrder(1)
-class RiscvSuperscalar3Way extends InOrder(3)
-class RiscvSuperscalar4Way extends InOrder(4)
+class RiscvSuperscalar2Way(mul: Boolean = false) extends InOrder(2, zmmul = mul)
+class RiscvSingleIssue(mul: Boolean = false) extends InOrder(1, zmmul = mul)
+class RiscvSuperscalar3Way(mul: Boolean = false) extends InOrder(3, zmmul = mul)
+class RiscvSuperscalar4Way(mul: Boolean = false) extends InOrder(4, zmmul = mul)
 
 object GenerateIssue extends App {
+  require(args.length <= 1 || (args.length == 2 && args.last == "zmmul"))
+  val mul = args.length == 2
   val width = args.headOption.getOrElse("2").toInt
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
     width match {
-      case 1 => new RiscvSingleIssue
-      case 2 => new RiscvSuperscalar2Way
-      case 3 => new RiscvSuperscalar3Way
-      case 4 => new RiscvSuperscalar4Way
+      case 1 => new RiscvSingleIssue(mul)
+      case 2 => new RiscvSuperscalar2Way(mul)
+      case 3 => new RiscvSuperscalar3Way(mul)
+      case 4 => new RiscvSuperscalar4Way(mul)
       case _ => throw new IllegalArgumentException("Expected a width from 1 to 4")
     },
-    args = Array("--target-dir", s"generated/$width"),
+    args = Array("--target-dir", if (mul) s"generated/zmmul/issue$width" else s"generated/$width"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info", "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }
 
-class RiscvStagedIssue extends InOrder(1, staged = true)
+class RiscvStagedIssue(mul: Boolean = false) extends InOrder(1, staged = true, zmmul = mul)
 object GenerateStaged extends App {
+  require(args.isEmpty || args.toList == List("zmmul"))
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvStagedIssue, args = Array("--target-dir", "generated/staged"),
+    new RiscvStagedIssue(args.nonEmpty),
+    args = Array("--target-dir", if (args.nonEmpty) "generated/zmmul/issuestaged" else "generated/staged"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }

@@ -31,7 +31,7 @@ class ExecutionEvent extends Bundle {
   * The four reorder slots double as reservation stations and physical names.
   * Only the head may touch the data port or change architectural state.
   */
-class RiscvOutOfOrder extends Module {
+class RiscvOutOfOrder(zmmul: Boolean = false) extends Module {
   val io = IO(new CoreIO(1))
   val execution = IO(Output(new ExecutionEvent))
   val slots = 0 until 4
@@ -90,7 +90,7 @@ class RiscvOutOfOrder extends Module {
   val issue = ready.reduce(_ || _) && !fault && !halted
   val chosen = PriorityMux(ready, order)
   val issuing = q(chosen)
-  val computed = Scalar.execute(issuing.op, issuing.a.value, issuing.b.value, io.byteWindow)
+  val computed = Scalar.execute(issuing.op, issuing.a.value, issuing.b.value, io.byteWindow, zmmul = zmmul)
   val forward = issue && !computed.load && computed.rd =/= 0.U && computed.cause === Cause.none
   execution.valid := issue
   execution.pc := issuing.op.pc
@@ -140,7 +140,7 @@ class RiscvOutOfOrder extends Module {
     src
   }
 
-  val op = Scalar.decode(pc, io.fetch(0))
+  val op = Scalar.decode(pc, io.fetch(0), zmmul)
   val dispatch = !full && !paused && !fault && !halted
   val a = rename(op.dec.rs1, op.useA)
   val b = rename(op.dec.rs2, op.useB)
@@ -180,8 +180,10 @@ class RiscvOutOfOrder extends Module {
 }
 
 object GenerateReorder extends App {
+  require(args.isEmpty || args.toList == List("zmmul"))
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvOutOfOrder, args = Array("--target-dir", "generated"),
+    new RiscvOutOfOrder(args.nonEmpty),
+    args = Array("--target-dir", if (args.nonEmpty) "generated/zmmul/reorder" else "generated"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }
