@@ -16,7 +16,7 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep|retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|muladd|flow64|pair64)
+  deep|retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|rapid|swift|muladd|flow64|pair64)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
@@ -24,7 +24,7 @@ case "$width" in
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     if [[ $name == pair64 || $name == muladd ]]; then flags+=" -DPRODUCT_PAIR"; fi
     if [[ $name != deep ]]; then rtl+="/$name"; fi
-    if [[ $name == checkpoint || $name == prefix || $name == drain || $name == d7mul || $name == mul4 || $name == mulflow || $name == flow64 || $name == pair64 || $name == muladd || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == ras || $name == stack || $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == checkpoint || $name == prefix || $name == drain || $name == d7mul || $name == mul4 || $name == mulflow || $name == rapid || $name == swift || $name == flow64 || $name == pair64 || $name == muladd || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == ras || $name == stack || $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
     if [[ $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
     if [[ $name == checkpoint || $name == prefix ]]; then flags+=" -DD7_CHECKPOINT -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
     if [[ $name == stack ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY"; fi
@@ -78,6 +78,11 @@ if [[ $name == tandem || $name == tagwatch || $name == scout || $name == coupled
   } > "$obj/block.vlt"
   opt+=("$obj/block.vlt")
   flags+=" -DD7_BLOCKS"
+fi
+if [[ $name == rapid || $name == swift ]]; then
+  printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "*watchRam*"' > "$obj/ram.vlt"
+  opt+=("$obj/ram.vlt")
+  flags+=" -DD7_LSU"
 fi
 if [[ $name == indexed ]]; then
   # A single internal observation, with no changes to the mapped port list.

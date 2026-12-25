@@ -1,7 +1,7 @@
 // Licensed under the Solderpad Hardware License v 2.1
 // Direct memory adapter for KryptoNyte's existing ELF and signature utilities.
 #include "VScalar.h"
-#if defined(D7_INDEXED) || defined(D7_BLOCKS)
+#if defined(D7_INDEXED) || defined(D7_BLOCKS) || defined(D7_LSU)
 #include "VScalar___024root.h"
 #endif
 #ifdef PRODUCT_WINDOW_TRACE
@@ -152,6 +152,11 @@ int main(int argc, char** argv) try {
   // The clocked direct RAM has no other writers or read side effects.
   cpu.permitPreview = std::getenv("D7_NO_PEEK") == nullptr;
 #endif
+#ifdef D7_LSU
+  // Only direct, single-writer RAM. MMIO accesses take the ordered path.
+  cpu.permitPrivate = std::getenv("D7_ORDERED_ONLY") == nullptr;
+  uint64_t eligible = 0, older = 0, passed = 0, covered = 0, early = 0, completed = 0;
+#endif
   cpu.io_byteWindow = bench;
 #ifdef DEEP_FP
   // ACT3 places 64-bit values on 32-bit signature boundaries.
@@ -210,6 +215,9 @@ int main(int argc, char** argv) try {
     FETCH(3);
 #endif
     cpu.io_mem_ready = !cpu.io_mem_valid || delay == 0;
+#ifdef D7_LSU
+    if (cpu.privateRead) cpu.io_mem_ready = delay == 0;
+#endif
     cpu.io_mem_rdata = read32(cpu.io_mem_addr);
 #ifdef DEEP_FP
     cpu.highIn = read32(cpu.io_mem_addr + 4);
@@ -240,6 +248,20 @@ int main(int argc, char** argv) try {
     // End the measurement at the tohost store, even with a younger
     // instruction retiring on the same edge.
     const bool transfer = cpu.io_mem_valid && cpu.io_mem_ready && !cpu.io_mem_error;
+#ifdef D7_LSU
+    const unsigned ramState = cpu.rootp->RiscvSpeculative__DOT__rapid_watchRamState;
+    eligible += ramState >> 10;
+    older += (ramState >> 10) && (ramState & 512);
+    passed += (ramState & 256) && (ramState & 64);
+    covered += (ramState & 128) && (ramState & 64);
+    early += bool(ramState & 64);
+    if (cpu.privateRead &&
+        (cpu.io_mem_valid || cpu.io_mem_mask || cpu.io_mem_addr - base > size-4))
+      throw std::runtime_error("private RAM contract violated");
+    if (cpu.privateRead && cpu.io_mem_ready) {
+      delay = maxWait ? (++transfers % (uint64_t(maxWait) + 1)) : 0;
+    } else if (cpu.privateRead) --delay;
+#endif
     if (transfer) delay = maxWait ? (++transfers % (uint64_t(maxWait) + 1)) : 0;
     else if (cpu.io_mem_valid) --delay;
 #ifdef REORDER
@@ -458,6 +480,13 @@ int main(int argc, char** argv) try {
       jumps += opcode == 0x6f || opcode == 0x67;
       loads += opcode == 0x03;
       stores += opcode == 0x23;
+#ifdef D7_LSU
+      const unsigned bank = (ramState & 3) + n;
+      if (bank >= 4) throw std::runtime_error("bad retirement bank");
+      const bool saved = (ramState >> (2 + bank)) & 1;
+      completed += saved;
+      if (saved && opcode != 3) throw std::runtime_error("bad early load");
+#endif
       if (bench) {
         const bool memory = opcode == 3 || opcode == 0x23;
 #ifdef DEEP_FP
@@ -469,11 +498,18 @@ int main(int argc, char** argv) try {
 #ifdef SPECULATIVE
         internal = opcode == 3 && cpu.events_forwarded;
 #endif
+        uint32_t address = cpu.io_mem_addr;
+#ifdef D7_LSU
+        if (saved) {
+          internal = true;
+          address = cpu.rootp->RiscvSpeculative__DOT__rapid_watchRamAddr[bank];
+        }
+#endif
         if (memory && !internal && (!cpu.io_mem_valid || (opcode == 0x23) != bool(cpu.io_mem_mask)))
           throw std::runtime_error("missing or inconsistent retired memory operation");
         // Stream each complete architectural record to the comparison driver.
         const uint32_t record[] = {s.pc, s.inst, s.rd, s.rd ? s.data : 0,
-          memory ? cpu.io_mem_addr : 0, opcode == 0x23 ? unsigned(cpu.io_mem_mask) : 0,
+          memory ? address : 0, opcode == 0x23 ? unsigned(cpu.io_mem_mask) : 0,
           opcode == 0x23 ? cpu.io_mem_wdata : 0};
         std::cout.write(reinterpret_cast<const char*>(record), sizeof(record));
 #ifdef DEEP_FP
@@ -491,7 +527,7 @@ int main(int argc, char** argv) try {
 #endif
         if (ISSUE_WIDTH == 1) {
           replay.access(s.pc, true);
-          if (memory) replay.access(cpu.io_mem_addr, false);
+          if (memory) replay.access(address, false);
         }
       }
       ++n;
@@ -556,6 +592,11 @@ int main(int argc, char** argv) try {
 #endif
 #ifdef PRODUCT_PAIR
       out << "linkedGrants=" << linkedGrants << " linkedRetired=" << linkedRetired << ' ';
+#endif
+#ifdef D7_LSU
+      out << "ramEligible=" << eligible << " ramOlder=" << older
+          << " ramDisjoint=" << passed << " ramCover=" << covered
+          << " ramHit=" << early << " ramCommitted=" << completed << ' ';
 #endif
       out << "robFull=" << robFull << " prfFull=" << prfFull << " contention=" << contention
           << " bypass=" << bypass << " memConflict=" << memConflict << " forwarded=" << forwarded
