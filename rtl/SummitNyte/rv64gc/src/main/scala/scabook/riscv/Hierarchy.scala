@@ -21,12 +21,24 @@ class SectorLine extends Bundle {
   val valid = Bool()
 }
 
+class ReadSector extends Bundle {
+  val key = Input(UInt(61.W))
+  val hit = Output(Bool())
+  val data = Output(UInt(64.W))
+}
+
+// One update per bank. The extra asynchronous tag/data read is instantiated
+// only on the two-lookup L1D. It cannot fill a miss or write a tag.
 class Sectors(c: Cache) extends Module {
-  require(c.ports == 1 && c.line == 8*c.banks)
-  val sets = c.setsPerBank * c.banks
+  require((c.ports == 1 || c.ports == 2) && c.line == 64 && c.banks >= 2)
+  // Each line contains eight independently tagged sectors. Changing the
+  // number of banks must not silently resize the cache.
+  val sets = c.bytes / (8*c.ways*c.banks)
+  require(sets >= 2 && isPow2(sets))
   val idx = log2Ceil(sets)
   val low = log2Ceil(c.banks)
   val io = IO(new Bundle {
+    val extra = if (c.ports==2) Some(new ReadSector) else None
     val key = Input(UInt(61.W))
     val hit = Output(Bool())
     val value = Output(UInt(64.W))
@@ -44,6 +56,13 @@ class Sectors(c: Cache) extends Module {
   val ways = read.map(e => e.valid && e.tag===io.key)
   io.hit := ways.reduce(_ || _) && !init
   io.value := Mux1H(ways,read.map(_.data))
+  io.extra.foreach { r =>
+    val data = lines.map(_(index(r.key)))
+    val hits = data.map(e => e.valid && e.tag===r.key)
+    r.hit := hits.reduce(_ || _) && !init
+    r.data := Mux1H(hits,data.map(_.data))
+    when(!init) { assert(PopCount(hits) <= 1.U) }
+  }
   // All store invalidations replace the relevant set with invalid tags.
   // This conservative policy needs no second read port for tag lookup.
   val value = io.update.bits
@@ -61,9 +80,10 @@ class Sectors(c: Cache) extends Module {
 }
 
 class BankCounters extends Bundle {
-  val load = Bool()
+  val load = UInt(2.W)
   val store = Bool()
-  val hit = Bool()
+  val hit = UInt(2.W)
+  val extra = Bool()
   val fill = Bool()
   val l2 = Bool()
   val forward = Bool()
@@ -73,16 +93,25 @@ class BankCounters extends Bundle {
   val buffer = Bool()
 }
 
-// One demand lookup and one backing beat per bank. The independent lookup
+class ExtraDemand extends Bundle {
+  val probe = Input(new Probe)
+  val accepted = Input(Bool())
+  val data = Output(UInt(64.W))
+  val ready = Output(Bool())
+}
+
+// One miss owner and one backing beat per bank. A lookup
 // may start a read miss before retirement but no speculative store enters
 // the one-entry write-through buffer. Sectors are always in ordinary DRAM.
 class DataBank(p: Summit) extends Module {
   val l1 = p.l1d
   val l2 = p.l2
-  val depth = l1.mshrs / l1.banks
+  // The L2 and L1D carry a single outstanding record across both levels.
+  val depth = l1.mshrs.min(l2.mshrs) / l1.banks
   require(l1.banks==l2.banks && depth>=1 && depth<=255 && l1.mshrs%l1.banks==0)
-  require(l2.mshrs>=l1.mshrs)
+  require(l2.ports==1 && l2.mshrs%l2.banks==0)
   val io = IO(new Bundle {
+    val extra = if(l1.ports==2) Some(new ExtraDemand) else None
     val probe = Input(new Probe)
     val accept = Input(Bool())
     val ready = Output(Bool())
@@ -156,12 +185,29 @@ class DataBank(p: Summit) extends Module {
   }
   io.idle := !store && !pending && !init
   when(io.invalidate.valid) { assert(io.idle && !push && !put) }
-  io.stats.load := io.accept && !q.store
+  // The second lookup can take a hit alongside a different hit or miss.
+  // A buffered write to its sector forces retry on the primary path.
+  // Suppress all secondary use on a primary store or precise invalidation.
+  io.extra.foreach { x =>
+    val a = x.probe.addr
+    val tag = a(63,3)
+    val port = first.extra.get
+    port.key := tag
+    val noAlias = !store || buffer.addr(63,3) =/= tag
+    x.ready := lookup && !q.store && x.probe.valid && !x.probe.store && noAlias && port.hit
+    val sub = VecInit("hff".U(64.W),"hffff".U(64.W),"hffffffff".U(64.W),~0.U(64.W))(x.probe.size)
+    x.data := (port.data >> (a(2,0) << 3)) & sub
+    when(x.accepted) { assert(x.ready && !push) }
+  }
+  val extra = io.extra.map(_.accepted).getOrElse(false.B)
+  val primary = io.accept && !q.store
+  io.stats.extra := extra
+  io.stats.load := primary +& extra
   io.stats.store := push
-  io.stats.hit := io.stats.load && !covered
+  io.stats.hit := (primary && !covered) +& extra
   io.stats.fill := refill
   io.stats.l2 := secondHit && refill
-  io.stats.forward := io.stats.load && covered
+  io.stats.forward := primary && covered
   io.stats.full := miss && !fifo.enq.ready
   io.stats.outstanding := fifo.count
   io.stats.stalled := ram.valid && !ram.ready

@@ -339,6 +339,10 @@ object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
     case "piped" => () => new SummitHart(Summit.bringup.copy(fastFp=true))
+    case "read-pair" => () => new Spatial(Summit.twoReads(Summit.eight))
+    case "read-pair-twin" => () => new Spatial(Summit.twoReads(Summit.guardedTwin))
+    case "four-banks" => () => new Spatial(Summit.fourBanks)
+    case "one-record" => () => new Spatial(Summit.oneRecord)
     case "guarded" => () => new SummitSystem(Summit.guarded)
     case "guarded-twin" => () => new Spatial(Summit.guardedTwin)
     case "flight" => () => new SummitSystem(Summit.flight)

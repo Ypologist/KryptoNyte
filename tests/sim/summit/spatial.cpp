@@ -13,7 +13,7 @@ struct Bus {
     CData &ready,&error;
 };
 struct Bank {
-    CData &load,&store,&hit,&fill,&l2,&forward,&full,&outstanding,&stalled;
+    CData &load,&store,&hit,&fill,&l2,&forward,&full,&outstanding,&stalled,&extra;
 };
 struct Commit {
     CData &valid,&mode,&fp,&rd;
@@ -25,7 +25,7 @@ struct Commit {
 #define BUS(p) {d.p##_valid,d.p##_write,d.p##_address,d.p##_data,d.p##_size,d.p##_read,d.p##_ready,d.p##_error}
 #define BANK(i) {d.io_bank_##i##_load,d.io_bank_##i##_store,d.io_bank_##i##_hit,d.io_bank_##i##_fill, \
     d.io_bank_##i##_l2,d.io_bank_##i##_forward,d.io_bank_##i##_full,d.io_bank_##i##_outstanding, \
-    d.io_bank_##i##_stalled}
+    d.io_bank_##i##_stalled,d.io_bank_##i##_extra}
 #define COMMIT(i) {d.io_commits_##i##_valid,d.io_commits_##i##_mode,d.io_commits_##i##_fp, \
     d.io_commits_##i##_rd,d.io_commits_##i##_pc,d.io_commits_##i##_data,d.io_commits_##i##_insn, \
     d.io_commits_##i##_flags,d.io_writes_##i##_valid,d.io_writes_##i##_addr,d.io_writes_##i##_data}
@@ -37,6 +37,12 @@ struct Commit {
 #define TRAP(i) if (d.io_trap_##i##_valid && traps[i]++<traplog) \
     fprintf(stderr,"trap h%d cycle=%lu pc=%lx cause=%lx tval=%lx\n", i,cycles,d.io_trap_##i##_pc, \
         d.io_trap_##i##_cause,d.io_trap_##i##_tval)
+#ifndef BANKS
+#define BANKS 8
+#endif
+#ifndef RECORDS
+#define RECORDS 16
+#endif
 #ifndef THREADS
 #define THREADS 2
 #endif
@@ -77,13 +83,22 @@ int main(int argc,char** argv) try {
     Verilated::threadContextp()->threads(1);
     VSpatial d;
     Bus bus[]={BUS(io_ram_0),BUS(io_ram_1),BUS(io_ram_2),BUS(io_ram_3),
-               BUS(io_ram_4),BUS(io_ram_5),BUS(io_ram_6),BUS(io_ram_7),BUS(io_precise)};
-    Bank bank[]={BANK(0),BANK(1),BANK(2),BANK(3),BANK(4),BANK(5),BANK(6),BANK(7)};
+#if BANKS==8
+               BUS(io_ram_4),BUS(io_ram_5),BUS(io_ram_6),BUS(io_ram_7),
+#endif
+               BUS(io_precise)};
+    Bank bank[]={BANK(0),BANK(1),BANK(2),BANK(3)
+#if BANKS==8
+                 ,BANK(4),BANK(5),BANK(6),BANK(7)
+#endif
+    };
+    static_assert(sizeof(bank)/sizeof(Bank)==BANKS);
+    Word extras=0;
     Commit commit[]={COMMIT(0),COMMIT(1),COMMIT(2),COMMIT(3),COMMIT(4),COMMIT(5),COMMIT(6),COMMIT(7)};
     Word iFills=0,iSplits=0,fpFull=0,fpMixed=0,fp[2]={};
     Word cycles=0,exitval=0,count[2]={},traps[2]={},issued[2]={},mixed=0,combined=0;
     Word hits=0,loads=0,stores=0,forward=0,fill=0,l2=0,conflict=0,full=0,stalls=0;
-    Word request[9]={},stable[9]={},done[2]={},visible=0;
+    Word request[BANKS+1]={},stable[BANKS+1]={},done[2]={},visible=0;
     unsigned maxOutstanding=0,peakL=0,peakS=0;
     d.io_enable=(1<<harts)-1;
     d.io_resetPc_0=0x1000;
@@ -106,11 +121,11 @@ int main(int argc,char** argv) try {
 #if THREADS==2
         FETCH(1)
 #endif
-        for (unsigned j=0;j<9;j++) {
+        for (unsigned j=0;j<=BANKS;j++) {
             auto& p=bus[j];
             if (!p.valid) { check(request[j]==0,"lost backing request"); continue; }
             if (!request[j]) {
-                request[j]=cycles+(j==8?1:latency)+((cycles*17+j*23)%(wait+1));
+                request[j]=cycles+(j==BANKS?1:latency)+((cycles*17+j*23)%(wait+1));
                 stable[j]=p.address;
             }
             check(stable[j]==p.address,"changed stalled backing address");
@@ -121,7 +136,7 @@ int main(int argc,char** argv) try {
                       (!p.write && p.address>=0x1000 && p.address<=0x1028-size));
         }
         d.eval();
-        for (unsigned j=0;j<9;j++) {
+        for (unsigned j=0;j<=BANKS;j++) {
             auto& p=bus[j];
             if (!p.ready) continue;
             check(p.valid && p.address==stable[j],"response ownership");
@@ -130,7 +145,7 @@ int main(int argc,char** argv) try {
             soc.accept(p.address,1u<<p.size,p.write,p.data);
             if (!boot && p.write && p.address==soc.tohost) {
                 visible=soc.load(soc.tohost,8);
-                if (j==8) exitval=visible;
+                if (j==BANKS) exitval=visible;
             }
         }
         iFills+=__builtin_popcount(d.io_icFill);iSplits+=__builtin_popcount(d.io_icSplit);
@@ -151,13 +166,15 @@ int main(int argc,char** argv) try {
         issued[0]+=i0;issued[1]+=i1;mixed+=i0&&i1;combined+=(i0+i1)==8;
         unsigned outstanding=0,ld=0,st=0;
         for (auto& k:bank) {
+            check(k.hit+k.forward==k.load && k.extra<=k.hit && !(k.store && k.load),"read ports");
+            extras+=k.extra;
             ld+=k.load; st+=k.store;forward+=k.forward;hits+=k.hit;fill+=k.fill;l2+=k.l2;
             full+=k.full;outstanding+=k.outstanding;stalls+=k.stalled;
         }
         conflict+=__builtin_popcount(d.io_conflict);
         maxOutstanding=std::max(maxOutstanding,outstanding);
         peakL=std::max(peakL,ld);peakS=std::max(peakS,st);
-        check(ld<=4 && st<=2 && outstanding<=16,"bandwidth cap");
+        check(ld<=4 && st<=2 && outstanding<=RECORDS,"bandwidth cap");
         loads+=ld;stores+=st;
         for (unsigned j=0;j<8;j++) {
             auto& c=commit[j];
@@ -189,6 +206,7 @@ int main(int argc,char** argv) try {
             "contended=%lu stalls=%lu peakLoads=%u peakStores=%u exit=%lx visible=%lx\n",
             cycles,count[0],count[1],issued[0],issued[1],mixed,combined,traps[0],traps[1],
             loads,stores,hits,forward,fill,l2,maxOutstanding,full,conflict,stalls,peakL,peakS,exitval,visible);
+    fprintf(stderr,"secondaryHits=%lu banks=%d records=%d\n",extras,BANKS,RECORDS);
     fprintf(stderr,"icFills=%lu splitCycles=%lu\n",iFills,iSplits);
     fprintf(stderr,"fp=%lu,%lu fpMixed=%lu fpFull=%lu\n",fp[0],fp[1],fpMixed,fpFull);
     d.final();

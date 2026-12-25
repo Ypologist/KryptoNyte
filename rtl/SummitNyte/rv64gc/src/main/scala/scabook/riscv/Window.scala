@@ -368,7 +368,17 @@ class Window(p: Summit) extends Module {
     val rank = countBefore(if(parallel) mask else pop,j)
     val within = rank < commitLimit.U
     val can = olderOk && mask(j) && complete(j)(head) && within
-    val conflict = (0 until j).map { k =>
+    val conflict = if (p.l1d.ports == 2 && j > 0) {
+      val older = (0 until j).map { k =>
+        val same = ((io.data(k).address >> 3) & (p.l1d.banks-1).U) ===
+          ((addr >> 3) & (p.l1d.banks-1).U)
+        val load = if (parallel) prevLoad(k) else loadRet(k)
+        val store = if (parallel) prevStore(k) else storeRet(k)
+        (same && load, store && (same || d.load))
+      }
+      val reads = PopCount(older.map(_._1))
+      older.map(_._2).reduce(_ || _) || Mux(d.load,reads >= 2.U,reads.orR)
+    } else (0 until j).map { k =>
       val other = io.data(k)
       val matchBank = ((other.address >> 3) & (p.l1d.banks-1).U) ===
         ((addr >> 3) & (p.l1d.banks-1).U)
