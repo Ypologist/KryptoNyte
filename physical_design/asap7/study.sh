@@ -52,3 +52,12 @@ fi
 if [[ -n ${CYCLE:-} ]]; then
   run cycle RiscvCycle "$CYCLE"
 fi
+if [[ -n ${DRAIN:-} ]]; then
+  run drain RiscvSpeculative "$DRAIN"
+fi
+if [[ -n ${TRIALS:-} ]]; then
+  for n in cycle1 cycle2; do run "$n" RiscvCycle "$TRIALS/$n"; done
+  for n in drain1 drain2 drain3 drain4 drain5 drain6; do
+    run "$n" RiscvSpeculative "$TRIALS/$n"
+  done
+fi

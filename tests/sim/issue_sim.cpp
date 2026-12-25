@@ -208,6 +208,10 @@ int main(int argc, char** argv) try {
     if (cpu.control_imbalanced && !cpu.control_sameBank)
       throw std::runtime_error("idle issue port with two eligible operations");
 #endif
+#elif defined(REGISTERED_RECOVERY)
+    // Cleanup redirects fetch one cycle after the branch retired. Include
+    // that empty cycle in the retirement-to-retirement bubble count.
+    if (cpu.events_redirect) recovering = cycle - 1;
 #else
     if (cpu.events_redirect) recovering = cycle;
 #endif

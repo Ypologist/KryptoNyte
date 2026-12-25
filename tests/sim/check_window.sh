@@ -6,12 +6,12 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
-  retimed)
+  retimed|drain)
     model=DeepNyte
-    processor=retimed
+    processor=$name
     width=4
-    subdir="/retimed"
-    testTask="testOnly *Retimed*Spec"
+    subdir="/$name"
+    testTask="testOnly *${name^}*Spec"
     ;;
   deep) model=DeepNyte; processor=deepnyte; width=4 ;;
   specu) model=SpecuNyte; processor=specunyte; width=2 ;;
