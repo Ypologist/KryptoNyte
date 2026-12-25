@@ -20,3 +20,8 @@ class PlinkSpec extends WindowChecks(DeepWindow.plink)
 class PlinkPrecisionSpec extends PrivateChecks(DeepWindow.plink)
 class PlinkProductSpec extends ProductPrecisionChecks(DeepWindow.plink)
 class PlinkRowSpec extends ProductRowPrecisionChecks(DeepWindow.plink)
+
+class PqueueSpec extends WindowChecks(DeepWindow.pqueue)
+class PqueuePrecisionSpec extends PrivateChecks(DeepWindow.pqueue)
+class PqueueProductSpec extends ProductPrecisionChecks(DeepWindow.pqueue)
+class PqueueRowSpec extends ProductRowPrecisionChecks(DeepWindow.pqueue)
