@@ -17,12 +17,21 @@ case class Cache(bytes: Int, ways: Int, banks: Int, ports: Int, mshrs: Int, line
   require(bytes % (ways * line * banks) == 0 && isPow2(bytes / ways / line / banks))
   val setsPerBank = bytes / ways / line / banks
 }
+// Independent cuts. Programmers see the same RV64GC instructions.
+case class Stages(assist: Boolean = false, parallelPrefix: Boolean = false,
+                  trainNext: Boolean = false, localPair: Boolean = false)
+object Stages {
+  val direct = Stages()
+  val flight = Stages(assist=true, parallelPrefix=true, trainNext=true)
+  val twoTargets = flight.copy(localPair=true)
+}
 case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: Int = 128,
                   lsq: Int = 96, threads: Int = 1, pipes: Pipes = Pipes(),
                   l1i: Cache = Cache(65536, 4, 4, 1, 8),
                   l1d: Cache = Cache(98304, 6, 8, 1, 16),
                   l2: Cache = Cache(2097152, 8, 8, 1, 32),
-                  iTlb: Int = 16, dTlb: Int = 16, history: Int = 256, checkpoints: Int = 16, blocks: Int = 4, fastFp: Boolean = false, protectedMemory: Boolean = false) {
+                  iTlb: Int = 16, dTlb: Int = 16, history: Int = 256, checkpoints: Int = 16, blocks: Int = 4, fastFp: Boolean = false,
+                  stages: Stages = Stages.direct, protectedMemory: Boolean = false) {
   require(threads == 1 || threads == 2)
   require(Seq(rob, prf, iq, lsq).forall(n => n > 0 && n % threads == 0))
   require(Seq(iTlb, dTlb, history).forall(isPow2(_)) && checkpoints > 0 && blocks > 0)
@@ -37,6 +46,8 @@ object Summit {
   val eight = scale(320)
   val spatial = scale(320, 2)
   val six = eight.copy(fastFp=true)
+  val flight = six.copy(stages=Stages.flight)
+  val paired = flight.copy(stages=Stages.twoTargets)
 }
 
 // Increment is bounded by the ring size. Use a carry bit even for a

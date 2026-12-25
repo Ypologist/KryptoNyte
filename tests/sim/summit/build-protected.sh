@@ -4,7 +4,7 @@ sim=$(cd "$(dirname "$0")" && pwd)
 cd "$sim/../../../rtl/SummitNyte/rv64gc"
 python3 prepare.py
 cfg=${1:-protected}
-case "$cfg" in protected|piped) ;; *) exit 2 ;; esac
+case "$cfg" in protected|piped|flight-hart) ;; *) exit 2 ;; esac
 sbt "runMain scabook.riscv.GenerateSummit $cfg"
 build=$PWD/build/$cfg
 mkdir -p "$build"

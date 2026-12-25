@@ -3,7 +3,7 @@ set -euo pipefail
 sim=$(cd "$(dirname "$0")" && pwd)
 cd "$sim/../../../rtl/SummitNyte/rv64gc"
 cfg=${1:-wide}
-case "$cfg" in small|wide|large|six) ;; *) exit 2 ;; esac
+case "$cfg" in small|wide|large|six|flight|paired) ;; *) exit 2 ;; esac
 python3 prepare.py
 if [[ ${ELABORATE:-1} != 0 ]]; then sbt "runMain scabook.riscv.GenerateSummit $cfg"; fi
 build=$PWD/build/$cfg

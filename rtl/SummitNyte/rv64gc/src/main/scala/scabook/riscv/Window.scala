@@ -344,6 +344,14 @@ class Window(p: Summit) extends Module {
   var prefix: Bool = active && !abort
   var resume: UInt = h.pc
   val bankConflict = Wire(Vec(w,Bool()))
+  // If position j can retire, *every* earlier live position has
+  // retired on this edge. Thus rank and resource use for j can be
+  // computed from live metadata before any response or permission check.
+  // In particular this identity cannot authorize a store by itself.
+  val prevLoad = VecInit(retiring.zipWithIndex.map { case (d,j) => mask(j) && d.load })
+  val prevStore = VecInit(retiring.zipWithIndex.map { case (d,j) => mask(j) && d.store })
+  val pass = Wire(Vec(w,Bool()))
+  val parallel = p.stages.parallelPrefix
   for (j <- 0 until w) {
     val pc = nextPc(j)(head)
     val d = retiring(j)
@@ -354,14 +362,20 @@ class Window(p: Summit) extends Module {
     val mem = d.load || d.store
     val size = d.func(1,0)
     val legal = addr(63,28) === 8.U && !(addr(2,0) & VecInit(0.U,1.U,3.U,7.U)(size)).orR
-    val can = prefix && mask(j) && complete(j)(head) && countBefore(pop,j) < commitLimit.U
+    val olderOk = if(parallel) active && !abort &&
+      pass.take(j).foldLeft(true.B)(_ && _) else prefix
+    val rank = countBefore(if(parallel) mask else pop,j)
+    val within = rank < commitLimit.U
+    val can = olderOk && mask(j) && complete(j)(head) && within
     val conflict = (0 until j).map { k =>
       val other = io.data(k)
       val matchBank = ((other.address >> 3) & (p.l1d.banks-1).U) ===
         ((addr >> 3) & (p.l1d.banks-1).U)
-      memRet(k) && (matchBank || (other.write && d.load))
+      if(parallel) (prevLoad(k) || prevStore(k)) && (matchBank || (prevStore(k) && d.load))
+      else memRet(k) && (matchBank || (other.write && d.load))
     }.foldLeft(false.B)(_ || _)
-    val capacity = Mux(d.store,countBefore(storeRet,j)<ns.U,countBefore(loadRet,j)<nl.U)
+    val capacity = Mux(d.store,countBefore(if(parallel) prevStore else storeRet,j)<ns.U,
+      countBefore(if(parallel) prevLoad else loadRet,j)<nl.U)
     bankConflict(j) := can && mem && (conflict || !capacity)
     // The cache may read ordinary DRAM speculatively, but all externally
     // visible stores and actual load consumption still require the prefix.
@@ -375,6 +389,9 @@ class Window(p: Summit) extends Module {
     port.size := size
     port.data := v
     port.write := d.store && port.valid
+    val served = !mem || (legal && capacity && !conflict && port.ready && !port.error)
+    pass(j) := !mask(j) || (within && complete(j)(head) && served &&
+      !(d.control && pc =/= d.prediction))
     val access = port.valid && port.ready
     val bad = (mem && !legal) || (access && port.error)
     pop(j) := can && !bad && (!mem || access)
@@ -384,7 +401,7 @@ class Window(p: Summit) extends Module {
     loadRet(j) := pop(j) && d.load
     storeRet(j) := pop(j) && d.store
     memRet(j) := loadRet(j) || storeRet(j)
-    prefix = prefix && (!mask(j) || (pop(j) && !miss(j)))
+    if(!parallel) { prefix = prefix && (!mask(j) || (pop(j) && !miss(j))) }
     val raw = port.read
     val load = MuxLookup(d.func,raw)(Seq(
       0.U -> X.sx(raw(7,0)), 1.U -> X.sx(raw(15,0)), 2.U -> X.word(raw),
@@ -414,8 +431,16 @@ class Window(p: Summit) extends Module {
   front.start.valid := start || correct
   front.start.bits := Mux(start,h.pc,resume)
   front.cancel := stop
-  front.train.valid := train.map(_.valid).reduce(_ || _)
-  front.train.bits := PriorityMux(train.map(e => e.valid -> e.bits))
+  val update = train.map(_.valid).reduce(_ || _)
+  val sample = PriorityMux(train.map(e => e.valid -> e.bits))
+  if(p.stages.trainNext) {
+    // Only a retired branch can train, even if a younger branch redirects.
+    front.train.valid := RegNext(update,false.B)
+    front.train.bits := RegEnable(sample,update)
+  } else {
+    front.train.valid := update
+    front.train.bits := sample
+  }
   h.resume := resume
   h.hold := active || start
   // Release for *one* precise instruction after fetch stops, so unsupported
