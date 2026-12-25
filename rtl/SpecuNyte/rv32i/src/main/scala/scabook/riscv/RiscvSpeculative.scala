@@ -50,7 +50,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   require(!fusion || drain, "Call fusion uses D7's terminal prefix and delayed load port")
   require(!solo || (drain && !stream), "Solo qualifies its own row exchange with exclusive ownership")
   require(multiply.isEmpty || drain, "The product follows D7's two execute stages")
-  require(multiply.isEmpty || !(steer || fusion || indexed || solo), "Use separate product, prediction, fusion and SMT controls")
+  require(multiply.isEmpty || !(fusion || indexed || solo), "Keep product, fusion and SMT controls separate")
+  require(multiply.isEmpty || !steer || (paceLoads && !checkpoint && (!relay || tagMatch)),
+    "Only the paced local lanes implement cumulative fetch and tag bypass")
   require(!(multiply.isDefined && turnover) || extraRegisters >= 4 * width,
     "A sustained product exchange needs four spare rows of names")
   require(compound.isEmpty || (laneStages == 4 && turnover && width == 4))
@@ -1671,10 +1673,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       if (relay) {
         val producer = if (tagMatch) read.u else scheduled(i).u
         val validProducer = if (tagMatch) reading else issue(i)
-        val fixed = producer.decoded.op.writes && !producer.decoded.op.c.memRead
+        // A product occupies four execution stages. Its result can use
+        // Relay's data network but never its short integer promise.
+        val fixed = producer.decoded.op.writes && !producer.decoded.op.c.memRead &&
+          (if (localProducts) !isProduct(producer.decoded.op.inst) else true.B)
         relayTags.foreach(_(i) := producer.dest)
         relayValid.foreach(_(i) := validProducer && fixed)
-        announce.get(i) := bit(producer.dest, validProducer && fixed && !cleanup)
+        if (!localProducts) announce.get(i) := bit(producer.dest, validProducer && fixed && !cleanup)
       } else if (!localProducts) {
         announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead &&
           (if (checkpoint) survives else !cleanup))
@@ -1708,7 +1713,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
             bit(u.dest, active(k) && u.decoded.op.writes && !cleanup)
           }
           val alu = bit(x.u.dest, normal && !isMul)
-          laneWake.get(i) := alu | promise(laneStages - 3)
+          // The ALU and an older product may announce two distinct names
+          // together. Check the shared write port at EX1 distance for both.
+          val shortWake = if (tagMatch) bit(read.u.dest, relayValid.get(i) && !cleanup) else alu
+          laneWake.get(i) := shortWake | promise(laneStages - 3)
           announce.get(i) := alu | promise(laneStages - 2)
           val late = tags.last.u.decoded.op
           val value = WireDefault(0.U.asTypeOf(new Result))
@@ -2151,7 +2159,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         assert(woken(i) === Mux(retain(location(atWb(i), i)), expected, 0.U))
       }
     } else {
-      val due = if (relay) {
+      val due = if (relay && !localProducts) {
         val stages = if (tagMatch) 2 else 3
         (1 to stages).foldLeft(announce.get.asUInt) { (mask, _) =>
           RegNext(Mux(cleanup, 0.U, mask), 0.U)

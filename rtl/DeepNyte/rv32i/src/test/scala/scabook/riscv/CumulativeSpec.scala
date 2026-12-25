@@ -1,0 +1,17 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+class PstackSpec extends WindowChecks(DeepWindow.pstack)
+class PstackPrecisionSpec extends PrivateChecks(DeepWindow.pstack)
+class PstackProductSpec extends ProductPrecisionChecks(DeepWindow.pstack)
+class PstackRowSpec extends ProductRowPrecisionChecks(DeepWindow.pstack)
+
+class PaheadSpec extends WindowChecks(DeepWindow.pahead)
+class PaheadPrecisionSpec extends PrivateChecks(DeepWindow.pahead)
+class PaheadProductSpec extends ProductPrecisionChecks(DeepWindow.pahead)
+class PaheadRowSpec extends ProductRowPrecisionChecks(DeepWindow.pahead)
+
+class PtagSpec extends WindowChecks(DeepWindow.ptag)
+class PtagPrecisionSpec extends PrivateChecks(DeepWindow.ptag)
+class PtagProductSpec extends ProductPrecisionChecks(DeepWindow.ptag)
+class PtagRowSpec extends ProductRowPrecisionChecks(DeepWindow.ptag)
