@@ -483,9 +483,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // The real ordered transaction always wins, even on a blocked port.
   // Keep valid, write enables, handshake and fault ownership at retirement.
   val peekData = if (probeLoads) Some(Wire(new Result)) else None
-  val queueRead = if (privateLoads) Some(Wire(new Result)) else None
-  val portOp = if (privateLoads) Mux(privateRead.get, queueRead.get, mem)
-    else if (probeLoads) Mux(preview.get, peekData.get, mem) else mem
+  val portOp = if (probeLoads) Mux(preview.get, peekData.get, mem) else mem
   val readData = Access(io.mem, request.asUInt.orR && !forwarded, portOp, io.byteWindow)
   val miss = Wire(lanesOf(Bool()))
   val conflict = Wire(lanesOf(Bool()))
@@ -1840,11 +1838,16 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val size = inst(13, 12)
     val aligned = !Mux(size(1), addr(1,0).orR, size(0) && addr(0))
     val local = addr(31,22) === "h200".U && addr(21,0) <= "h3ffffc".U
-    val load = queueRead.get
-    load := 0.U.asTypeOf(new Result)
-    load.load := true.B
-    load.inst := inst
-    load.data := addr
+    // Steer the RAM address only. Do not put arbitration in series
+    // with alignment, extension, mask generation or store data.
+    val offset = Mux(io.byteWindow, 0.U, addr(1,0))
+    val rawRead = io.mem.rdata >> (offset << 3)
+    def extend(raw: UInt): UInt = {
+      val sx = !inst(14)
+      MuxLookup(size, raw)(Seq(
+        0.U -> Cat(Fill(24, sx && raw(7)), raw(7,0)),
+        1.U -> Cat(Fill(16, sx && raw(15)), raw(15,0))))
+    }
 
     // The ROB is the backing queue. Four associative recent-store records
     // (one per execution bank) cache a resolved address and data together.
@@ -1882,11 +1885,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       val full = sizeSt === 2.U || (sizeSt === 1.U && size <= 1.U && addrSt(1) === addr(1)) ||
         (size === 0.U && addrSt(1,0) === addr(1,0))
       val raw = word >> ((addr(1,0) - addrSt(1,0)) << 3)
-      val sx = !inst(14)
-      val ext = MuxLookup(size, raw)(Seq(
-        0.U -> Cat(Fill(24, sx && raw(7)), raw(7,0)),
-        1.U -> Cat(Fill(16, sx && raw(15)), raw(15,0))))
-      (safe && !sameWord, safe && sameWord && full, ext)
+      (safe && !sameWord, safe && sameWord && full, extend(raw))
     } else (false.B, false.B, 0.U(32.W))
 
     // The sideband is an opportunistic read of the SAME single port. A
@@ -1897,7 +1896,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       !cleanup && !halted && permitPrivate.get
     privateRead.get := eligible && (clear || disjoint || cover) && !request.asUInt.orR
     val success = privateRead.get && io.mem.ready && !io.mem.error
-    val value = Mux(cover, bytes, readData)
+    when(privateRead.get) {
+      io.mem.addr := Mux(io.byteWindow, addr, addr & "hfffffffc".U)
+    }
+    val value = Mux(cover, bytes, extend(rawRead))
     val resolved = RegNext(Mux(success, select, 0.U), 0.U(width.W))
     val names = bit(destination, success && destination.orR)
     when(privateRead.get) {
@@ -2083,7 +2085,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       Mux(local.orR, Mux1H(local, bank.map(_.value)), readData)
     } else Mux(forwarded, Mux1H(request, bank.map(_.value)), readData)
     val enables = woken.toSeq :+ RegNext(loads, 0.U(phys.W))
-    val returned = if (privateLoads) Mux(privateRead.get, rapid.get._4, loadValue)
+    // On a denied/private miss neither write mask is live. An ordered
+    // transfer and an accepted early read can never contend for this port.
+    val returned = if (privateLoads) Mux(request.asUInt.orR, loadValue, rapid.get._4)
       else fp.map(port => Mux(port.valid, port.result, loadValue)).getOrElse(loadValue)
     val data = results.map(_.data).toSeq :+ RegNext(returned)
     // Unresolved promises are canceled by cleanup. Check the exact mask
