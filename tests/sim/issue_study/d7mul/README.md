@@ -139,3 +139,65 @@ compiled load/store-inclusive kernel. In products.csv, grant_span
 includes the first and last product grant. retirement_span includes
 the first and last kernel retirement. The full-program cycles field
 includes setup and termination.
+
+## Repeat the four local multiplier cuts
+
+Read the [engineering record](../../../../physical_design/asap7/MUL4.md).
+Keep the earlier `OUT`, `ASAP7_OUT`, `Z`, `PD`, `LEF` and `ASAP7_LIB` values,
+including the complete shared and control results. Execute from this revision
+of KryptoNyte so the same timing parser and reference checker serve all
+three trials. Use fresh, absolute, external paths without spaces. The loop
+creates three detached worktrees. The final timing-only query runs after
+the unrestricted reports. It selects paths starting in the last arithmetic
+registers and ending in the common result family.
+
+```bash
+set -eo pipefail
+export LC_ALL=C
+trialroot="$OUT/local"
+sharedmap="$ASAP7_OUT/d7mul"
+mkdir -p "$trialroot" "$OUT/raw-temp"
+revs=(aa6699964959ac08c24865fa37fe0a84922ba4a1
+      eb386c07a3a8d9c5cbc10506317e0a84e5b0fec9
+      c9488ea5469f5752d6294b95fa6b102c9da3268c)
+for i in 1 2 3
+do
+  d="$trialroot/$i"
+  mkdir -p "$d"
+  git worktree add --detach "$d/src" "${revs[i-1]}"
+  (
+    cd "$d/src"
+    export KRYPTONYTE_REPO_ROOT="$PWD" PYTHONPATH="$PWD/tests/riscof"
+    bash tests/sim/check_window.sh mul4
+    cp tests/sim/build/mul4_sim "$d/sim"
+    export ASAP7_OUT="$d/mapped"
+    "$PD/map.sh" mul4 RiscvSpeculative rtl/DeepNyte/rv32i/generated/mul4
+    "$PD/sta.sh" "$ASAP7_OUT/mul4"
+    python3 "$PD/budget.py" "$ASAP7_OUT/mul4" "$d/budgets"
+    python3 "$Z/products.py" "$d/sim" "$OUT/check" "$d/products" --units 4
+    python3 "$Z/compare_lanes.py" "$OUT" "$d/z" "$d/sim" "$OUT/check" \
+      --tmp "$OUT/raw-temp" --select fir dsp coremark dhrystone
+  )
+done
+d="$trialroot/3"
+(cd "$d/budgets" && design="$d/mapped/mul4" sta -threads 2 -no_init -exit "$Z/product_path.tcl")
+python3 "$Z/compare_lanes.py" "$OUT" "$d/z" "$d/sim" "$OUT/check" \
+  --tmp "$OUT/raw-temp" --resume --jobs 4
+python3 "$Z/lane_report.py" "$OUT" "$OUT/products" "$sharedmap" \
+  "$ASAP7_LIB" "$LEF" "$OUT/comparison" --trials "$trialroot"/{1,2,3} --chosen 3
+```
+
+For each pilot or full comparison the simulator runs on the existing
+Zmmul code image. Compare the complete retirement digest, count and
+signature against the independently checked shared execution. FIR
+and archived DSP additionally compare individual Spike retirements.
+Keep the versioned simulation executable alongside its receipts. A resume
+requires that same executable. The script removes disposable raw copies
+after comparing them, leaving the reference stream and small examples.
+
+The report checks the exact generated manifests, the timing constraints,
+three pilot sets and three sets of six diagnostics. See `time.csv` for each
+program's absolute time, speedup and break-even period. `totals.csv`
+excludes both FIR diagnostics and the archived DSP pair. `timing.csv`
+and `stages.csv` retain endpoints and per-family budgets. The pilot
+and arithmetic comparisons are in `pilots.csv` and `micro.csv`.

@@ -98,3 +98,5 @@ class PrefixRowSpec extends RowPrecisionChecks(DeepWindow.prefix)
 class PrefixReturnSpec extends ReturnChecks(DeepWindow.prefix)
 
 class D7mulSpec extends WindowChecks(DeepWindow.d7mul)
+
+class Mul4Spec extends WindowChecks(DeepWindow.mul4)

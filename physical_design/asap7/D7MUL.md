@@ -73,7 +73,8 @@ placement, clock-tree and routed interconnect.
 | Flops | 22,917 | 23,117 |
 | Cell area (µm²) | 19,778.339 | 20,568.764 |
 | Longest register path (ps) | 656.5394 | 1,497.0916 |
-| Reciprocal (MHz) | 1,522.904 | 667.962 |
+| Register reciprocal (MHz) | 1,523.138 | 667.962 |
+| All-path reciprocal (MHz) | 1,522.904 | 667.962 |
 | Overall limit (ps) | 656.6404 | 1,497.0916 |
 | Input to register (ps) | 562.9098 | 561.4579 |
 | Register to output (ps) | 656.6404 | 1,047.6251 |

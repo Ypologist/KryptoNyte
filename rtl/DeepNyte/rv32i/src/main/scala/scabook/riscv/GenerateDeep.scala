@@ -38,14 +38,23 @@ object DeepWindow {
     unit.io.mulOp := fn
     unit.io.result
   })
+  val mul4 = config.copy(retimed = true, drain = true, laneStages = LaneMultiplier.stages,
+    multiply = Some { (a, b, fn) =>
+      val unit = Module(new LaneMultiplier)
+      unit.io.a := a
+      unit.io.b := b
+      unit.io.fn := fn
+      unit.io.result
+    })
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul").contains(args.head)),
-    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix or d7mul")
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul or mul4")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("mul4")) DeepWindow.mul4
     else if (args.contains("d7mul")) DeepWindow.d7mul
     else if (args.contains("credit")) DeepWindow.credit
     else if (args.contains("names72")) DeepWindow.names72

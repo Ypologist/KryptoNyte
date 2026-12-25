@@ -7,7 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Directed architectural and timing checks for the four-wide D7mul window. */
-class D7mulPrecisionSpec extends AnyFlatSpec {
+class D7mulPrecisionSpec extends ProductPrecisionChecks(DeepWindow.d7mul)
+class Mul4PrecisionSpec extends ProductPrecisionChecks(DeepWindow.mul4)
+
+abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
+  private val local = config.localProducts
+  private val units = if (local) 4 else 1
   private val base = 0x80000000L
   private val stop = 0x00100073L // ebreak: precise terminal trap
   private val illegal = 0xffffffffL
@@ -33,8 +38,8 @@ class D7mulPrecisionSpec extends AnyFlatSpec {
       (((u >> 11) & 1L) << 7) | 0x63L) & 0xffffffffL
   }
 
-  it should "execute one product per cycle and preserve precise D7 retirement" in {
-    simulate(new RiscvSpeculative(DeepWindow.d7mul)) { dut =>
+  it should s"support $units products per cycle and preserve precise D7 retirement" in {
+    simulate(new RiscvSpeculative(config)) { dut =>
       final case class Run(
         writes: Vector[(Int, Long)], retired: Vector[Int], requests: Vector[(Long, Long, Long)],
         issueCycles: Vector[(Int, Int)], requestCycles: Vector[Int], redirects: Vector[Int],
@@ -102,7 +107,7 @@ class D7mulPrecisionSpec extends AnyFlatSpec {
             if (program.lift(pcIndex).exists(inst => ((inst >> 25) & 0x7fL) == 1L && (inst & 0x407fL) == 0x33L))
               mulGrants += 1
           }
-          assert(mulGrants <= 1, s"more than one integer multiply grant in cycle $cycle")
+          assert(mulGrants <= units, s"more than $units integer multiply grant in cycle $cycle")
           val redirect = high(ev.redirect)
 
           var gap = false
@@ -187,21 +192,75 @@ class D7mulPrecisionSpec extends AnyFlatSpec {
         assert(got.retired == (0 until 4).toVector)
       }
 
+      if (local) {
+        // Producer and consumer occupy different banks. Read on the WB
+        // edge, before the next-cycle PRF contents are available.
+        val p = Seq(addi(1, 0, 6), addi(2, 0, 7), r(1, 2, 1, 0, 3),
+          addi(4, 3, 1), r(1, 3, 3, 0, 5), addi(6, 5, 1), sw(6), stop)
+        val got = run(p, delay = 5)
+        val grants = got.issueCycles.map { case (c, i) => i -> c }.toMap
+        assert(grants(3) == grants(2) + config.laneStages + 1)
+        assert(grants(4) == grants(3))
+        assert(grants(5) == grants(4) + config.laneStages + 1)
+        assert(got.writes.takeRight(4) == Vector(3 -> 42L, 4 -> 43L, 5 -> 1764L, 6 -> 1765L))
+        assert(got.requests == Vector((0L, 15L, 1765L)))
+
+        // For the same bank an ordinary operation two issue edges after
+        // a four-stage product would need the same completion port.
+        val block = Vector.tabulate(48) { g =>
+          Vector.tabulate(4) { i =>
+            val d = 1 + ((4*g + i) % 24)
+            if (g % 4 < 2) r(1, 0, 0, 0, d) else addi(d, 0, 17 + i)
+          }
+        }.flatten
+        val mixed = run(block :+ stop)
+        assert(mixed.retired == block.indices.toVector)
+        assert(mixed.writes == block.indices.toVector.map { i =>
+          (1 + i % 24) -> (if ((i / 4) % 4 < 2) 0L else 17L + i % 4)
+        })
+        val returns = mixed.issueCycles.filter(_._2 < block.size).map { case (cycle, index) =>
+          (index % 4, cycle + (if (index / 4 % 4 < 2) config.laneStages else 2))
+        }
+        assert(returns.size == block.size && returns.distinct.size == returns.size)
+      }
+
       // A younger product must really occupy EX at the redirect edge.
       // Reuse x6 immediately on the corrected path and consume that value.
       locally {
+        // Local units drain an independent suffix before the late branch.
+        // Make that suffix wake with the branch to force real overlap.
+        val source = if (local) 3 else 1
         val p = Seq(addi(1, 0, 6), addi(2, 0, 7), r(1, 2, 1, 0, 3), beq(3, 3, 29 * 4)) ++
-          Vector.fill(27)(r(1, 2, 1, 0, 6)) ++
+          Vector.fill(27)(r(1, 2, source, 0, 6)) ++
           Seq(sw(6), addi(6, 0, 5), r(1, 1, 6, 0, 7), stop)
         val got = run(p)
         assert(got.redirects == Vector(32))
         val kill = got.redirectCycles.head
         assert(got.issueCycles.exists { case (c, i) =>
-          i >= 4 && i < 31 && (kill - c == 2 || kill - c == 3)
+          i >= 4 && i < 31 && kill - c >= 2 && kill - c <= (if (local) config.laneStages + 1 else 3)
         })
         assert(got.retired == Vector(0, 1, 2, 3, 32, 33))
         assert(got.writes.takeRight(2) == Vector(6 -> 5L, 7 -> 30L))
         assert(got.requests.isEmpty)
+      }
+
+      // Rotate the function *within each bank* on consecutive grants.
+      // Distinct high/low results make a one-cycle tag slip observable.
+      if (local) {
+        val count = 128
+        def fn(i: Int): Int = ((i / 4) + i) % 4
+        val expected = Vector(381L, 0L, 0xffffff81L, 0xffffff7eL)
+        val p = Seq(addi(1, 0, -127), addi(2, 0, -3), addi(3, 0, 0), addi(4, 0, 0)) ++
+          Vector.tabulate(count)(i => r(1, 2, 1, fn(i), 5 + (i % 16))) ++ Seq(stop)
+        val got = run(p)
+        assert(got.retired == (0 until 4 + count).toVector)
+        assert(got.writes.drop(4) == Vector.tabulate(count)(i => (5 + (i % 16)) -> expected(fn(i))))
+        for (lane <- 0 until 4) {
+          val grants = got.issueCycles.collect {
+            case (c, i) if i >= 4 && i < 4 + count && i % 4 == lane => (c, fn(i - 4))
+          }
+          assert(grants.zip(grants.drop(1)).exists { case ((t, f), (u, g)) => u == t + 1 && f != g })
+        }
       }
 
       // Wrap the ROB and reuse destination names while the unit stays full.
@@ -215,11 +274,15 @@ class D7mulPrecisionSpec extends AnyFlatSpec {
         assert(got.writes.drop(4) == (Vector.tabulate(count)(i => (5 + (i % 16)) -> 42L) :+ (21 -> 43L)))
         val cycles = got.issueCycles.collect { case (c, i) if i >= 4 && i < 4 + count => c }
         val indices = got.issueCycles.collect { case (_, i) if i >= 4 && i < 4 + count => i }
-        // The first four all wait for the same two producers. Each bank
-        // wins once before any bank can take a second product.
+        // The initial four wait on the same two producers. The shared
+        // control rotates through the banks. The local units grant together.
         assert(indices.take(4) == Vector(4, 5, 6, 7))
         assert(indices.sorted == (4 until 4 + count).toVector)
-        assert(cycles.size == count && cycles.last - cycles.head == count - 1)
+        assert(cycles.size == count)
+        if (local) {
+          val full = cycles.groupBy(identity).collect { case (t, grants) if grants.size == 4 => t }
+          assert(full.size >= 32)
+        } else assert(cycles.last - cycles.head == count - 1)
       }
     }
   }
