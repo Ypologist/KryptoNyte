@@ -23,8 +23,11 @@ v=tests/sim/summit
 out="$p/build/probes"
 bash "$v/build-wide.sh" flight
 bash "$v/build-wide.sh" paired
+bash "$v/build-wide.sh" split
 f="$p/build/flight/VSummitSystem"
 g="$p/build/paired/VSummitSystem"
+s="$p/build/split/VSummitSystem"
+python3 "$v/lookahead.py" "$out/lookahead" "$g" "$s"
 python3 "$v/regression.py" --sim "$f" --out "$out/flight"
 python3 "$v/stress.py" "$out/stress" "$f" "$g"
 python3 "$v/recurrence.py" "$out/rec" "$f" "$g"
@@ -62,6 +65,7 @@ this guide are proposed development revisions. The textbook pin is unchanged.
 | build-wide.sh | small, wide, large | 160, 320, 640 positions and one serialized FP path |
 | build-wide.sh | six | Six tagged FP arithmetic resources at 320 positions |
 | build-wide.sh | flight, paired | Retimed assist, parallel prefix, delayed training, optional second prediction |
+| build-wide.sh | split | Paired with an elastic prediction cut and a checked 64-entry packet-successor table |
 | build-spatial.sh | hierarchy | Eight slots, one context, sector caches |
 | build-spatial.sh | spatial, twin | Two four-wide slices, shared data banks, three fast FP paths per slice on Twin |
 
