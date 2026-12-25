@@ -9,7 +9,8 @@ import chisel3.util._
   */
 case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   deep: Boolean = false, unified: Boolean = false, early: Boolean = false,
-                  balanced: Boolean = false) {
+                  balanced: Boolean = false, retimed: Boolean = false) {
+  require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
   require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
   require(!(unified || early) || width == 2, "Issue/recovery controls use the two-wide window")
   require(isPow2(width) && width >= 2 && width <= 4)
@@ -110,8 +111,11 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   // possible heads so a successful pop need not cause a bubble. A delayed
   // done bit authorizes exactly the data sampled alongside it. Current
   // live bits exclude any prefix which has already retired.
+  // A successful pop is the exact selector for the next pair of snapshots.
+  // A redirect empties the window, so neither candidate can retire then.
+  val pop = Wire(Bool())
   val (bank, done) = if (deep) {
-    val advanced = RegNext(head) =/= head
+    val advanced = if (retimed) RegNext(pop, false.B) else RegNext(head) =/= head
     val next = head + 1.U
     val rowsRead = lanes.map { i =>
       val here = RegNext(completion(i)(head))
@@ -189,11 +193,20 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     when(write) { nextMap(r.rd) := b.dest }
     val portLoad = write && r.load && !b.forwarded
     retiringLoads(i) := bit(b.dest, portLoad)
-    when(portLoad) { prf(b.dest) := readData }
+    if (!retimed) { when(portLoad) { prf(b.dest) := readData } }
     // An EX-corrected row already ends at the branch. Allow that row
     // to pop normally without initiating a second redirect at commit.
-    prefix = prefix && (!active(i) || (accept(i) && (early.B || !b.miss)))
-    seenMemory = seenMemory || request(i)
+    if (retimed) {
+      // Local stop conditions are independent of the grant to every
+      // older lane. An earlier memory slot counts even when blocked.
+      // In that case the older stop already excludes this entire suffix.
+      val serviced = !r.memory || (!seenMemory && (b.forwarded || (io.mem.ready && !io.mem.error)))
+      prefix = prefix && (!active(i) || (done(i) && !except && !b.miss && serviced))
+      seenMemory = seenMemory || (active(i) && r.memory)
+    } else {
+      prefix = prefix && (!active(i) || (accept(i) && (early.B || !b.miss)))
+      seenMemory = seenMemory || request(i)
+    }
   }
   // Pack a partially retired row for the common Chapter 19 trace interface.
   val first = PriorityEncoder(bits(active))
@@ -201,7 +214,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     io.retire(i) := records(first + i.U)
     io.retire(i).valid := (first +& i.U) < width.U && records(first + i.U).valid
   }
-  val pop = count =/= 0.U && prefix
+  pop := count =/= 0.U && prefix
   val commitRedirect = !early.B && miss.asUInt.orR
   val fullFlush = commitRedirect || fault.asUInt.orR
   val repair = WireDefault(false.B)
@@ -239,7 +252,19 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val dispatchMask = RegInit(0.U(width.W))
   val blockedRob = dispatchMask.orR && count === rows.U
   val push = dispatchMask.orR && !blockedRob && !flush
-  val freeCount = PopCount(free)
+  // A committed writer releases exactly one old name, including
+  // same-packet WAWs. Count writers instead of reducing the 64-bit map
+  // on the front-end enable path. Check against both maps every cycle.
+  val returned = PopCount(lanes.map(i => accept(i) && bank(i).result.rd =/= 0.U))
+  val freeCount = if (retimed) {
+    val capacity = phys - 32
+    val credits = RegInit(capacity.U(log2Ceil(capacity + 1).W))
+    val requested = PopCount(lanes.map(i => dMask(i) && d(i).op.writes))
+    val taken = Mux(!blockedRob && credits >= width.U && !halted, requested, 0.U)
+    credits := Mux(fullFlush, capacity.U, credits + returned - taken)
+    assert(credits === PopCount(free) && returned === PopCount(released))
+    credits
+  } else PopCount(free)
   val blockedPrf = dMask.orR && freeCount < width.U
   val advance = !blockedRob && !blockedPrf && !halted
   // Four serial priority encoders put physical allocation on the critical
@@ -388,7 +413,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     put.row := tail
     put.origin.foreach(_ := i.U)
     put.precedingStore := previous
-    previous = Mux(insert && dispatch(i).decoded.op.c.memWrite, slot(tail, i), previous)
+    val candidate = if (retimed) dispatchMask(i) else insert
+    previous = Mux(candidate && dispatch(i).decoded.op.c.memWrite, slot(tail, i), previous)
     when(insert) {
       queue(tail) := put
       srcA(tail) := put.u.a
@@ -455,7 +481,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val a = RegEnable(prf(read.u.a), reading)
     val b = RegEnable(prf(read.u.b), reading)
     val executing = RegNext(reading && retain(location(read, i)), false.B)
-    val result = Scalar.execute(x.u.decoded.op, a, b, io.byteWindow)
+    val result = Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed)
     if (balanced) {
       // Form the inclusive circular prefix in register read. Retirement
       // can remove its oldest row at the edge, but cannot pass this op.
@@ -508,12 +534,13 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     assert((pending(i) & ~live(i)) === 0.U && (complete(i) & ~live(i)) === 0.U)
     assert((finished & ~live(i)) === 0.U)
   }
-  lastStore := previous
+  if (retimed) { when(push) { lastStore := previous } } else { lastStore := previous }
 
   // ROB-resident load/store queue. Two safe sources: the store holding
   // the external port or an earlier store completing in the same row.
   // Both require the nearest older store tag, identical start address
   // and full coverage. All other loads wait for ordered port service.
+  val writeData = if (retimed) Some(Wire(lanesOf(UInt(32.W)))) else None
   val portTag = Mux1H(request, lanes.map(i => slot(head, i)))
   for (i <- lanes) {
     val w = atWb(i)
@@ -522,11 +549,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       wbLive(j) && results(j).store && results(j).cause === Cause.none &&
         atWb(j).row === w.row && w.precedingStore === location(atWb(j), j)
     }
-    val port = io.mem.valid && mem.store && w.precedingStore === portTag
-    val source = Mux1H(port +: same, mem +: (0 until i).map(j => results(j)))
-    val hit = r.load && (port +: same).reduce(_ || _) &&
-      source.data === r.data && source.inst(13, 12) >= r.inst(13, 12)
-    val store = source.storeData
+    val (hit, store) = if (retimed) {
+      // Compare each candidate in parallel with arbitration. The late
+      // port grant qualifies a match, never a second address comparison.
+      val ports = lanes.map(j => request(j) && bank(j).result.store &&
+        w.precedingStore === slot(head, j))
+      val sources = bank.map(_.result) ++ (0 until i).map(j => results(j))
+      val matches = (ports ++ same).zip(sources).map { case (eligible, source) =>
+        eligible && source.data === r.data && source.inst(13, 12) >= r.inst(13, 12)
+      }
+      when(wbLive(i) && r.load) { assert(PopCount(matches) <= 1.U) }
+      (r.load && matches.reduce(_ || _), Mux1H(matches, sources.map(_.storeData)))
+    } else {
+      val port = io.mem.valid && mem.store && w.precedingStore === portTag
+      val source = Mux1H(port +: same, mem +: (0 until i).map(j => results(j)))
+      val matches = (port +: same).reduce(_ || _) &&
+        source.data === r.data && source.inst(13, 12) >= r.inst(13, 12)
+      (r.load && matches, source.storeData)
+    }
     val signed = !r.inst(14)
     val extract = MuxLookup(r.inst(13, 12), store)(Seq(
       0.U -> Cat(Fill(24, signed && store(7)), store(7, 0)),
@@ -546,8 +586,24 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     } else {
       when(wbLive(i)) { completion(i)(w.row) := entry }
     }
-    when(write) { prf(w.u.dest) := entry.value }
+    if (retimed) writeData.get(i) := entry.value
+    else { when(write) { prf(w.u.dest) := entry.value } }
     woken(i) := bit(w.u.dest, write)
+  }
+  if (retimed) {
+    // Wake at WB, grant in the following cycle, read one cycle later.
+    // The physical write at the grant edge is visible to that read.
+    // Capture a retiring external load independently: it can commit
+    // before a younger redirect or fault on the same edge.
+    val masks = woken.toSeq :+ retiringLoads.reduce(_ | _)
+    val values = writeData.get.toSeq :+ readData
+    val enables = masks.map(m => RegNext(m, 0.U(phys.W)))
+    val data = values.map(v => RegNext(v))
+    for (q <- 1 until phys) {
+      val writers = enables.map(_(q))
+      assert(PopCount(writers) <= 1.U)
+      when(writers.reduce(_ || _)) { prf(q) := Mux1H(writers, data) }
+    }
   }
   val wake = woken.reduce(_ | _) | retiringLoads.reduce(_ | _)
   busy := Mux(fullFlush, 0.U, (busy & ~wake) | allocated)
@@ -661,7 +717,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val writing = lanes.map(i => advance && !flush && dMask(i) && d(i).op.writes)
   events.allocated := (if (deep) PopCount(writing) else PopCount(allocated))
   assert(PopCount(allocated) === PopCount(writing))
-  events.freed := PopCount(released)
+  events.freed := (if (retimed) returned else PopCount(released))
   io.issued := PopCount(issue)
   io.block := MuxCase(Block.full, Seq(
     (halted || fault.asUInt.orR) -> Block.stop, redirect -> Block.redirect,

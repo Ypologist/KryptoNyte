@@ -2,3 +2,5 @@
 package scabook.riscv
 
 class DeepSpec extends WindowChecks(DeepWindow.config)
+
+class RetimedSpec extends WindowChecks(DeepWindow.config.copy(retimed = true))

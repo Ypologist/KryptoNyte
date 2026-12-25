@@ -43,3 +43,6 @@ for n in unified early combined; do run "$n" RiscvSpeculative "$CTRL61/$n"; done
 if [[ -n ${BALANCED:-} ]]; then
   run balanced RiscvSpeculative "$BALANCED"
 fi
+if [[ -n ${RETIMED:-} ]]; then
+  run retimed RiscvSpeculative "$RETIMED"
+fi

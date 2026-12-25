@@ -10,11 +10,12 @@ if len(manifest) != 22 or set(manifest) != set(baseline):
     raise ValueError("Run the complete width study before the reorder comparison")
 
 config = sys.argv[1]
-width = {"specu": 2, "unified": 2, "early": 2, "combined": 2, "balanced": 2, "pair32": 2, "quad32": 4, "quad64": 4, "deep": 4}[config]
+width = {"specu": 2, "unified": 2, "early": 2, "combined": 2, "balanced": 2, "pair32": 2, "quad32": 4, "quad64": 4, "deep": 4, "retimed": 4}[config]
 # The timing-only variant must reproduce every counter and retirement digest.
-reference = json.loads((out / "combined.json").read_text()) if config == "balanced" else None
+control = {"balanced": "combined", "retimed": "deep"}.get(config)
+reference = json.loads((out / f"{control}.json").read_text()) if control else None
 if reference is not None and reference.keys() != manifest.keys():
-    raise ValueError("An exact 22-image combined baseline is required for balanced")
+    raise ValueError(f"An exact 22-image {control} baseline is required for {config}")
 results = {}
 with ThreadPoolExecutor(max_workers=int(os.environ.get("JOBS", 4))) as pool:
     jobs = {pool.submit(run, name, width, config + "_sim"): name
@@ -33,7 +34,7 @@ with ThreadPoolExecutor(max_workers=int(os.environ.get("JOBS", 4))) as pool:
         if reference is not None and row != reference[name]:
             keys = row.keys() | reference[name].keys()
             changed = sorted(k for k in keys if row.get(k) != reference[name].get(k))
-            raise ValueError(f"{name} disagrees with combined on {changed}")
+            raise ValueError(f"{name} disagrees with {control} on {changed}")
         results[name] = row
         print(name, row["cycles"], row["retired"], row["bypass"], row["trace"][:12], flush=True)
 if not any(row["bypass"] for row in results.values()):
