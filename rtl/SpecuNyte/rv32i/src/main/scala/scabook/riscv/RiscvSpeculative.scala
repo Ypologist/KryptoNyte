@@ -200,7 +200,27 @@ object ReturnHint {
   }
 }
 
-class RiscvSpeculative(val p: Window = Window()) extends Module {
+/** A D7 context exports register reads, not a private copy of the ALUs.
+  * Only one context per lane can be reading. Its local tag and valid
+  * pipeline steer the result back, including across another hart's flush.
+  */
+class SharedWindowPort extends Bundle {
+  val fetchRequest = Output(Bool())
+  val fetchGrant = Input(Bool())
+  val commitRequest = Output(Bool())
+  val commitGrant = Input(Bool())
+  val ready = Output(Vec(4, Bool()))
+  val grant = Input(Vec(4, Bool()))
+  val reading = Output(Vec(4, Bool()))
+  val operands = Output(Vec(4, new Operands))
+  val result = Input(Vec(4, new Result))
+}
+
+class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extends Module {
+  require(!shared || (p.drain && !p.stream && !p.indexed && !p.fusion),
+    "SimulNyte shares the D7 integer lanes with per-context retirement grants")
+  override def desiredName = if (shared) "D7Context" else "RiscvSpeculative"
+  val link = if (shared) Some(IO(new SharedWindowPort)) else None
   import p._
   val io = IO(new CoreIO(width))
   // An optional, nonbinding peek at side-effect-free private scratch RAM.
@@ -370,6 +390,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       valid
     }
   } else lanes.map(i => live(i)(head))
+  // Consume the prepared prefix only when this context owns retirement.
+  // The pipeline keeps filling and waking independently of that decision.
+  link.foreach(_.commitRequest := !cleanup && !halted &&
+    lanes.map(i => active(i) && done(i)).reduce(_ || _))
+  def admitted(eligible: Bool): Bool =
+    link.map(port => eligible && port.commitGrant).getOrElse(eligible)
   val sampledDone = if (drain) Some(lanes.map(i => RegNext(complete(i)(sampleRow), false.B))) else None
   val request = Wire(lanesOf(Bool()))
   val mem = Mux1H(request, bank.map(_.result))
@@ -392,7 +418,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   for (i <- lanes) {
     val b = bank(i)
     val r = b.result
-    val candidate = if (drain) active(i) && done(i) else prefix && active(i) && done(i)
+    val candidate = if (drain) admitted(active(i) && done(i)) else prefix && active(i) && done(i)
     val except = r.cause =/= Cause.none
     val portFree = if (drain) true.B else !seenMemory
     // Count a second completed memory operation behind this port user,
@@ -857,7 +883,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     // saturating successors in place instead of reading the table
     // through four 64:1 muxes and broadcasting the result back.
     val train = lanes.map { i =>
-      val enable = active(i) && done(i) && trainable.get(i)
+      val enable = admitted(active(i) && done(i)) && trainable.get(i)
       assert(enable === (accept(i) && records(i).inst(6, 0) === RiscvOpcodes.BRANCH))
       enable
     }
@@ -925,12 +951,19 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     fetchNext := decodeNext
     keepFetch := sequential
   }
+  // An unavailable fetch port inserts a bubble only at the input.
+  // The predicted target of the previous packet takes priority even
+  // when another hart is fetching. Suppressed sequential words are dead.
+  link.foreach(_.fetchRequest := advance && !flush && sequential)
   when(advance) {
-    // Leave the original cores' next-PC expression inside this enable.
-    // A named wire here changes the generated control RTL.
-    pc := (if (blockStudy) fetchNext else decodeNext)
+    if (shared) {
+      val sequentialPc = Mux(link.get.fetchGrant, pc + (4 * width).U, pc)
+      pc := Mux(sequential, sequentialPc, Mux1H(predict, target))
+    } else {
+      pc := (if (blockStudy) fetchNext else decodeNext)
+    }
     if (drain) {
-      fMask := Fill(width, if (blockStudy) keepFetch else sequential)
+      fMask := Fill(width, link.map(_.fetchGrant).getOrElse(if (blockStudy) keepFetch else sequential))
       dMask := fMask & fetchMask.asUInt
     } else {
       fMask := fetchMask.asUInt
@@ -1237,10 +1270,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     }
     for (i <- lanes) {
       val one = select(ready(i))
-      issue(i) := ready(i).orR && !(if (checkpoint) flush else cleanup)
+      if (shared) {
+        val eligible = ready(i).orR && !cleanup
+        link.get.ready(i) := eligible
+        issue(i) := link.get.grant(i)
+      } else issue(i) := ready(i).orR && !(if (checkpoint) flush else cleanup)
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       skipped(i) := issue(i) && one =/= select(pending(i))
-      granted(i) := (if (checkpoint) Mux(repair, 0.U, one) else one)
+      // Losing arbitration must never dequeue an instruction.
+      granted(i) := link.map(port => Mux(port.grant(i), one, 0.U)).getOrElse(if (checkpoint) Mux(repair, 0.U, one) else one)
       when(issue(i)) {
         assert(PopCount(one) === 1.U && scheduled(i).row === oldest(ready(i), head))
       }
@@ -1317,8 +1355,14 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     val read = if (drain) RegNext(scheduled(i)) else RegEnable(scheduled(i), issue(i))
     val reading = RegNext(issue(i), false.B)
     val x = RegEnable(read, reading)
-    val a = if (relay) operand(read.u.a, reading) else RegEnable(prf(read.u.a), reading)
-    val b = if (relay) operand(read.u.b, reading) else RegEnable(prf(read.u.b), reading)
+    link.foreach { port =>
+      port.reading(i) := reading
+      port.operands(i).op := read.u.decoded.op
+      port.operands(i).a := prf(read.u.a)
+      port.operands(i).b := prf(read.u.b)
+    }
+    val a = if (shared) 0.U else if (relay) operand(read.u.a, reading) else RegEnable(prf(read.u.a), reading)
+    val b = if (shared) 0.U else if (relay) operand(read.u.b, reading) else RegEnable(prf(read.u.b), reading)
     val executing = RegNext(reading && retain(location(read, i)), false.B)
     // Carry the schedule tag through both arithmetic halves. A stale
     // partial result cannot survive recovery and target a reused ROB row.
@@ -1338,10 +1382,16 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
         announce.get(i) := bit(x.u.dest, executing && op.writes && !op.c.memRead &&
           (if (checkpoint) survives else !cleanup))
       }
-      val partial = RegNext(SlicedExecute.start(op, a, b))
-      val atFinish = RegNext(x)
-      val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
-      (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
+      if (shared) {
+        val atFinish = RegNext(x)
+        val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
+        (atFinish, valid, link.get.result(i))
+      } else {
+        val partial = RegNext(SlicedExecute.start(op, a, b))
+        val atFinish = RegNext(x)
+        val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
+        (atFinish, valid, SlicedExecute.finish(partial, io.byteWindow))
+      }
     } else (x, executing, Scalar.execute(x.u.decoded.op, a, b, io.byteWindow, parallel = retimed))
     if (balanced) {
       // Form the inclusive circular prefix in register read. Retirement
