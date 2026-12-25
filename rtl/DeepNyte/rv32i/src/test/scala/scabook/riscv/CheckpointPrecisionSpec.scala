@@ -7,9 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Directed black-box checks for checkpointed partial rollback behind a stalled load. */
-class CheckpointPrecisionSpec extends AnyFlatSpec {
+class CheckpointPrecisionSpec extends RecoveryChecks(DeepWindow.checkpoint)
+class PrefixPrecisionSpec extends RecoveryChecks(DeepWindow.prefix)
+
+abstract class RecoveryChecks(config: Window) extends AnyFlatSpec {
   it should "repair a younger redirect while preserving precise load and branch recovery" in {
-    simulate(new RiscvSpeculative(DeepWindow.checkpoint)) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val base = 0x80000000L
       val stop = 0x00100073L

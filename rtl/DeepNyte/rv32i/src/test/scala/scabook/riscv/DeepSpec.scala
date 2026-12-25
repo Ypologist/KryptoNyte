@@ -92,3 +92,7 @@ class CoupledConfigSpec extends org.scalatest.flatspec.AnyFlatSpec {
 class CheckpointSpec extends WindowChecks(DeepWindow.checkpoint)
 class CheckpointRowSpec extends RowPrecisionChecks(DeepWindow.checkpoint)
 class CheckpointReturnSpec extends ReturnChecks(DeepWindow.checkpoint)
+
+class PrefixSpec extends WindowChecks(DeepWindow.prefix)
+class PrefixRowSpec extends RowPrecisionChecks(DeepWindow.prefix)
+class PrefixReturnSpec extends ReturnChecks(DeepWindow.prefix)

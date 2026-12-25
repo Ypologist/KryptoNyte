@@ -16,16 +16,16 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep|retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint)
+  deep|retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE"
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     if [[ $name != deep ]]; then rtl+="/$name"; fi
-    if [[ $name == checkpoint || $name == drain || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == ras || $name == stack || $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == checkpoint || $name == prefix || $name == drain || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == ras || $name == stack || $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
     if [[ $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
-    if [[ $name == checkpoint ]]; then flags+=" -DD7_CHECKPOINT -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
+    if [[ $name == checkpoint || $name == prefix ]]; then flags+=" -DD7_CHECKPOINT -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
     if [[ $name == stack ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY"; fi
     if [[ $name == ras ]]; then flags+=" -DD7_BTB -DD7_RAS"; fi
     if [[ $name == btb || $name == btbif ]]; then flags+=" -DD7_BTB"; fi
