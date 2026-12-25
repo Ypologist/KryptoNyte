@@ -40,7 +40,7 @@ class IdExBundle(val xlen: Int = 32) extends Bundle {
   val isJalr      = Bool()
   val isLui       = Bool()
   val isAuipc     = Bool()
-  val isMul       = Bool()
+  val isMul       = Bool() // Select the split multiplier. One-step products use the ordinary ALU path.
   val predTaken   = Bool()
   val predTarget  = UInt(xlen.W)
   val predHistory = UInt(8.W)
@@ -357,7 +357,7 @@ class RiscvPipelined(
     id_ex.isJalr      := (f.opcode === RiscvOpcodes.JALR)
     id_ex.isLui       := (f.opcode === RiscvOpcodes.LUI)
     id_ex.isAuipc     := (f.opcode === RiscvOpcodes.AUIPC)
-    id_ex.isMul       := enableZmmul.B && f.isMul && (f.opcode === RiscvOpcodes.OP)
+    id_ex.isMul       := mulStage2.isDefined.B && f.isMul && (f.opcode === RiscvOpcodes.OP)
     id_ex.predTaken   := if_id.predTaken
     id_ex.predTarget  := if_id.predTarget
     id_ex.predHistory := if_id.predHistory

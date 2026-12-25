@@ -16,7 +16,7 @@ case "$width" in
     flags="-DISSUE_WIDTH=$lanes -DSPECULATIVE"
     rtl="$sim/../../rtl/QuadReorderNyte/rv32i/generated/$name"
     ;;
-  deep|retimed|drain|d7mul|mul4|mulflow|flow64|pair64|muladd)
+  deep|retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|muladd|flow64|pair64)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
@@ -24,7 +24,13 @@ case "$width" in
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated"
     if [[ $name == pair64 || $name == muladd ]]; then flags+=" -DPRODUCT_PAIR"; fi
     if [[ $name != deep ]]; then rtl+="/$name"; fi
-    if [[ $name == drain || $name == d7mul || $name == mul4 || $name == mulflow || $name == flow64 || $name == pair64 || $name == muladd ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == checkpoint || $name == prefix || $name == drain || $name == d7mul || $name == mul4 || $name == mulflow || $name == flow64 || $name == pair64 || $name == muladd || $name == stream || $name == sustained || $name == btb || $name == btbif || $name == ras || $name == stack || $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag || $name == indexed || $name == fusion || $name == fusion2 ]]; then flags+=" -DREGISTERED_RECOVERY"; fi
+    if [[ $name == ahead || $name == relay || $name == tandem || $name == tagwatch || $name == scout || $name == coupled || $name == tag ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
+    if [[ $name == checkpoint || $name == prefix ]]; then flags+=" -DD7_CHECKPOINT -DD7_BTB -DD7_RAS -DD7_STACK_ONLY -DD7_AHEAD"; fi
+    if [[ $name == stack ]]; then flags+=" -DD7_BTB -DD7_RAS -DD7_STACK_ONLY"; fi
+    if [[ $name == ras ]]; then flags+=" -DD7_BTB -DD7_RAS"; fi
+    if [[ $name == btb || $name == btbif ]]; then flags+=" -DD7_BTB"; fi
+    if [[ $name == fusion || $name == fusion2 ]]; then flags+=" -DD7_FUSION"; fi
     ;;
   specu|unified|early|combined|balanced)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
@@ -52,6 +58,27 @@ case "$width" in
 esac
 obj="$sim/build/${name}_obj"
 mkdir -p "$obj"
+if [[ $name == tandem || $name == tagwatch || $name == scout || $name == coupled ]]; then
+  taps=(watchFront watchPush watchWrite watchPop watchReady)
+  if [[ $name == scout || $name == coupled ]]; then
+    taps+=(loadNames_watchLoad)
+    flags+=" -DD7_PROBE"
+  fi
+  {
+    echo '`verilator_config'
+    for tap in "${taps[@]}"; do
+      printf 'public_flat -module "RiscvSpeculative" -var "%s"\n' "$tap"
+    done
+  } > "$obj/block.vlt"
+  opt+=("$obj/block.vlt")
+  flags+=" -DD7_BLOCKS"
+fi
+if [[ $name == indexed ]]; then
+  # A single internal observation, with no changes to the mapped port list.
+  printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "indexedRetired"' > "$obj/indexed.vlt"
+  opt+=("$obj/indexed.vlt")
+  flags+=" -DD7_INDEXED"
+fi
 verilator --cc --build -j 4 "${opt[@]}" --top-module "$top" --prefix VScalar -I"$rtl" \
   --Mdir "$obj" "$rtl/$top.sv" -CFLAGS "-std=c++17 $flags" \
   --exe "$sim/issue_sim.cpp" "$sim/elf_loader.cpp" "$sim/memory.cpp"

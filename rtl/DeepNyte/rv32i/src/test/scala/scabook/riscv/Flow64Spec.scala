@@ -2,5 +2,5 @@
 package scabook.riscv
 
 class Flow64Spec extends WindowChecks(DeepWindow.flow64)
-class Flow64RowSpec extends RowPrecisionChecks(DeepWindow.flow64)
+class Flow64RowSpec extends ProductRowPrecisionChecks(DeepWindow.flow64)
 class Flow64PrecisionSpec extends ProductPrecisionChecks(DeepWindow.flow64)
