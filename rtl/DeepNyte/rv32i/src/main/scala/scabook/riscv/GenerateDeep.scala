@@ -46,14 +46,18 @@ object DeepWindow {
       unit.io.fn := fn
       unit.io.result
     })
+  // Arithmetic and bypass are identical to mul4. A guaranteed exchange
+  // covers a full ROB together with the rename and delayed-release groups.
+  val mulflow = mul4.copy(stream = true, turnover = true, extraRegisters = 16)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4").contains(args.head)),
-    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul or mul4")
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled, tandem, checkpoint, prefix, d7mul, mul4 or mulflow")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
+    else if (args.contains("mulflow")) DeepWindow.mulflow
     else if (args.contains("mul4")) DeepWindow.mul4
     else if (args.contains("d7mul")) DeepWindow.d7mul
     else if (args.contains("credit")) DeepWindow.credit

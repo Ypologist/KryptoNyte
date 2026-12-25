@@ -201,3 +201,65 @@ program's absolute time, speedup and break-even period. `totals.csv`
 excludes both FIR diagnostics and the archived DSP pair. `timing.csv`
 and `stages.csv` retain endpoints and per-family budgets. The pilot
 and arithmetic comparisons are in `pilots.csv` and `micro.csv`.
+
+## Repeat the row exchange
+
+Follow the [turnover record](../../../../physical_design/asap7/MULFLOW.md).
+Use the same Bash session as above. Run these commands from this checkout,
+with the completed local C at `$trialroot/3` and shared products in `$OUT`.
+Preserve the shared executable at `$S/d7mul_sim`. A focused pass writes
+`pilot.csv` and the resume verifies its receipts before running the rest.
+
+```bash
+set -eo pipefail
+C="$trialroot/3"
+F="$OUT/flow"
+mkdir -p "$F"
+product_trial() (
+  core="$1"
+  d="$2"
+  export KRYPTONYTE_REPO_ROOT="$PWD" PYTHONPATH="$PWD/tests/riscof"
+  export ASAP7_OUT="$d/mapped" LC_ALL=C
+  bash tests/sim/check_window.sh "$core"
+  cp "$S/${core}_sim" "$d/sim"
+  "$PD/map.sh" "$core" RiscvSpeculative "$rtl/generated/$core"
+  "$PD/sta.sh" "$ASAP7_OUT/$core"
+  python3 "$PD/budget.py" "$ASAP7_OUT/$core" "$d/budgets"
+  python3 "$Z/products.py" "$d/sim" "$OUT/check" "$d/products" --units 4
+  python3 "$Z/compare_lanes.py" "$OUT" "$d/z" "$d/sim" "$OUT/check" \
+    --tmp "$OUT/raw-temp" --select fir dsp coremark dhrystone
+  python3 "$Z/compare_lanes.py" "$OUT" "$d/z" "$d/sim" "$OUT/check" \
+    --tmp "$OUT/raw-temp" --jobs 4 --resume
+)
+product_trial mulflow "$F"
+c++ -O3 -std=c++17 -Wall -Wextra "$Z/pairs.cpp" -o "$F/pairs"
+python3 "$Z/pairs.py" "$F/pairs" "$OUT" "$C/products" "$F/pairs.csv"
+cadence_cases=(--case one "$OUT/products" "$OUT" "$S/d7mul_sim"
+               --case four "$C/products" "$C/z" "$C/sim"
+               --case flow "$F/products" "$F/z" "$F/sim")
+report_cases=(--case mul4 "$C" --case mulflow "$F")
+python3 "$Z/cadence.py" "$F/cadence" "${cadence_cases[@]}"
+python3 "$Z/flow_report.py" "$ASAP7_LIB" "$LEF" "$F/pairs.csv" "$F/comparison" \
+  "${report_cases[@]}"
+```
+
+`cadence.csv` records five bins, the inclusive interval and the longest
+run of four for each event. In straight-line code use only the kernel
+PCs. On the compiled FIR count every grant during the retirement
+interval, including discarded work. If the small FIR execution trace
+was not kept, the script reruns only that image and checks its digest.
+`time.csv` contains absolute times under both clock assumptions,
+retirement bins, images, digests and eligible pairs. `totals.csv`
+counts 21 programs per optimization. `micro.csv` keeps the six
+diagnostics separate. `stages.csv` contains per-family stage delays
+for every mapped register.
+
+`pairs.cpp` follows the last architectural writer of each nonzero
+register. For each ADD use its closest reaching low MUL, if any.
+Report distance one with consecutive PCs separately from distance two,
+three to four and more distant producers. Count two reaching products
+once. `distinct_other` removes a double use of the product and writes
+to x0. `destructive` counts eligible ADDs that replace their MUL result.
+`sites` counts executed producer PCs, once per image and interval.
+These are retirement-stream opportunities. They do not test row
+alignment, speculative readiness or the availability of the next bank.

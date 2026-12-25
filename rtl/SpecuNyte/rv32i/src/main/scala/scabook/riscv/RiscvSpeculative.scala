@@ -43,6 +43,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   require(!solo || (drain && !stream), "Solo qualifies its own row exchange with exclusive ownership")
   require(multiply.isEmpty || drain, "The product follows D7's two execute stages")
   require(multiply.isEmpty || !(steer || fusion || indexed || solo), "Use separate product, prediction, fusion and SMT controls")
+  require(!(multiply.isDefined && turnover) || extraRegisters >= 4 * width,
+    "A sustained product exchange needs four spare rows of names")
   require(laneStages == 0 || (laneStages >= 3 && multiply.nonEmpty && drain))
   val localProducts = laneStages > 0
   val sharedProduct = if (localProducts) None else multiply
