@@ -73,6 +73,9 @@ int main(int argc, char** argv) try {
 #endif
 #ifdef D7_LSU
       execution << " primary secondary ordered_store rob_block";
+#ifdef D7_TWO_LOADS
+      execution << " address_parts data_parts";
+#endif
 #endif
 #ifdef PRODUCT_WINDOW_TRACE
       execution << " rob_block prf_block free_names cleanup awake eligible banks joined linked";
@@ -469,6 +472,21 @@ int main(int argc, char** argv) try {
 #endif
                 << ' ' << (transfer && cpu.io_mem_mask != 0)
                 << ' ' << unsigned(cpu.events_blockedRob);
+#ifdef D7_TWO_LOADS
+      // Sample RR, one clock after a partial store grant. Cleanup can
+      // still discard the instruction before either half is collected.
+      const auto *root = cpu.rootp;
+      unsigned addrParts = 0, dataParts = 0;
+      for (auto part : {root->RiscvSpeculative__DOT__read_fragment,
+                        root->RiscvSpeculative__DOT__read_1_fragment,
+                        root->RiscvSpeculative__DOT__read_2_fragment,
+                        root->RiscvSpeculative__DOT__read_3_fragment}) {
+        if (part == 3) throw std::runtime_error("both halves on a fragment grant");
+        addrParts += part == 1;
+        dataParts += part == 2;
+      }
+      execution << ' ' << addrParts << ' ' << dataParts;
+#endif
 #endif
 #ifdef PRODUCT_WINDOW_TRACE
       observeWindow(execution, cpu);

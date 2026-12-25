@@ -84,7 +84,10 @@ if [[ $name == rapid || $name == swift || $name == pstack || $name == pahead || 
   opt+=("$obj/ram.vlt")
   flags+=" -DD7_LSU"
 fi
-if [[ $name == pburst || $name == pslice || $name == ptwin ]]; then flags+=" -DD7_TWO_LOADS"; fi
+if [[ $name == pburst || $name == pslice || $name == ptwin ]]; then
+  printf '%s\n' 'public_flat -module "RiscvSpeculative" -var "read*fragment"' >> "$obj/ram.vlt"
+  flags+=" -DD7_TWO_LOADS"
+fi
 if [[ $name == indexed ]]; then
   # A single internal observation, with no changes to the mapped port list.
   printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "indexedRetired"' > "$obj/indexed.vlt"
