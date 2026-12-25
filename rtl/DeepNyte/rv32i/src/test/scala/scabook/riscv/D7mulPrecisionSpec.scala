@@ -43,7 +43,7 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
       final case class Run(
         writes: Vector[(Int, Long)], retired: Vector[Int], requests: Vector[(Long, Long, Long)],
         issueCycles: Vector[(Int, Int)], requestCycles: Vector[Int], redirects: Vector[Int],
-        redirectCycles: Vector[Int], trapPc: Long, trapCause: Long
+        redirectCycles: Vector[Int], trapPc: Long, trapCause: Long, linked: Int, committed: Int
       )
 
       def run(program: Seq[Long], delay: Int = 0, loadData: Long = 0L,
@@ -60,6 +60,8 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
         val issueCycles = ArrayBuffer.empty[(Int, Int)]
         val redirects = ArrayBuffer.empty[Int]
         val redirectCycles = ArrayBuffer.empty[Int]
+        var linked = 0
+        var committed = 0
         var requestWait = delay
         var pending = Option.empty[(Long, Long, Long)]
         var cycle = 0
@@ -99,6 +101,8 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
           }
 
           val ev = dut.events
+          ev.pairGrant.foreach(v => linked += value(v).toInt)
+          ev.pairRetire.foreach(v => committed += value(v).toInt)
           val mask = value(ev.issueMask).toInt
           var mulGrants = 0
           for (lane <- 0 until 4 if (mask & (1 << lane)) != 0) {
@@ -128,7 +132,55 @@ abstract class ProductPrecisionChecks(config: Window) extends AnyFlatSpec {
         }
         io.halted.expect(true.B)
         Run(writes.toVector, retired.toVector, requests.toVector, issueCycles.toVector, requestCycles.toVector,
-          redirects.toVector, redirectCycles.toVector, value(io.trap.pc), value(io.trap.cause))
+          redirects.toVector, redirectCycles.toVector, value(io.trap.pc), value(io.trap.cause), linked, committed)
+      }
+
+      if (config.compound.nonEmpty) {
+        def mul(d: Int, a: Int, b: Int) = r(1, b, a, 0, d)
+        def add(d: Int, a: Int, b: Int) = r(0, b, a, 0, d)
+        val setup = Seq(addi(1, 0, -2), addi(2, 0, 7), addi(3, 0, 17), addi(4, 0, 0))
+        // Four independent writes are still visible. Both operand orders
+        // work and the same-name ADD replaces only the second committed map.
+        val pair = Seq(mul(5, 1, 2), add(5, 5, 3), mul(6, 1, 2), add(7, 3, 6))
+        // The speculation past a short EBREAK keeps both follower banks
+        // occupied with ready traffic. It must never be displaced.
+        val short = setup ++ pair ++ Seq(add(8, 5, 7), sw(8))
+        val busy = run(short :+ stop, delay = 7)
+        assert(busy.committed == 0 && busy.requests == Vector((0L, 15L, 6L)))
+        // Keep the next packets dependent on x8 so both banks really
+        // are idle on the producer edge. Observe both original results.
+        val padded = short ++ Seq.fill(32)(addi(0, 8, 0))
+        val got = run(padded :+ stop, delay = 7)
+        assert(got.writes.drop(4) == Vector(5 -> 0xfffffff2L, 5 -> 3L, 6 -> 0xfffffff2L,
+          7 -> 3L, 8 -> 6L))
+        assert(got.requests == Vector((0L, 15L, 6L)) && got.retired == padded.indices.toVector)
+        assert(got.committed == 2, s"expected two compounds, saw $got")
+        val grant = got.issueCycles.map { case (c, i) => i -> c }.toMap
+        assert(grant(4) == grant(5) && grant(6) == grant(7))
+
+        // A packet boundary, a double use, a high product or a discarded
+        // destination leaves the operations separate.
+        val separate = run(setup.take(3) ++ Seq(mul(5, 1, 2), add(6, 5, 3),
+          mul(7, 1, 2), add(8, 7, 7), addi(0, 0, 0),
+          r(1, 2, 1, 1, 9), add(10, 9, 3), mul(0, 1, 2), add(11, 0, 2), stop))
+        assert(separate.committed == 0 && separate.writes.takeRight(3) ==
+          Vector(9 -> 0xffffffffL, 10 -> 16L, 11 -> 7L))
+
+        // An unavailable third source cannot hold up MUL. The original
+        // ADD waits for the load. An older fault kills even a completed pair.
+        val wait = run(setup ++ Seq(lw(9), mul(5, 1, 2), add(7, 9, 5), stop),
+          delay = 22, loadData = 20)
+        assert(wait.committed == 0 && wait.writes.last == (7 -> 6L))
+        val g = wait.issueCycles.map { case (c, i) => i -> c }.toMap
+        assert(g(5) < wait.requestCycles.head && g(6) > wait.requestCycles.head)
+        val fault = run(Seq(lw(9), mul(5, 0, 0), add(7, 0, 5), sw(7), stop),
+          delay = 20, errorRequest = 0)
+        assert(fault.linked > 0 && fault.committed == 0 && fault.retired.isEmpty)
+        assert(fault.trapPc == base && fault.trapCause == 5L && fault.requests.size == 1)
+        val squash = run(Seq(beq(0, 0, 16), mul(5, 0, 0), add(7, 0, 5), sw(7),
+          addi(5, 0, 11), addi(7, 5, 1), stop))
+        assert(squash.linked > 0 && squash.committed == 0 && squash.requests.isEmpty)
+        assert(squash.writes == Vector(5 -> 11L, 7 -> 12L))
       }
 
       // compute all four RV32M multiply variants with precise signedness

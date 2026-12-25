@@ -11,12 +11,14 @@ object LaneMultiplier {
 /** One product per clock, from registered operands to the lane's existing WB register.
   * The lane owns the valid bits and the speculative destination. Only data move here.
   */
-class LaneMultiplier extends Module {
+class LaneMultiplier(withAdd: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val a = Input(UInt(32.W))
     val b = Input(UInt(32.W))
     val fn = Input(UInt(2.W)) // RV32 funct3[1:0] for MUL/MULH/MULHSU/MULHU
     val result = Output(UInt(32.W))
+    val addend = if (withAdd) Some(Input(UInt(32.W))) else None
+    val sum = if (withAdd) Some(Output(UInt(32.W))) else None
   })
 
   // Start with an unsigned product. For each negative signed operand
@@ -67,4 +69,23 @@ class LaneMultiplier extends Module {
     Mux(carry, chunks1(i), chunks0(i)(7, 0))
   }).asUInt
   io.result := Mux(high, product(63, 32), product(31, 0))
+
+  // Optional integer compound. Retain the producer result above. Share
+  // the entire reduction tree through the first part of M3. The second
+  // result needs only the low 32 bits of (carry + sum + addend).
+  if (withAdd) {
+    val third = Cat(0.U(32.W), ShiftRegister(io.addend.get, 2))
+    val pair = reduce(last :+ third)
+    val a = pair.head(31, 0).asTypeOf(Vec(4, UInt(8.W)))
+    val b = pair.last(31, 0).asTypeOf(Vec(4, UInt(8.W)))
+    val sum0 = RegNext(VecInit((0 until 4).map(i => a(i) +& b(i))))
+    val sum1 = RegNext(VecInit((0 until 4).map(i => ~((~a(i)) + (~b(i))))))
+    val pass = RegNext(VecInit((0 until 4).map(i => (a(i) | b(i)).andR)))
+    io.sum.get := VecInit((0 until 4).map { i =>
+      val carry = (0 until i).map { j =>
+        ((j + 1) until i).foldLeft(sum0(j)(8))((c, k) => c && pass(k))
+      }.foldLeft(false.B)(_ || _)
+      Mux(carry, sum1(i), sum0(i)(7, 0))
+    }).asUInt
+  }
 }
