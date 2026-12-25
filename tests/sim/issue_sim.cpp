@@ -56,7 +56,11 @@ int main(int argc, char** argv) try {
       execution.open(argv[i]);
       if (!execution) throw std::runtime_error("cannot open execution log");
 #ifdef SPECULATIVE
-      execution << "cycle rows pending issue_mask issue_pcs allocated freed bypass mem forwarded redirect retire_pcs\n";
+      execution << "cycle rows pending issue_mask issue_pcs allocated freed bypass mem forwarded redirect retire_pcs";
+#ifdef D7_AHEAD
+      execution << " fetch_pc parked reused";
+#endif
+      execution << '\n';
 #else
       execution << "cycle entries head issue_tag issue_pc bypass_older mem commit_pc\n";
 #endif
@@ -140,6 +144,9 @@ int main(int argc, char** argv) try {
   uint64_t recovering = 0, recoveryBubbles = 0, recoveries = 0, allocations = 0, releases = 0;
 #endif
 #ifdef D7_BTB
+#ifdef D7_AHEAD
+  uint64_t parkedCycles = 0, correctFetch = 0, wrongFetch = 0, branchLanes[5]{};
+#endif
   uint64_t indirects = 0, targetHits = 0, wrongTargets = 0, indirectMiss = 0, branchMiss = 0;
   uint64_t returns = 0, returnHits = 0, returnWrong = 0;
   uint32_t previousOp = 0;
@@ -217,6 +224,26 @@ int main(int argc, char** argv) try {
     peakIssue = std::max(peakIssue, uint64_t(cpu.io_issued));
     predictedTaken += cpu.events_predictedTaken;
 #ifdef D7_BTB
+#ifdef D7_AHEAD
+    if (cpu.events_earlyUsed && !(cpu.events_earlyParked && cpu.events_redirect))
+      throw std::runtime_error("unvalidated early fetch");
+    parkedCycles += cpu.events_earlyParked;
+    correctFetch += cpu.events_earlyUsed;
+    wrongFetch += cpu.events_redirect && cpu.events_earlyParked && !cpu.events_earlyUsed;
+    if (bench) {
+      // Instruction images are immutable during this study. Count
+      // control transfers granted together, including wrong-path work.
+      const uint32_t pcs[]{cpu.events_issuePc_0, cpu.events_issuePc_1,
+                           cpu.events_issuePc_2, cpu.events_issuePc_3};
+      unsigned ncontrol = 0;
+      for (unsigned i = 0; i < 4; i++) {
+        if (!(cpu.events_issueMask & (1u << i))) continue;
+        const auto opcode = read32(pcs[i]) & 127;
+        ncontrol += opcode == 99 || opcode == 103 || opcode == 111;
+      }
+      ++branchLanes[ncontrol];
+    }
+#endif
     // With registered recovery the last retiree on the preceding edge
     // identifies the branch. No younger lane can retire with a miss.
     if (cpu.events_redirect) {
@@ -279,6 +306,10 @@ int main(int argc, char** argv) try {
       for (const auto& slot : slots)
         if (slot.valid) execution << std::hex << slot.pc << ',';
       if (!slots[0].valid) execution << '-';
+#ifdef D7_AHEAD
+      execution << ' ' << std::hex << cpu.io_fetchPc << std::dec << ' '
+                << unsigned(cpu.events_earlyParked) << ' ' << unsigned(cpu.events_earlyUsed);
+#endif
       execution << '\n';
     }
 #endif
@@ -417,6 +448,11 @@ int main(int argc, char** argv) try {
 #endif
 #endif
 #ifdef D7_BTB
+#ifdef D7_AHEAD
+      out << "parked=" << parkedCycles << " earlyUsed=" << correctFetch
+          << " earlyWrong=" << wrongFetch << ' ';
+      for (unsigned i = 0; i < 5; ++i) out << "controlIssue" << i << '=' << branchLanes[i] << ' ';
+#endif
       if (wrongTargets > targetHits || targetHits + rasHit > indirects ||
           rasWrong > rasHit || returnHits + rasHit > returns ||
           indirectMiss != indirects - targetHits + wrongTargets - rasHit + rasWrong ||

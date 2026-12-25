@@ -13,9 +13,10 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   drain: Boolean = false, fusion: Boolean = false, splitTarget: Boolean = false,
                   indexed: Boolean = false, stream: Boolean = false,
                   turnover: Boolean = false, btbEntries: Int = 0,
-                  classifyInFetch: Boolean = false, returnDepth: Int = 0) {
+                  classifyInFetch: Boolean = false, returnDepth: Int = 0, steer: Boolean = false) {
   require(returnDepth == 0 || (turnover && returnDepth >= 2 && returnDepth <= 32))
   val stackOnly = returnDepth > 0 && btbEntries == 0
+  require(!steer || stackOnly, "Isolate early fetch on the D7 return-stack control")
   require(!classifyInFetch || btbEntries > 0)
   require(btbEntries == 0 || (turnover && isPow2(btbEntries) && btbEntries >= 4 &&
     btbEntries <= 1024), "Use a power-of-two JALR table on the sustained D7 control")
@@ -125,6 +126,8 @@ class Events(p: Window) extends Bundle {
   val redirect = Bool()
   val predictedTaken = UInt(3.W)
   // Attribute hits at acceptance. A stale target counts in both totals.
+  val earlyParked = if (p.steer) Some(Bool()) else None
+  val earlyUsed = if (p.steer) Some(Bool()) else None
   val rasHit = if (p.returnDepth > 0) Some(Bool()) else None
   val rasWrong = if (p.returnDepth > 0) Some(Bool()) else None
   val btbHit = if (p.btbEntries > 0) Some(Bool()) else None
@@ -538,6 +541,15 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   val permitted = !blockedRob && !blockedPrf && !halted
   val advance = running.getOrElse(permitted)
   if (drain) assert(advance === permitted)
+
+  // A WB correction is a fetch hint, never authority to commit. Choose
+  // one port and hold the address at the instruction port. The first
+  // such hint can be younger than a delayed redirect or fault. Keep
+  // draining the original window with no new instructions from this PC.
+  val wbCorrection = if (steer) Some(Wire(lanesOf(Bool()))) else None
+  val destinations = if (steer) Some(Wire(lanesOf(UInt(32.W)))) else None
+  val parked = if (steer) RegInit(false.B) else false.B
+  val sampleFetch = if (steer) advance || parked else advance
   // Four serial priority encoders put physical allocation on the critical
   // path. DeepNyte reserves four candidates before the map lookup. Parallel
   // prefix scans find the first two set bits from either end of the list.
@@ -616,7 +628,7 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
   } else None
   val useStack = stack.map { case (_, history) =>
     lanes.map { i =>
-      val ret = RegEnable(ReturnHint.canonical(io.fetch(i).inst) && !io.fetch(i).error, advance)
+      val ret = RegEnable(ReturnHint.canonical(io.fetch(i).inst) && !io.fetch(i).error, sampleFetch)
       ret && history.valid(0)
     }
   }
@@ -725,8 +737,8 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       for (k <- 0 until 4) {
         val a = left(8*k+7, 8*k)
         val b = right(8*k+7, 8*k)
-        val zero = RegEnable(a +& b, advance)
-        val one = RegEnable((Cat(a, true.B) +& Cat(b, true.B))(9, 1), advance)
+        val zero = RegEnable(a +& b, sampleFetch)
+        val one = RegEnable((Cat(a, true.B) +& Cat(b, true.B))(9, 1), sampleFetch)
         val chosen = Mux(carry, one, zero)
         pieces(k) := chosen(7, 0)
         carry = chosen(8)
@@ -764,10 +776,12 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       counters(idx) := Mux(r.taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
     }
     val decoded = Scalar.decode(fPc(i), fWord(i))
-    when(advance) {
+    when(sampleFetch) {
       fPc(i) := addr
       fWord(i) := io.fetch(i)
       fTaken(i) := (if (drain) direction else predict(i))
+    }
+    when(advance) {
       d(i).op := decoded
       d(i).predicted := (if (drain) predict(i) else fTaken(i))
     }
@@ -807,6 +821,43 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
     fMask := 0.U
     dMask := 0.U
     dispatchMask := 0.U
+  }
+
+  if (steer) {
+    // The lowest numbered requesting lane wins this *hint* arbitration.
+    // Retirement still chooses the unique oldest correction. On a mismatch
+    // its PC takes the normal cold path. An older trap never admits a word.
+    val select = PriorityEncoderOH(wbCorrection.get.asUInt)
+    val launch = select.orR && !parked
+    val reuse = commitRedirect && parked && pc === recoveryPc
+    events.earlyParked.get := parked
+    events.earlyUsed.get := reuse
+    when(launch && !flush) {
+      pc := Mux1H(select, destinations.get)
+      fMask := 0.U
+      parked := true.B
+    }
+    when(parked) {
+      assert(!fMask.orR && !predict.asUInt.orR)
+      when(!flush) {
+        pc := pc
+        fMask := 0.U
+      }
+    }
+    when(flush) { parked := false.B }
+    // Resample the four words and direction counters on cleanup. They
+    // can enter decode only after cleanup has restored the committed
+    // stack, maps and credits. No stale speculative data gets replayed.
+    when(reuse) {
+      assert(cleanup && !stopping.get && !accept.asUInt.orR && !io.mem.valid)
+      pc := pc + (4 * width).U
+      fMask := Fill(width, true.B)
+    }
+    val expected = RegEnable(recoveryPc, reuse)
+    when(RegNext(reuse, false.B)) {
+      assert(fMask.andR && fPc(0) === expected && !parked)
+      assert(!dMask.orR && !dispatchMask.orR)
+    }
   }
 
   // Push/pop exactly once for the winning predicted transfer. An
@@ -1239,6 +1290,13 @@ class RiscvSpeculative(val p: Window = Window()) extends Module {
       entry.miss := (w.u.decoded.predicted =/= r.taken) ||
         (indirectHit && Cat(saved, 0.U(2.W)) =/= r.target)
     } else entry.miss := w.u.decoded.predicted =/= r.taken
+    if (steer) {
+      // Terminate the new path at registers. No WB-to-PC chain through
+      // a four-lane comparison and the rest of the fetch datapath.
+      val correction = wbLive(i) && r.cause === Cause.none && entry.miss
+      wbCorrection.get(i) := RegNext(correction, false.B)
+      destinations.get(i) := RegNext(Mux(r.taken, r.target, r.pc + 4.U))
+    }
     entry.foldedLink.foreach(_ := false.B)
     entry.forwarded := hit
     entry.value := Mux(hit, extract, r.data)
