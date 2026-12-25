@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sim=$(cd "$(dirname "$0")" && pwd)
+cd "$sim/../../../rtl/SummitNyte/rv64gc"
+cfg=${1:-spatial}
+case "$cfg" in spatial) h=2 ;; hierarchy) h=1 ;; *) exit 2 ;; esac
+python3 prepare.py
+if [[ ${ELABORATE:-1} != 0 ]]; then sbt "runMain scabook.riscv.GenerateSummit $cfg"; fi
+build=$PWD/build/$cfg
+mkdir -p "$build"
+cd "generated/$cfg"
+args=(--assert --top-module Spatial -I. -Iverification -Iverification/assert Spatial.sv
+  verification/assert/layers-Spatial-Verification-Assert.sv)
+verilator --lint-only "${args[@]}"
+verilator --cc --exe --build -j "${JOBS:-4}" -O3 -CFLAGS "-DTHREADS=$h -std=c++17" \
+  -MAKEFLAGS "OPT_FAST=-O2" --output-split 8000 --Mdir "$build" "${args[@]}" "$sim/spatial.cpp"

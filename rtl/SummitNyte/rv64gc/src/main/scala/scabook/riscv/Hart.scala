@@ -23,10 +23,11 @@ class PlatformIO extends Bundle {
 
 // Precise bring-up engine and serialized system path. All external writes
 // require the oldest instruction, an accepted response and no access fault.
-class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0) extends Module {
+class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) extends Module {
   import X._
   val io = IO(new PlatformIO)
   val window = if (lanes > 0) Some(IO(new WindowLink(lanes))) else None
+  val invalidate = if (snoops>0) Some(IO(Input(Vec(snoops, Valid(UInt(64.W)))))) else None
   val held = window.map(_.hold).getOrElse(false.B)
   val boot :: fetch :: split :: execute :: memory :: product :: quotient :: floating :: Nil = Enum(8)
   val state = RegInit(boot)
@@ -143,7 +144,9 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0) extends Module {
   val reserved = RegInit(false.B)
   val location = Reg(UInt(64.W))
   val extent = Reg(UInt(2.W))
-  val lost = io.snoop.valid && io.snoop.bits(63,3) === location(63,3)
+  val sharedLoss = invalidate.map(_.map(s => s.valid && s.bits(63,3) === location(63,3)).reduce(_ || _))
+  val lost = (io.snoop.valid && io.snoop.bits(63,3) === location(63,3)) ||
+    sharedLoss.getOrElse(false.B)
   val success = reserved && !lost && location === mmu.addressOut && extent === size
   val old = io.mem.read
   val loadData = MuxLookup(f,old)(Seq(0.U -> sx(old(7,0)),1.U -> sx(old(15,0)),2.U -> word(old),
@@ -294,6 +297,9 @@ object GenerateSummit extends App {
   val dut: () => RawModule = name match {
     case "hart" => () => new SummitHart()
     case "window" => () => new Window(Summit.eight)
+    case "spatial" => () => new Spatial(Summit.spatial)
+    case "hierarchy" => () => new Spatial(Summit.eight)
+    case "bank" => () => new DataBank(Summit.eight)
     case "wide" => () => new SummitSystem(Summit.eight)
     case "small" => () => new SummitSystem(Summit.scale(160))
     case "large" => () => new SummitSystem(Summit.scale(640))
