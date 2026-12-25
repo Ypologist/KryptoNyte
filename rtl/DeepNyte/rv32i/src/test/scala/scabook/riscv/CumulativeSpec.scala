@@ -30,3 +30,8 @@ class PtwinSpec extends WindowChecks(DeepWindow.ptwin)
 class PtwinPrecisionSpec extends PrivateChecks(DeepWindow.ptwin)
 class PtwinProductSpec extends ProductPrecisionChecks(DeepWindow.ptwin)
 class PtwinRowSpec extends ProductRowPrecisionChecks(DeepWindow.ptwin)
+
+class PsliceSpec extends WindowChecks(DeepWindow.pslice)
+class PslicePrecisionSpec extends PrivateChecks(DeepWindow.pslice)
+class PsliceProductSpec extends ProductPrecisionChecks(DeepWindow.pslice)
+class PsliceRowSpec extends ProductRowPrecisionChecks(DeepWindow.pslice)

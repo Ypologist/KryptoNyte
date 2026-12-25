@@ -41,7 +41,7 @@ for cpu in sys.argv[2:]:
                     gap = {'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1}.get(cpu, 2)
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
-                elif cpu == 'ptwin':
+                elif cpu in ('ptwin', 'pslice'):
                     if roi == 'cluster':
                         if hist != Counter({1: 128}):
                             raise ValueError('same issue cluster granted twice')
@@ -49,7 +49,7 @@ for cpu in sys.argv[2:]:
                         raise ValueError('lost one of the two read grants')
                 elif hist != Counter({1: 128}):
                     raise ValueError('unexpected single-port load bandwidth')
-        if cpu == 'ptwin' and wait == 0:
+        if cpu in ('ptwin', 'pslice') and wait == 0:
             log = Path(f'{base}.{cpu}.{wait}.log').read_text()
             if int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
                 raise ValueError('missing concurrent physical read responses')

@@ -22,7 +22,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   compound: Option[(UInt, UInt, UInt, UInt) => (UInt, UInt)] = None,
                   zmmul: Boolean = false, privateLoads: Boolean = false,
                   storeLookup: Boolean = false, paceLoads: Boolean = false,
-                  fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1) {
+                  fastInteger: Boolean = false, storeDepth: Int = 0, loadPorts: Int = 1,
+                  balanceStores: Boolean = false) {
+  require(!balanceStores || storeDepth > 0)
   require(loadPorts == 1 || (loadPorts == 2 && storeDepth > 0))
   val splitStores = storeDepth > 0
   require(!splitStores || (paceLoads && tagMatch && isPow2(storeDepth) &&
@@ -143,9 +145,24 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
   // The load's ticket excludes itself and every younger store. Reject
   // unknown or crossing addresses. A younger partial overlap vetoes even
   // a fully covering older word. Never merge an unproven byte from RAM.
-  def lookup(ticket: UInt, addr: UInt, width: UInt, enabled: Bool): (Bool, Bool, UInt) = {
+  def lookup(ticket: UInt, addr: UInt, width: UInt, enabled: Bool,
+             launchTicket: Option[UInt] = None, format: UInt => UInt = x => x): (Bool, Bool, UInt) = {
     val count = ticket - retired
-    val older = slots.map(i => (i.U(indexBits.W) - head) < count)
+    val expected = slots.map(i => (i.U(indexBits.W) - head) < count)
+    def prefix(slot: UInt): UInt = UIntToOH(slot, n) - 1.U
+    val (older, low) = if (p.balanceStores) {
+      // EX1 knows the exact ticket interval even before its address is
+      // available. A concurrent release can remove the head but cannot
+      // recycle its valid slot on this edge. New reservations are younger.
+      val t = launchTicket.get
+      val top = prefix(index(t))
+      val bottom = prefix(head)
+      val crosses = t(indexBits) =/= retired(indexBits)
+      val interval = Mux(crosses, top | ~bottom, top & ~bottom)
+      val mask = RegNext(interval) & valid.asUInt
+      when(enabled) { assert(mask === VecInit(expected).asUInt) }
+      (mask.asBools, RegNext(top))
+    } else (expected, prefix(index(ticket)))
     when(enabled) { assert(count <= n.U) }
     def aligned(a: UInt, sz: UInt) = !Mux(sz(1), a(1,0).orR, sz(0) && a(0))
     def lanes(a: UInt, sz: UInt) =
@@ -154,15 +171,25 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
     val masks = slots.map(i => lanes(address(i), size(i)))
     val known = slots.map(i => !older(i) ||
       (valid(i) && addressValid(i) && aligned(address(i), size(i)))).reduce(_ && _)
-    val safe = count.orR && aligned(addr, width) && known
+    val any = if (p.balanceStores) older.reduce(_ || _) else count.orR
+    val safe = any && aligned(addr, width) && known
     val overlap = VecInit(slots.map(i => older(i) && address(i)(31,2) === addr(31,2) &&
       (masks(i) & need).orR)).asUInt
     // Search backwards from the position immediately before the load.
-    val below = overlap & (UIntToOH(index(ticket), n) - 1.U)
-    val last = Reverse(PriorityEncoderOH(Reverse(Mux(below.orR, below, overlap))))
+    val below = overlap & low
+    def newest(bits: UInt) = Reverse(PriorityEncoderOH(Reverse(bits)))
+    val last = if (p.balanceStores) Mux(below.orR, newest(below), newest(overlap))
+      else newest(Mux(below.orR, below, overlap))
     val covered = Mux1H(last, slots.map(i => dataValid(i) && (masks(i) & need) === need))
-    val offset = addr(1,0) - Mux1H(last, address.map(_(1,0)))
-    val raw = Mux1H(last, payload) >> (offset << 3)
+    // In the balanced version, shift and sign-extend each candidate
+    // in parallel with address comparison and circular priority.
+    val raw = if (p.balanceStores) Mux1H(last, slots.map { i =>
+      val offset = addr(1,0) - address(i)(1,0)
+      format(payload(i) >> (offset << 3))
+    }) else {
+      val offset = addr(1,0) - Mux1H(last, address.map(_(1,0)))
+      format(Mux1H(last, payload) >> (offset << 3))
+    }
     when(enabled && safe && overlap.orR) {
       assert(PopCount(last) === 1.U)
       for (i <- slots) {
@@ -2096,8 +2123,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     // An evicted, unknown or partially covering store forces ordered replay.
     // Never infer absence of a dependency from a cache miss.
     val (disjoint, cover, bytes) = if (splitStores) {
-      val (pass, hit, raw) = storeQueue.get.lookup(RegNext(ticket), addr, size, select.orR && !cleanup)
-      (pass, hit, extend(raw))
+      storeQueue.get.lookup(RegNext(ticket), addr, size, select.orR && !cleanup, Some(ticket), extend)
     } else if (storeLookup) {
       val valid = RegInit(VecInit(lanes.map(_ => false.B)))
       val tags = Reg(lanesOf(UInt((slotBits + 1).W)))
