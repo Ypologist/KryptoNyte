@@ -71,6 +71,9 @@ int main(int argc, char** argv) try {
       execution << " repair repaired_miss surviving";
 #endif
 #endif
+#ifdef D7_LSU
+      execution << " primary secondary ordered_store rob_block";
+#endif
 #ifdef PRODUCT_WINDOW_TRACE
       execution << " rob_block prf_block free_names cleanup awake eligible banks joined linked";
 #endif
@@ -454,6 +457,18 @@ int main(int argc, char** argv) try {
       execution << ' ' << unsigned(cpu.events_repair) << ' ' << unsigned(cpu.events_repairedMiss)
                 << ' ' << unsigned(cpu.events_surviving);
 #endif
+#endif
+#ifdef D7_LSU
+      // Each port exports eligible, older, disjoint, covering, success,
+      // from most to least significant bit. Drop the six retirement bits.
+      execution << std::dec << ' ' << (ramState >> 6)
+#ifdef D7_TWO_LOADS
+                << ' ' << second
+#else
+                << " 0"
+#endif
+                << ' ' << (transfer && cpu.io_mem_mask != 0)
+                << ' ' << unsigned(cpu.events_blockedRob);
 #endif
 #ifdef PRODUCT_WINDOW_TRACE
       observeWindow(execution, cpu);

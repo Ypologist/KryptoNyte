@@ -14,11 +14,14 @@ symbols = {r[2]:int(r[0], 16) for r in map(str.split, subprocess.check_output(
 rows = []
 for cpu in sys.argv[2:]:
     for wait in (0, 6, 19):
-        grants, commits = {}, {}
+        grants, commits, reads = {}, {}, {}
         with open(f'{base}.{cpu}.{wait}.exec') as trace:
-            next(trace)
+            columns = next(trace).split()
             for line in trace:
                 words = line.split()
+                if "primary" in columns:
+                    reads[int(words[0])] = (int(words[columns.index("primary")]) & 1,
+                                            int(words[columns.index("secondary")]) & 1)
                 for store, col in [(grants,4),(commits,11)]:
                     for s in words[col].strip(',').split(','):
                         if s != '-':
@@ -42,6 +45,12 @@ for cpu in sys.argv[2:]:
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
                 elif cpu in ('ptwin', 'pslice', 'pburst'):
+                    # Compare every load-grant clock to the two physical
+                    # EX2 handshakes, three clocks later. These regions
+                    # have no wrong-path loads or binding transfers.
+                    for tick, count in Counter(launch).items():
+                        if sum(reads[tick + 3]) != count:
+                            raise ValueError(f'{roi} grant/response mismatch at {tick}')
                     if roi == 'cluster':
                         if hist != Counter({1: 128}):
                             raise ValueError('same issue cluster granted twice')
