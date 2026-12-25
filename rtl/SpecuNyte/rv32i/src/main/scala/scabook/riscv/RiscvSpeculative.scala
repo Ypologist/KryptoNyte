@@ -1505,10 +1505,19 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       }
       skipped(i) := issue(i) && one =/= select(pending(i))
       // Losing arbitration must never dequeue an instruction.
-      granted(i) := (if (sharedProduct.isDefined || paceLoads) Mux(issue(i), one, 0.U)
+      // Qualify each row locally. Avoid selecting the load bit, then
+      // broadcasting a late bank issue bit back into every pending entry.
+      granted(i) := (if (paceLoads) one & (~loadRows.get(i) | Fill(rows, loadGrant.get(i)))
+        else if (sharedProduct.isDefined) Mux(issue(i), one, 0.U)
         else link.map(port => Mux(port.grant(i), one, 0.U)).getOrElse(if (checkpoint) Mux(repair, 0.U, one) else one))
       if (localProducts) {
-        laneLaunch.get(i) := issue(i) && ((one & productRows.get(i)).orR || coupled)
+        // The RAM arbiter can never deny a product.
+        laneLaunch.get(i) := (if (paceLoads) !cleanup else issue(i)) &&
+          ((one & productRows.get(i)).orR || coupled)
+        if (paceLoads) {
+          when(!cleanup) { assert(granted(i) === Mux(issue(i), one, 0.U)) }
+          assert(!laneLaunch.get(i) || issue(i))
+        }
         when(issue(i)) {
           assert(laneLaunch.get(i) === (isProduct(scheduled(i).u.decoded.op.inst) || coupled))
         }
