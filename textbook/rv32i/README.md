@@ -36,3 +36,28 @@ are separate from any production vector processor work.
 The book keeps a byte-for-byte snapshot for offline TeX and Overleaf builds.
 Make changes to pinned code here first and update the book only after tagging
 the next tested release.
+
+## Choosing the four-stage multiply path
+
+With Zmmul enabled, set `enablePipelinedMul` explicitly when comparing
+implementations. The default is the split multiplier. It registers sum
+and carry vectors in EX and merges them in MEM/WB. With the option off,
+the same `RiscvALU` used by the fetch/execute core forms the full result
+in EX. Both configurations use the existing forwarding and register
+writeback paths. This describes sharing the ALU implementation across
+cores. It does not specify a synthesized count of multiplier cells.
+
+In the original one-step pipeline the result selector chose the absent
+second stage, replacing every product with zero. The repaired selector
+requires an instantiated second stage. No additional stall or arithmetic
+unit is needed. From this project run
+
+```sh
+sbt 'testOnly scabook.riscv.RiscvZmmulSpec'
+```
+
+This test checks retirement and stores, including 6 × 7 + 1 with zero,
+one and four NOPs, all three high-word operations, truncation and an
+immediate load-to-multiply dependency. It runs both multiplier choices
+with forwarding on and off. The change is a candidate for a future book
+snapshot. The released teaching snapshot remains separate.
