@@ -16,7 +16,7 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   classifyInFetch: Boolean = false, returnDepth: Int = 0, steer: Boolean = false,
                   relay: Boolean = false, tagMatch: Boolean = false,
                   routes: Int = 0, probeLoads: Boolean = false, observeBlocks: Boolean = false,
-                  checkpoint: Boolean = false, stagedCut: Boolean = false) {
+                  checkpoint: Boolean = false, stagedCut: Boolean = false, solo: Boolean = false) {
   require(routes == 0 || (isPow2(routes) && routes >= 4 && routes <= 128))
   val blockStudy = routes > 0 || probeLoads || observeBlocks
   require(!blockStudy || (tagMatch && width == 4 && drain && entries == 32),
@@ -38,6 +38,7 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   require(!indexed || (drain && !fusion), "Isolate the D7 data-pair experiment")
   require(!splitTarget || fusion)
   require(!fusion || drain, "Call fusion uses D7's terminal prefix and delayed load port")
+  require(!solo || (drain && !stream), "Solo qualifies its own row exchange with exclusive ownership")
   require(!drain || retimed, "Registered recovery needs the retimed deep pipeline")
   require(!retimed || deep, "The registered write ports require DeepNyte's completion snapshots")
   require(!balanced || (unified && early), "Balanced recovery needs age-ordered grants and EX redirects")
@@ -204,7 +205,8 @@ object ReturnHint {
   * Only one context per lane can be reading. Its local tag and valid
   * pipeline steer the result back, including across another hart's flush.
   */
-class SharedWindowPort extends Bundle {
+class SharedWindowPort(solo: Boolean) extends Bundle {
+  val exclusive = if (solo) Some(Input(Bool())) else None
   val fetchRequest = Output(Bool())
   val fetchGrant = Input(Bool())
   val commitRequest = Output(Bool())
@@ -219,8 +221,9 @@ class SharedWindowPort extends Bundle {
 class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extends Module {
   require(!shared || (p.drain && !p.stream && !p.indexed && !p.fusion),
     "SimulNyte shares the D7 integer lanes with per-context retirement grants")
+  require(!p.solo || shared)
   override def desiredName = if (shared) "D7Context" else "RiscvSpeculative"
-  val link = if (shared) Some(IO(new SharedWindowPort)) else None
+  val link = if (shared) Some(IO(new SharedWindowPort(p.solo))) else None
   import p._
   val io = IO(new CoreIO(width))
   // An optional, nonbinding peek at side-effect-free private scratch RAM.
@@ -278,10 +281,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   // For sustained throughput, register a promise with the snapshot.
   // Only a nonempty, completed row with no terminal can promise a
   // pop. No late memory response or cleanup feeds the read address.
-  val promised = if (turnover) RegInit(false.B) else false.B
-  val lookAhead = if (turnover) promised else pop
-  val sampleRow = if (stream) Mux(lookAhead, head + 1.U, head) else head
-  val plainRow = if (turnover) Some(Wire(Bool())) else None
+  val promised = if (turnover || solo) RegInit(false.B) else false.B
+  val lookAhead = if (turnover || solo) promised else pop
+  val sampleRow = if (stream || solo) Mux(lookAhead, head + 1.U, head) else head
+  val plainRow = if (turnover || solo) Some(Wire(Bool())) else None
   val plan = if (drain) {
     val ordinary = lanes.map(i => completion(i)(sampleRow))
     if (!indexed) Some(ordinary)
@@ -357,10 +360,18 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   val recovering = if (drain) Some(RegInit(false.B)) else None
   val stopping = if (drain) Some(RegInit(false.B)) else None
   val cleanup = recovering.getOrElse(false.B) || stopping.getOrElse(false.B)
-  val nextPromise = if (turnover) plainRow.get && !cleanup else false.B
-  if (turnover) {
+  // During the transition to a single active hart an ordinary grant
+  // can still pop the row being sampled. Never promise that stale copy.
+  // The active mask may shrink until reset, never grow.
+  val nextPromise = if (solo) link.get.exclusive.get && plainRow.get &&
+    !cleanup && (promised || !pop)
+    else if (turnover) plainRow.get && !cleanup else false.B
+  if (turnover || solo) {
     promised := nextPromise
-    when(promised) { assert(pop && !cleanup) }
+    when(promised) {
+      if (solo) { assert(link.get.exclusive.get && link.get.commitGrant) }
+      assert(pop && !cleanup)
+    }
   }
   val accept = Wire(lanesOf(Bool()))
   val fault = Wire(lanesOf(Bool()))
@@ -373,18 +384,18 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   val sampleKeep = if (checkpoint) Some(Wire(lanesOf(Bool()))) else None
   val repaired = if (checkpoint) Some(RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))) else None
   val active = if (drain) {
-    val discard = if (turnover) RegNext((pop && !promised) || cleanup, true.B)
-                  else if (stream) cleanup || RegNext(cleanup, true.B)
+    val discard = if (turnover || solo) RegNext((pop && !promised) || cleanup, true.B)
+                  else if (stream || solo) cleanup || RegNext(cleanup, true.B)
                   else RegNext(pop || cleanup, true.B)
-    val sampledRow = if (stream) Some(RegNext(sampleRow)) else None
+    val sampledRow = if (stream || solo) Some(RegNext(sampleRow)) else None
     lanes.map { i =>
       val validEntry = if (checkpoint) live(i)(sampleRow) && sampleKeep.get(i) else false.B
       val sampled = RegNext(if (checkpoint) validEntry else live(i)(sampleRow), false.B)
-      val same = if (stream) !lookAhead else true.B
-      val consumed = if (stream) RegNext((accept(i) || fault(i)) && same, false.B)
+      val same = if (stream || solo) !lookAhead else true.B
+      val consumed = if (stream || solo) RegNext((accept(i) || fault(i)) && same, false.B)
                      else RegNext(accept(i) || fault(i), false.B)
       val valid = sampled && !consumed && !discard
-      if (stream) {
+      if (stream || solo) {
         when(valid) { assert(sampledRow.get === head && live(i)(head)) }
       }
       valid
@@ -582,7 +593,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
   val dispatchMask = RegInit(0.U(width.W))
   val blockedRob = dispatchMask.orR && count === rows.U && !promised
   val push = dispatchMask.orR && !blockedRob && !flush
-  if (turnover) {
+  if (turnover || solo) {
     when(push && count === rows.U) {
       assert(tail === head && promised && pop)
       for (i <- lanes) {
@@ -693,7 +704,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false) extend
     // registered decision drives payload enables. A simultaneous pop
     // and push into a full ROB leaves it full. Only a registered
     // promise may authorize the *next* such exchange.
-    val nextFull = if (turnover) Mux(count === rows.U, !pop || push,
+    val nextFull = if (turnover || solo) Mux(count === rows.U, !pop || push,
       count === (rows-1).U && push && !pop)
     else !pop && (count === rows.U || (count === (rows-1).U && push))
     val nextDispatch = Mux(advance, renameMask.orR, dispatchMask.orR && !push)

@@ -178,3 +178,6 @@ and all its successors absent from architectural retirement. The test
 checks trap metadata, bus ownership, ordered writes and continuing
 retirement after a neighbor stops. It also checks that a persistent
 request never loses four service turns in this trace.
+
+See the [last-hart commit comparison](../../../physical_design/asap7/SOLO.md)
+for the selectable settings, directed streams and measured timing tradeoffs.

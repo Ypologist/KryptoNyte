@@ -39,11 +39,16 @@ class SimulLane extends Module {
   * lanes and one four-slot retirement port. D7 supplies partitioned
   * windows. Only the head of the selected context may touch memory.
   */
-class RiscvSimul(val n: Int) extends Module {
+class RiscvSimul(val n: Int, solo: Boolean = false) extends Module {
   require(Set(1, 2, 4)(n))
   val io = IO(new CoreIO(4))
   val threads = IO(new ThreadIO(n))
-  val cfg = Window(width = 4, entries = 32, deep = true, retimed = true, drain = true)
+  val cfg = Window(width = 4, entries = 32, deep = true, retimed = true, drain = true,
+    solo = solo, extraRegisters = if (solo) 16 else 0)
+  if (solo) {
+    val previous = RegNext(threads.active, Fill(n, true.B))
+    assert((threads.active & ~previous) === 0.U)
+  }
   private val harts = 0 until n
   val contexts = harts.map(h => withReset(reset.asBool || !threads.active(h)) {
     Module(new RiscvSpeculative(cfg, shared = true))
@@ -106,6 +111,7 @@ class RiscvSimul(val n: Int) extends Module {
     core.mem.rdata := Mux(commit(h), io.mem.rdata, 0.U)
     ports(h).fetchGrant := fetch(h)
     ports(h).commitGrant := commit(h)
+    ports(h).exclusive.foreach(_ := threads.active === (1 << h).U)
     threads.traps(h) := core.trap
     threads.issue(h) := contexts(h).events.issueMask
     threads.denied(h) := ports(h).ready.asUInt & ~threads.issue(h) & Fill(4, threads.active(h))
@@ -131,10 +137,13 @@ class RiscvSimul(val n: Int) extends Module {
 }
 
 object GenerateSimul extends App {
-  require(args.length == 1, "Expected 1, 2 or 4 harts")
+  require(args.length == 1 || (args.length == 2 && args.last == "solo"),
+    "Expected 1, 2 or 4 harts and optional solo")
   val n = args.head.toInt
+  val solo = args.length == 2
+  val config = if (solo) s"solo$n" else s"simul$n"
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvSimul(n), args = Array("--target-dir", s"generated/simul$n"),
+    new RiscvSimul(n, solo), args = Array("--target-dir", s"generated/$config"),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }

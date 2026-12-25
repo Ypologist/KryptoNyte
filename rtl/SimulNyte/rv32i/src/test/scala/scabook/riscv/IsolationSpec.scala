@@ -7,7 +7,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Directed isolation checks for the four-context simulator. */
-class IsolationSpec extends AnyFlatSpec {
+class IsolationSpec extends IsolationChecks(false)
+class SoloIsolationSpec extends IsolationChecks(true)
+
+abstract class IsolationChecks(solo: Boolean) extends AnyFlatSpec {
   private val base = 0x80000000L
   private val stop = 0x00100073L
   private val illegal = 0xffffffffL
@@ -16,7 +19,7 @@ class IsolationSpec extends AnyFlatSpec {
   private val lw = 0x00002103L       // lw x2,0(x0)
 
   it should "isolate four streams, faults, redirects, and a delayed shared bus" in {
-    simulate(new RiscvSimul(4)) { dut =>
+    simulate(new RiscvSimul(4, solo)) { dut =>
       val io = dut.io
       val threads = dut.threads
       def high(x: Bool): Boolean = x.peek().litToBoolean
