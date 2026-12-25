@@ -8,8 +8,16 @@ extra=
 if [[ $mode == solo ]]; then extra=" solo"; fi
 [[ $n == 1 || $n == 2 || $n == 4 ]]
 project=rtl/SimulNyte/rv32i
+subdir=
+suffix=
+if [[ ${ZMMUL:-0} == 1 ]]; then
+  extra+=" zmmul"
+  subdir=zmmul/
+  suffix=z
+fi
 (cd "$project" && sbt "runMain scabook.riscv.GenerateSimul $n$extra")
-rtl="$PWD/$project/generated/$mode$n"
+rtl="$PWD/$project/generated/$subdir$mode$n"
+mode+="$suffix"
 sim="$PWD/tests/sim"
 obj="$sim/build/$mode$n-obj"
 mkdir -p "$obj"
