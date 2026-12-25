@@ -18,9 +18,20 @@ for core in sys.argv[2:]:
         prefix = f"{base}.{core}.{wait}"
         issue, retire = {}, {}
         with open(prefix+".exec") as f:
-            next(f)
+            header = next(f).split()
+            last = {}
+            canceled = Counter()
             for line in f:
                 v = line.split()
+                if "retry_previous" in header:
+                    mask = int(v[header.index("retry_previous")])
+                    for bank in range(4):
+                        if mask >> bank & 1:
+                            pc = last[bank]
+                            if issue[pc].pop() != int(v[0]) - 1:
+                                raise ValueError("RR veto without a matching grant")
+                            canceled[pc] += 1
+                    last = {i: int(x,16) for i,x in enumerate(v[4].split(',')) if x != '-'}
                 for log, field in [(issue, 4), (retire, 11)]:
                     for pc in v[field].strip(",").split(","):
                         if pc != "-":
@@ -42,6 +53,8 @@ for core in sys.argv[2:]:
             dist = " ".join(f"{g}x{n}" for g,n in sorted(Counter(gaps).items()))
             row = dict(core=core, wait=wait, region=name, instructions=len(pcs),
                        grant_span=ic, retire_span=span, gaps=dist)
+            if "retry_previous" in header:
+                print("extra reservations canceled in RR", sum(canceled[pc] for pc in pcs))
             print(row)
             rows.append(row)
 with (base.parent / "micro.csv").open("w") as f:

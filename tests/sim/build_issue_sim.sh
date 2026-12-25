@@ -88,6 +88,9 @@ if [[ $name == pfinish || $name == carry64 || $name == launch64 || $name == puls
   printf '%s\n' 'public_flat -module "RiscvSpeculative" -var "read*fragment"' >> "$obj/ram.vlt"
   flags+=" -DD7_TWO_LOADS"
 fi
+case "$name" in
+  jet64) flags+=" -DD7_LOAD_RETRY" ;;
+esac
 if [[ $name == indexed ]]; then
   # A single internal observation, with no changes to the mapped port list.
   printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "indexedRetired"' > "$obj/indexed.vlt"

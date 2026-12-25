@@ -75,6 +75,9 @@ int main(int argc, char** argv) try {
       execution << " primary secondary ordered_store rob_block";
 #ifdef D7_TWO_LOADS
       execution << " address_parts data_parts";
+#ifdef D7_LOAD_RETRY
+      execution << " retry_previous";
+#endif
 #endif
 #endif
 #ifdef PRODUCT_WINDOW_TRACE
@@ -487,6 +490,10 @@ int main(int argc, char** argv) try {
         dataParts += part == 2;
       }
       execution << ' ' << addrParts << ' ' << dataParts;
+#ifdef D7_LOAD_RETRY
+      // RR vetoes the provisional consumer selected one clock earlier.
+      execution << ' ' << unsigned(root->RiscvSpeculative__DOT__watchRamRetry);
+#endif
 #endif
 #endif
 #ifdef PRODUCT_WINDOW_TRACE
