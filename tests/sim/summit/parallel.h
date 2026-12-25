@@ -7,6 +7,7 @@ using Engine = VSummitSystem;
 struct Counters {
     Word floating[9]={},dispatch[9]={},issue[9]={},retire[9]={},load[5]={},store[3]={},mul[3]={},branch[5]={};
     Word paired=0;
+    Word checked=0,discard=0,learned=0,stale=0;
     Word postHost=0,fast=0, redirects=0,precise=0,cycles=0,rob=0,iq=0,lsq=0,banks=0,empty=0;
     unsigned maxRows=0,maxControl=0,wraps=0;
     void report() {
@@ -14,6 +15,7 @@ struct Counters {
         fprintf(stderr,"active=%lu fast=%lu corrections=%lu precise=%lu maxRows=%u maxControl=%u "
                 "wrap=%u robFull=%lu iqFull=%lu lsqFull=%lu banks=%lu empty=%lu\n",cycles,fast,
                 redirects,precise,maxRows,maxControl,wraps,rob,iq,lsq,banks,empty);
+        fprintf(stderr,"checked=%lu discard=%lu learned=%lu stale=%lu\n",checked,discard,learned,stale);
         fprintf(stderr,"paired=%lu\n",paired);
         auto hist=[](const char* label,auto& row){
             fprintf(stderr,"%s",label);
@@ -96,6 +98,13 @@ struct Pins {
                                  cycle,e.mode,e.pc,e.bits,e.fp?'f':'x',e.rd,e.data,e.flags);
             }
         }
+#ifdef SPLIT
+        c.checked+=d.wide_stats_checked;
+        c.discard+=d.wide_stats_discard;
+        c.learned+=d.wide_stats_learned;
+        c.stale+=d.wide_stats_learned && d.wide_stats_discard;
+        check(!d.wide_stats_discard || d.wide_stats_checked,"unvalidated packet discard");
+#endif
 #ifdef PAIRED
         c.paired+=d.wide_stats_paired;
 #endif

@@ -19,7 +19,10 @@ case class Cache(bytes: Int, ways: Int, banks: Int, ports: Int, mshrs: Int, line
 }
 // Independent cuts. Programmers see the same RV64GC instructions.
 case class Stages(assist: Boolean = false, parallelPrefix: Boolean = false,
-                  trainNext: Boolean = false, localPair: Boolean = false)
+                  trainNext: Boolean = false, localPair: Boolean = false,
+                  predictionEntries: Int = 0) {
+  require(predictionEntries == 0 || (localPair && predictionEntries >= 2 && isPow2(predictionEntries)))
+}
 object Stages {
   val direct = Stages()
   val flight = Stages(assist=true, parallelPrefix=true, trainNext=true)
@@ -48,6 +51,7 @@ object Summit {
   val six = eight.copy(fastFp=true)
   val flight = six.copy(stages=Stages.flight)
   val paired = flight.copy(stages=Stages.twoTargets)
+  val splitScan = paired.copy(stages=Stages.twoTargets.copy(predictionEntries=64))
   val guarded = flight.copy(protectedMemory=true)
   def twoReads(base: Summit): Summit = base.copy(l1d=base.l1d.copy(ports=2))
   val fourBanks = eight.copy(l1d=eight.l1d.copy(banks=4),l2=eight.l2.copy(banks=4))

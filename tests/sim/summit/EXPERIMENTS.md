@@ -171,3 +171,42 @@ Compare the two strides on each machine and inspect the transfer
 streaks. The secondary lookup represents an extra read of every
 way, with additional selection and wiring costs. No clock or area
 has been assigned to these cache-equipped machines.
+
+### Split the local double-transfer scan
+
+`Front.scala` originally scans the response, decodes slot zero, chooses
+a second offset, expands the remaining compressed instructions and updates
+the request PC on one edge. `Stages.predictionEntries` defaults to zero.
+For `split`, stage A registers the response, PC and first prediction.
+It guesses the successor from 64 direct-mapped, fully tagged PC entries,
+falling back to PC + 32. Stage B finishes the scan and compares the
+next PC of the accepted packet with the guess. On a mismatch it drops
+the tentative successor and retries at the decoded PC. A restart kills
+the pending beat. A stalled output holds the beat. An unsupported
+instruction still stops packet formation for precise execution.
+
+The table predicts the end of a predicted packet. It does not override
+branch execution or replace the committed recovery map. Count `checked`
+accepted, non-pausing packets, `discard` address mismatches, `learned`
+lookups with a prior tag hit, and `stale` mismatches among those hits.
+These counters overlap. The paired-transfer count can include a
+speculative packet that is later squashed.
+
+```sh
+p=rtl/SummitNyte/rv64gc
+v=tests/sim/summit
+out="$p/build/probes"
+for cfg in flight paired split; do bash "$v/build-wide.sh" "$cfg"; done
+python3 "$v/targets.py" "$out/second" "$p/build/flight/VSummitSystem" "$p/build/split/VSummitSystem"
+python3 "$v/lookahead.py" "$out/look" "$p/build/paired/VSummitSystem" "$p/build/split/VSummitSystem"
+```
+
+`next-packet.S` changes a jump from PC + 64 to PC + 192 and executes
+FENCE.I. The linked jump executes eight times each way. Spike and both
+implementations agree on all 149 retirements at 0, 1, 5 and 11 waits.
+Split saw four mismatched hits in each run. No guard store retired.
+The separate 2,589-instruction local-target stress took 808, 552 and
+811 clocks for Flight, Paired and Split at zero wait. At five waits it
+took 4,697, 3,161 and 3,161. A lookup miss can waste the extra edge even
+when the paired scan is useful. These counts say nothing about the
+cost of a clock or the frequency of such transfers in other programs.
