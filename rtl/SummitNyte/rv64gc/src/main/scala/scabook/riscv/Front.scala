@@ -112,7 +112,11 @@ class BlockSupply(p: Summit, w: Int) extends Module {
   io.empty := !fifo.io.deq.valid && !active
   val enq = fifo.io.enq
   io.fetch.address := pc
-  val inRam = pc(63,28) === 8.U && !pc(0)
+  // Keep the *entire* returned beat in the certified range. The precise
+  // engine can fetch the last halfword or a cross-boundary instruction.
+  val fitsRam = if (p.protectedMemory)
+    pc(27,0) <= ((1 << 28) - 4*w).U else true.B
+  val inRam = pc(63,28) === 8.U && !pc(0) && fitsRam
   io.fetch.valid := active && inRam && enq.ready && !io.cancel
   enq.valid := active && (io.fetch.ready || !inRam) && !io.cancel
   val half = io.fetch.bits.asTypeOf(Vec(2*w,UInt(16.W)))

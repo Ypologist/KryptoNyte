@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 echo "86f53ce9a8ab73857f4020a5db7dd82694bef2162572c432ecda7c27e22ad0fa  $ASAP7_LIB" | sha256sum -c -
 name=$1
 case "$name" in
-    small|wide|large|six|flight|paired) top=SummitSystem ;;
+    small|wide|large|six|flight|paired|guarded) top=SummitSystem ;;
     hart|piped|protected) top=SummitHart ;;
     flight-hart) name=flightctl; top=SummitHart ;;
     div) top=QuotientLane ;;
