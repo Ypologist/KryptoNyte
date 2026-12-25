@@ -22,8 +22,51 @@ ARCH_TEST_LAYOUT=""
 # feature_set can be: 'i', 'zmmul', 'im'
 
 AVAILABLE_PROCESSORS=(
+  "deepnyte|deepnyte|sim/build_issue_sim.sh|deep_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep|i"
+  "retimed|deepnyte|sim/build_issue_sim.sh|retimed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/retimed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep retimed|i"
+  "credit|deepnyte|sim/build_issue_sim.sh|credit_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/credit/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep credit|i"
+  "names72|deepnyte|sim/build_issue_sim.sh|names72_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/names72/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep names72|i"
+  "names76|deepnyte|sim/build_issue_sim.sh|names76_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/names76/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep names76|i"
+  "drain|deepnyte|sim/build_issue_sim.sh|drain_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/drain/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep drain|i"
+  "stream|deepnyte|sim/build_issue_sim.sh|stream_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/stream/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep stream|i"
+  "sustained|deepnyte|sim/build_issue_sim.sh|sustained_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/sustained/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep sustained|i"
+  "btb|deepnyte|sim/build_issue_sim.sh|btb_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/btb/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep btb|i"
+  "btbif|deepnyte|sim/build_issue_sim.sh|btbif_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/btbif/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep btbif|i"
+  "ras|deepnyte|sim/build_issue_sim.sh|ras_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/ras/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep ras|i"
+  "stack|deepnyte|sim/build_issue_sim.sh|stack_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/stack/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep stack|i"
+  "ahead|deepnyte|sim/build_issue_sim.sh|ahead_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/ahead/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep ahead|i"
+  "relay|deepnyte|sim/build_issue_sim.sh|relay_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/relay/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep relay|i"
+  "tag|deepnyte|sim/build_issue_sim.sh|tag_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tag/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tag|i"
+  "coupled|deepnyte|sim/build_issue_sim.sh|coupled_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/coupled/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep coupled|i"
+  "scout|deepnyte|sim/build_issue_sim.sh|scout_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/scout/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep scout|i"
+  "tagwatch|deepnyte|sim/build_issue_sim.sh|tagwatch_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tagwatch/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tagwatch|i"
+  "tandem|deepnyte|sim/build_issue_sim.sh|tandem_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tandem/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tandem|i"
+  "checkpoint|deepnyte|sim/build_issue_sim.sh|checkpoint_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/checkpoint/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep checkpoint|i"
+  "prefix|deepnyte|sim/build_issue_sim.sh|prefix_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/prefix/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep prefix|i"
+  "fusion|deepnyte|sim/build_issue_sim.sh|fusion_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/fusion/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep fusion|i"
+  "fusion2|deepnyte|sim/build_issue_sim.sh|fusion2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/fusion2/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep fusion2|i"
+  "indexed|deepnyte|sim/build_issue_sim.sh|indexed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/indexed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep indexed|i"
+  "d7mul|deepnyte|sim/build_issue_sim.sh|d7mul_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/d7mul/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep d7mul|zmmul"
+  "mul4|deepnyte|sim/build_issue_sim.sh|mul4_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/mul4/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep mul4|zmmul"
+  "mulflow|deepnyte|sim/build_issue_sim.sh|mulflow_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/mulflow/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep mulflow|zmmul"
+  "flow64|deepnyte|sim/build_issue_sim.sh|flow64_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/flow64/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep flow64|zmmul"
+  "pair64|deepnyte|sim/build_issue_sim.sh|pair64_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/pair64/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep pair64|zmmul"
+  "muladd|deepnyte|sim/build_issue_sim.sh|muladd_sim|zeronyte_zmmul/zeronyte_zmmul_isa.yaml|zeronyte_zmmul/zeronyte_zmmul_platform.yaml|rtl/DeepNyte/rv32i/generated/muladd/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep muladd|zmmul"
+  "specunyte|specunyte|sim/build_issue_sim.sh|specu_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/RiscvSpeculative.sv|runMain scabook.riscv.GenerateSpecu|i"
+  "unified|specunyte|sim/build_issue_sim.sh|unified_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/unified/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl unified|i"
+  "early|specunyte|sim/build_issue_sim.sh|early_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/early/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl early|i"
+  "combined|specunyte|sim/build_issue_sim.sh|combined_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/combined/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl combined|i"
+  "balanced|specunyte|sim/build_issue_sim.sh|balanced_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/SpecuNyte/rv32i/generated/balanced/RiscvSpeculative.sv|runMain scabook.riscv.GenerateControl balanced|i"
+  "pair32|quadreordernyte|sim/build_issue_sim.sh|pair32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/pair32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad pair32|i"
+  "quad32|quadreordernyte|sim/build_issue_sim.sh|quad32_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad32/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad32|i"
+  "quad64|quadreordernyte|sim/build_issue_sim.sh|quad64_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/QuadReorderNyte/rv32i/generated/quad64/RiscvSpeculative.sv|runMain scabook.riscv.GenerateQuad quad64|i"
+  "reordernyte|reordernyte|sim/build_issue_sim.sh|reorder_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/ReorderNyte/rv32i/generated/RiscvOutOfOrder.sv|runMain scabook.riscv.GenerateReorder|i"
   "duoissuenyte|duoissuenyte|sim/build_issue_sim.sh|issue2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/2/RiscvSuperscalar2Way.sv|runMain scabook.riscv.GenerateIssue 2|i"
+  "issue3|duoissuenyte|sim/build_issue_sim.sh|issue3_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/3/RiscvSuperscalar3Way.sv|runMain scabook.riscv.GenerateIssue 3|i"
+  "issue4|duoissuenyte|sim/build_issue_sim.sh|issue4_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/4/RiscvSuperscalar4Way.sv|runMain scabook.riscv.GenerateIssue 4|i"
   "singleissue|duoissuenyte|sim/build_issue_sim.sh|issue1_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/1/RiscvSingleIssue.sv|runMain scabook.riscv.GenerateIssue 1|i"
+  "cycle|duoissuenyte|sim/build_issue_sim.sh|issuecycle_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/cycle/RiscvCycle.sv|runMain scabook.riscv.GenerateCycle|i"
+  "staged|duoissuenyte|sim/build_issue_sim.sh|issuestaged_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DuoIssueNyte/rv32i/generated/staged/RiscvStagedIssue.sv|runMain scabook.riscv.GenerateStaged|i"
   "octonyte|octonyte|sim/build_octonyte_sim.sh|octonyte_sim|octonyte/octonyte_isa.yaml|octonyte/octonyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/OctoNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family OctoNyte --core-variant rv32i --cosimulate|i"
   "tetranyte|tetranyte|sim/build_tetranyte_sim.sh|tetranyte_sim|tetranyte/tetranyte_isa.yaml|tetranyte/tetranyte_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/TetraNyteRV32ICore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family TetraNyte --core-variant rv32i --cosimulate|i"
   "tetranyte-im|tetranyte_im|sim/build_tetranyte_im_sim.sh|tetranyte_im_sim|tetranyte_im/tetranyte_im_isa.yaml|tetranyte_im/tetranyte_im_platform.yaml|rtl/generators/generated_sim/verilog_hierarchical_timed/TetraNyteRV32IMCore.v|generators/runMain generators.GenerateHierarchicalRTL --core-family TetraNyte --core-variant rv32im --cosimulate|im"
@@ -273,6 +316,8 @@ RISCOF_CMD=()
 if [[ -x "$VENV_BIN/python3" ]] && "$VENV_BIN/python3" -c "import riscof.cli" >/dev/null 2>&1; then
   RISCOF_CMD=("$VENV_BIN/python3" -m riscof.cli)
 elif command -v riscof >/dev/null 2>&1; then
+  # The console script omits the working directory needed by sibling DUT adapters.
+  export PYTHONPATH="$SCRIPT_DIR/riscof${PYTHONPATH:+:$PYTHONPATH}"
   RISCOF_CMD=(riscof)
 else
   echo "riscof CLI not found. Run 'uv sync' from the repository root, then retry." >&2
@@ -288,9 +333,34 @@ fi
 echo "Cleaning stale simulation caches and forcing RTL generation via sbt $RTL_GEN_TASK ..."
 rm -f "$RTL_TOP"
 RTL_PROJECT="$REPO_ROOT/rtl"
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+ISSUE_MODEL=""
+if [[ "$DUT_NAME" == "deepnyte" ]]; then
+  ISSUE_MODEL=DeepNyte
+  RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
+  export ISSUE_WIDTH=deep
+  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == credit || "$PROCESSOR" == names72 || "$PROCESSOR" == names76 || "$PROCESSOR" == drain || "$PROCESSOR" == stream || "$PROCESSOR" == sustained || "$PROCESSOR" == btb || "$PROCESSOR" == btbif || "$PROCESSOR" == ras || "$PROCESSOR" == stack || "$PROCESSOR" == ahead || "$PROCESSOR" == relay || "$PROCESSOR" == tag || "$PROCESSOR" == fusion || "$PROCESSOR" == fusion2 || "$PROCESSOR" == indexed || "$PROCESSOR" == tandem || "$PROCESSOR" == tagwatch || "$PROCESSOR" == scout || "$PROCESSOR" == coupled || "$PROCESSOR" == checkpoint || "$PROCESSOR" == prefix || "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 || "$PROCESSOR" == mulflow || "$PROCESSOR" == muladd || "$PROCESSOR" == flow64 || "$PROCESSOR" == pair64 ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
+  rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
+elif [[ "$DUT_NAME" == "specunyte" ]]; then
+  ISSUE_MODEL=SpecuNyte
+  RTL_PROJECT="$RTL_PROJECT/SpecuNyte/rv32i"
+  export ISSUE_WIDTH="$PROCESSOR"
+  if [[ "$PROCESSOR" == specunyte ]]; then ISSUE_WIDTH=specu; fi
+  rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
+elif [[ "$DUT_NAME" == "quadreordernyte" ]]; then
+  ISSUE_MODEL=QuadReorderNyte
+  RTL_PROJECT="$RTL_PROJECT/QuadReorderNyte/rv32i"
+  export ISSUE_WIDTH="$PROCESSOR"
+  rm -rf "$SCRIPT_DIR/sim/build/${PROCESSOR}_obj"
+elif [[ "$DUT_NAME" == "reordernyte" ]]; then
+  ISSUE_MODEL=ReorderNyte
+  RTL_PROJECT="$RTL_PROJECT/ReorderNyte/rv32i"
+  export ISSUE_WIDTH=ooo
+  rm -rf "$SCRIPT_DIR/sim/build/reorder_obj"
+elif [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+  ISSUE_MODEL=DuoIssueNyte
   RTL_PROJECT="$RTL_PROJECT/DuoIssueNyte/rv32i"
   export ISSUE_WIDTH="${RTL_GEN_TASK##* }"
+  if [[ "$PROCESSOR" == staged || "$PROCESSOR" == cycle ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
   rm -rf "$SCRIPT_DIR/sim/build/issue${ISSUE_WIDTH}_obj"
 else
   rm -rf "$SCRIPT_DIR/sim/build/${DUT_NAME}_obj"
@@ -307,12 +377,18 @@ fi
 # Dynamic suite builder based on feature set
 DYN_SUITE="$SCRIPT_DIR/output/dyn_suite_$PROCESSOR"
 rm -rf "$DYN_SUITE"
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+if [[ -n "$ISSUE_MODEL" ]]; then
   # Require every base source. The legacy tree has two more plain RV32I
   # tests outside I. Keep their paths distinct, including the second fence.
   if [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
     mkdir -p "$DYN_SUITE/I/src"
     cp "$BASE_SUITE_I/src/"*.S "$DYN_SUITE/I/src/"
+    if [[ "$FEATURE_SET" == zmmul ]]; then
+      # Legacy RISCOF classifies these four files as M. The ELF reference
+      # still runs under RV32I_Zmmul, so DIV and REM cannot pass here.
+      mkdir -p "$DYN_SUITE/M/src"
+      cp "$BASE_SUITE_M/src/"{mul,mulh,mulhsu,mulhu}-01.S "$DYN_SUITE/M/src/"
+    fi
     for test in hints/src/fence-01.S privilege/src/misalign1-jalr-01.S; do
       if [[ -f "$BASE_SUITE_I/../$test" ]]; then
         mkdir -p "$DYN_SUITE/${test%/*}"
@@ -322,6 +398,10 @@ if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
   else
     mkdir -p "$DYN_SUITE/I"
     cp "$BASE_SUITE_I/"*.S "$DYN_SUITE/I/"
+    if [[ "$FEATURE_SET" == zmmul ]]; then
+      mkdir -p "$DYN_SUITE/M"
+      cp "$BASE_SUITE_M/"*mul*.S "$DYN_SUITE/M/"
+    fi
   fi
 elif [[ "$ARCH_TEST_LAYOUT" == "legacy" ]]; then
   mkdir -p "$DYN_SUITE/I/src"
@@ -365,11 +445,13 @@ mkdir -p "$OUTPUT_DIR"
 REPORT_OPTIONS=()
 REFERENCE=spike_simple
 REF_PATH="$PLUGIN_ROOT/spike_simple"
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
+if [[ -n "$ISSUE_MODEL" ]]; then
   REFERENCE=spike_elf
   REPORT_OPTIONS+=(--no-browser)
   REF_PATH="$SCRIPT_DIR/riscof/spike_elf"
 fi
+SPIKE_ELF_ISA=rv32i
+if [[ "$PROCESSOR" == d7mul || "$PROCESSOR" == mul4 || "$PROCESSOR" == mulflow || "$PROCESSOR" == flow64 || "$PROCESSOR" == pair64 || "$PROCESSOR" == muladd ]]; then SPIKE_ELF_ISA=rv32i_zmmul; fi
 CONFIG_GENERATED="$SCRIPT_DIR/riscof/.config.${PROCESSOR}.ini"
 cat >"$CONFIG_GENERATED" <<EOF
 [RISCOF]
@@ -391,6 +473,7 @@ pluginpath=$REF_PATH
 ispec=$PLUGIN_ROOT/spike_simple/spike_simple_isa.yaml
 pspec=$PLUGIN_ROOT/spike_simple/spike_simple_platform.yaml
 PATH=$SPIKE_BIN_DIR
+elf_isa=$SPIKE_ELF_ISA
 EOF
 
 # Workaround for Spike signature dumps failing on multi-threaded concurrent simulators
@@ -421,8 +504,8 @@ if $SMOKE_TEST; then
   "${RISCOF_CMD[@]}" run "${REPORT_OPTIONS[@]}" --config "$CONFIG_GENERATED" --suite "$SMOKE_SUITE_DIR" --env "$ENV_ROOT" --work-dir "$SMOKE_WORK_DIR"
   popd >/dev/null
 
-  if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
-    python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SMOKE_SUITE_DIR" "$SMOKE_WORK_DIR"
+  if [[ -n "$ISSUE_MODEL" ]]; then
+    python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SMOKE_SUITE_DIR" "$SMOKE_WORK_DIR" "$ISSUE_MODEL"
   fi
 
   # Evaluate Multi-threading coherence identically for all targets
@@ -498,7 +581,7 @@ pushd "$SCRIPT_DIR/riscof" >/dev/null
 "${RISCOF_CMD[@]}" run "${REPORT_OPTIONS[@]}" --config "$CONFIG_GENERATED" --suite "$SUITE_ROOT" --env "$ENV_ROOT" --work-dir "$OUTPUT_DIR"
 popd >/dev/null
 
-if [[ "$DUT_NAME" == "duoissuenyte" ]]; then
-  python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SUITE_ROOT" "$OUTPUT_DIR"
+if [[ -n "$ISSUE_MODEL" ]]; then
+  python3 "$SCRIPT_DIR/riscof/verify_issue.py" "$SUITE_ROOT" "$OUTPUT_DIR" "$ISSUE_MODEL"
 fi
 echo "RISCV RV32 conformance results for $PROCESSOR available under $OUTPUT_DIR"
