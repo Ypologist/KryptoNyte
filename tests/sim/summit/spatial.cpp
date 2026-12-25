@@ -21,6 +21,7 @@ struct Commit {
     IData &bits;
     CData &flags,&store;
     QData &addr,&value;
+    CData &size;
 };
 #define BUS(p) {d.p##_valid,d.p##_write,d.p##_address,d.p##_data,d.p##_size,d.p##_read,d.p##_ready,d.p##_error}
 #define BANK(i) {d.io_bank_##i##_load,d.io_bank_##i##_store,d.io_bank_##i##_hit,d.io_bank_##i##_fill, \
@@ -28,7 +29,7 @@ struct Commit {
     d.io_bank_##i##_stalled,d.io_bank_##i##_extra}
 #define COMMIT(i) {d.io_commits_##i##_valid,d.io_commits_##i##_mode,d.io_commits_##i##_fp, \
     d.io_commits_##i##_rd,d.io_commits_##i##_pc,d.io_commits_##i##_data,d.io_commits_##i##_insn, \
-    d.io_commits_##i##_flags,d.io_writes_##i##_valid,d.io_writes_##i##_addr,d.io_writes_##i##_data}
+    d.io_commits_##i##_flags,d.io_writes_##i##_valid,d.io_writes_##i##_addr,d.io_writes_##i##_data,d.io_writes_##i##_size}
 #define FETCH(i) if (d.io_fetch_##i##_ready && d.io_fetch_##i##_valid) { \
     Word addr=d.io_fetch_##i##_address; \
     for (unsigned j=0;j<16;j++) { \
@@ -93,7 +94,12 @@ int main(int argc,char** argv) try {
 #endif
     };
     static_assert(sizeof(bank)/sizeof(Bank)==BANKS);
-    Word extras=0;
+    // One store buffer per bank. A completed bank transfer consumes
+    // exactly one earlier retirement, even if its replacement arrives
+    // on the same clock. Observe byte width and all store data bits.
+    struct Pending { bool valid; Word addr, value; unsigned size; };
+    Pending pending[BANKS]={};
+    Word backingWrites=0,extras=0;
     Commit commit[]={COMMIT(0),COMMIT(1),COMMIT(2),COMMIT(3),COMMIT(4),COMMIT(5),COMMIT(6),COMMIT(7)};
     Word iFills=0,iSplits=0,fpFull=0,fpMixed=0,fp[2]={};
     Word cycles=0,exitval=0,count[2]={},traps[2]={},issued[2]={},mixed=0,combined=0;
@@ -138,6 +144,19 @@ int main(int argc,char** argv) try {
         d.eval();
         for (unsigned j=0;j<=BANKS;j++) {
             auto& p=bus[j];
+            if (j<BANKS) {
+                auto& last=pending[j];
+                check(last.valid==bool(p.valid && p.write),"buffered store lost or duplicated");
+                if (last.valid) {
+                    check(last.addr==p.address && last.value==p.data && last.size==p.size,
+                          "changed write while waiting for backing RAM");
+                    if (p.ready) {
+                        check(!p.error,"backing write error");
+                        last.valid=false;
+                        ++backingWrites;
+                    }
+                }
+            }
             if (!p.ready) continue;
             check(p.valid && p.address==stable[j],"response ownership");
             request[j]=0;
@@ -185,6 +204,11 @@ int main(int argc,char** argv) try {
                       (c.bits&0x7f)==0x17),"post-host effect");
                 continue;
             }
+            if (c.store) {
+                auto& next=pending[(c.addr>>3)&(BANKS-1)];
+                check(!next.valid,"overwrote unacknowledged bank store");
+                next={true,c.addr,c.value,c.size};
+            }
             ++count[h];
             ref.consume(c.mode,c.pc,c.bits,c.fp,c.rd,c.data);
             if (log) fprintf(log,"%lu %u %u %016lx %08x %c%u %016lx %02x\n",
@@ -206,6 +230,10 @@ int main(int argc,char** argv) try {
             "contended=%lu stalls=%lu peakLoads=%u peakStores=%u exit=%lx visible=%lx\n",
             cycles,count[0],count[1],issued[0],issued[1],mixed,combined,traps[0],traps[1],
             loads,stores,hits,forward,fill,l2,maxOutstanding,full,conflict,stalls,peakL,peakS,exitval,visible);
+    unsigned remaining=0;
+    for (auto& p:pending) remaining+=p.valid;
+    check(stores==backingWrites+remaining,"missing bank-store acknowledgement");
+    fprintf(stderr,"backingWrites=%lu pendingStores=%u\n",backingWrites,remaining);
     fprintf(stderr,"secondaryHits=%lu banks=%d records=%d\n",extras,BANKS,RECORDS);
     fprintf(stderr,"icFills=%lu splitCycles=%lu\n",iFills,iSplits);
     fprintf(stderr,"fp=%lu,%lu fpMixed=%lu fpFull=%lu\n",fp[0],fp[1],fpMixed,fpFull);
