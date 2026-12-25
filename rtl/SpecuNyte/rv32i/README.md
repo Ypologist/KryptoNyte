@@ -6,6 +6,10 @@ cycle. It shares the book decoder, immediate generator, integer ALU and
 The [first ReorderNyte](../../ReorderNyte/rv32i/README.md) stops dispatch at
 control transfers. Here the front end predicts a path and continues renaming.
 
+See the [issue and recovery experiments](CONTROLS.md) for separate
+controls that let both ports select from either bank and redirect a
+misprediction during execute. The following describes the default build.
+
 ## Following a packet
 
 1. Fetch two consecutive instruction words. Predict JAL taken, JALR sequential

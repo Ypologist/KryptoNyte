@@ -119,6 +119,9 @@ int main(int argc, char** argv) try {
 #ifdef SPECULATIVE
   uint64_t robFull = 0, prfFull = 0, contention = 0, bypass = 0, memConflict = 0, forwarded = 0;
   uint64_t pending = 0, occupied = 0, issued = 0, peakIssue = 0, predictedTaken = 0;
+#ifdef CONTROL
+  uint64_t excessReady = 0, imbalanced = 0, sameBank = 0, retiredMisses = 0;
+#endif
   uint64_t recovering = 0, recoveryBubbles = 0, recoveries = 0, allocations = 0, releases = 0;
 #endif
   std::array<uint64_t, 10> blocks{};
@@ -193,7 +196,21 @@ int main(int argc, char** argv) try {
       ++recoveries;
       recovering = 0;
     }
+#ifdef CONTROL
+    // Keep the same retirement-to-retirement endpoints even for early
+    // recovery. The raw redirect count includes canceled speculative paths.
+    retiredMisses += cpu.control_retiringMiss;
+    if (cpu.control_retiringMiss) recovering = cycle;
+    excessReady += cpu.control_excessReady;
+    imbalanced += cpu.control_imbalanced;
+#ifdef UNIFIED
+    sameBank += cpu.control_sameBank;
+    if (cpu.control_imbalanced && !cpu.control_sameBank)
+      throw std::runtime_error("idle issue port with two eligible operations");
+#endif
+#else
     if (cpu.events_redirect) recovering = cycle;
+#endif
     if (execution.is_open()) {
       const uint32_t pcs[] = {cpu.events_issuePc_0, cpu.events_issuePc_1
 #if ISSUE_WIDTH == 4
@@ -283,6 +300,10 @@ int main(int argc, char** argv) try {
       out << "outOfOrder=" << outOfOrder << " ";
 #endif
 #ifdef SPECULATIVE
+#ifdef CONTROL
+      out << "excessReady=" << excessReady << " imbalanced=" << imbalanced
+          << " sameBank=" << sameBank << " retiredMisses=" << retiredMisses << ' ';
+#endif
       out << "robFull=" << robFull << " prfFull=" << prfFull << " contention=" << contention
           << " bypass=" << bypass << " memConflict=" << memConflict << " forwarded=" << forwarded
           << " pending=" << pending << " occupiedRows=" << occupied << " issued=" << issued

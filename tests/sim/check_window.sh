@@ -8,6 +8,13 @@ subdir=
 case "$name" in
   deep) model=DeepNyte; processor=deepnyte; width=4 ;;
   specu) model=SpecuNyte; processor=specunyte; width=2 ;;
+  unified|early|combined)
+    model=SpecuNyte
+    processor=$name
+    width=2
+    subdir="/$name"
+    testTask="testOnly *${name^}Spec"
+    ;;
   pair32|quad32|quad64)
     model=QuadReorderNyte
     processor=$name
@@ -40,10 +47,12 @@ while IFS= read -r elf; do
 done < <(find "$suite" -path '*/dut/test.elf' | sort)
 [[ $count == 40 && $count == "$(find "$suite" -name "DUT-$model.signature" | wc -l)" ]]
 echo "Verified $count architectural programs with memory waits"
-for fixture in pairs width_stress rob_wrap speculation; do
+fixtures=(pairs width_stress rob_wrap speculation)
+if [[ $model == SpecuNyte && -n $subdir ]]; then fixtures+=(control); fi
+for fixture in "${fixtures[@]}"; do
   src=rtl/DuoIssueNyte/rv32i/src/test/resources
   if [[ $fixture == rob_wrap ]]; then src=rtl/ReorderNyte/rv32i/src/test/resources; fi
-  if [[ $fixture == speculation ]]; then src=rtl/SpecuNyte/rv32i/src/test/resources; fi
+  if [[ $fixture == speculation || $fixture == control ]]; then src=rtl/SpecuNyte/rv32i/src/test/resources; fi
   "${RISCV_TOOLCHAIN_PREFIX:-riscv64-unknown-elf-}gcc" -nostdlib -march=rv32i -mabi=ilp32 -mno-relax \
     -T tests/riscof/zeronyte/env/link.ld "$src/$fixture.S" -o "$out/$fixture.elf"
   timeout 30 spike --isa=rv32i --log-commits "--log=$out/$fixture.spike" \
@@ -66,4 +75,15 @@ awk -v width="$width" 'NR>1 {
   if ($11) redirects++
   if (split($12,pcs,",") == width+1) wide++
 } END {exit !(alloc > 128 && full && wide && bypass && redirects && hits)}' "$out/speculation.6.exec"
+if [[ $model == SpecuNyte && -n $subdir ]]; then
+  # The second delayed pair comes from the same original bank. A ready
+  # unblocked first branch resolves in EX two cycles before retirement.
+  awk -v mode="$name" '
+    $5 == "80000020,80000028" { together++ }
+    $11 == 1 && !first { first = $1 }
+    $12 ~ /80000058,/ { commit = $1 }
+    END { exit !(first && commit && together+0 == (mode != "early") &&
+                 commit-first == (mode == "unified" ? 0 : 2)) }
+  ' "$out/control.6.exec"
+fi
 echo "$name passed RTL, lint, RISCOF, ELF and speculative execution checks"

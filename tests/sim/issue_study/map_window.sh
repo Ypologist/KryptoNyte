@@ -8,6 +8,7 @@ constraints="$PWD/abc.constr"
 case "${1:-}" in
   deep) project=DeepNyte/rv32i/generated ;;
   specu) project=SpecuNyte/rv32i/generated ;;
+  unified|early|combined) project=SpecuNyte/rv32i/generated/$1 ;;
   pair32|quad32|quad64) project=QuadReorderNyte/rv32i/generated/$1 ;;
   *) echo "Supply the speculative build name" >&2; exit 1 ;;
 esac
@@ -40,7 +41,7 @@ sta -no_init -exit timing.tcl > "$out/sta.log" 2>&1
 # issue counter as unconstrained endpoints. Check the actual tie-offs.
 if grep -E '^Error:|No paths found' "$out/sta.log"; then exit 1; fi
 if grep -q '^Warning:' "$out/sta.log"; then
-  [[ ( $1 == specu || $1 == pair32 ) && $(grep -c '^Warning:' "$out/sta.log") == 1 ]]
+  [[ ( $1 == specu || $1 == pair32 || $1 == unified || $1 == early || $1 == combined ) && $(grep -c '^Warning:' "$out/sta.log") == 1 ]]
   # The two ABC scripts prove different subsets of the two-wide count
   # high bits constant. Check every reported endpoint and its actual tie.
   pins=$(sed -n '/^Warning: There .*unconstrained endpoint/,/^Overall setup path/{ /^  /p; }' "$out/sta.log")
