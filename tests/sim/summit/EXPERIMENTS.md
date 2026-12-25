@@ -210,3 +210,73 @@ The separate 2,589-instruction local-target stress took 808, 552 and
 took 4,697, 3,161 and 3,161. A lookup miss can waste the extra edge even
 when the paired scan is useful. These counts say nothing about the
 cost of a clock or the frequency of such transfers in other programs.
+
+### Observe flags on the same edge
+
+Use an absolute path to a separate output directory for each run. Keep
+Python assertions enabled. `flag_group.py` accepts one or more
+single-context direct-memory six-pipe simulators. `rates.py` takes one.
+
+```sh
+p=rtl/SummitNyte/rv64gc
+v=tests/sim/summit
+for x in six flight paired guarded split; do bash "$v/build-wide.sh" "$x"; done
+python3 "$v/flag_group.py" "$out/flags" "$p"/build/{six,flight,paired,guarded,split}/VSummitSystem
+for x in flight split; do
+    python3 "$v/rates.py" "$out/$x" "$p/build/$x/VSummitSystem"
+done
+```
+
+A scalar FP instruction reports five flags. At retirement they contribute
+to one sticky register. Avoid relying on a single flag from the last
+writer. In this Flight trace the first six operations and two integer
+instructions all retire on clock 96. The following CSR read is serialized.
+
+| Destination | Double-precision case | Flags in hex |
+|---|---|---:|
+| f16 | Maximum finite times two | 05 |
+| f17 | Least subnormal times one half | 03 |
+| f18 | Zero times infinity plus one | 10 |
+| f19 | Signaling NaN | 10 |
+| f20 | One half times two | 00 |
+| f21 | One plus the least subnormal | 01 |
+
+The old divide-by-zero flag (08) survives, giving 1f. Clear the flags
+and change the order of the contributions for single precision. The
+second read must give 17 in hex. Finally clear and read zero. Each
+of the five designs at waits 0, 1, 5 and 11 passed all 54 retirements.
+The harness checks the flags per trace entry, the same-cycle grouping,
+the readback after that cycle and architectural results against Spike.
+This complements the older wrong-path and fault checks in `fma.S`.
+
+### Time a result, a resource and its caller separately
+
+For each arithmetic operation the first body contains 64 independent
+groups. Each group fills the target resources. Independent integer
+instructions occupy any remaining slots. The serialized divide and
+square-root bodies use single operations without padding. The second
+body contains 64 RAW-dependent operations. Each `rates.csv` records
+all 63 spacings in each body as count x interval. The steady rate is
+63 times the group width divided by the elapsed clocks between the
+first operation of the first and last group. The inclusive trace span
+is also recorded. These are retirement observations for the chosen
+inputs. The histogram is not a universal instruction latency table.
+
+| Operations | Operations per group | Independent spacing, Flight | RAW spacing, Flight |
+|---|---:|---:|---:|
+| ADD | 8 | 1 | 1 |
+| MUL, MULH, MULHSU, MULHU, MULW | 2 | 1 | 5 |
+| DIV, DIVU, REM, REMU | 2 | 65 | 65 |
+| DIVW, DIVUW, REMW, REMUW | 2 | 33 | 33 |
+| FADD, FSUB, FMUL, FMADD, FMSUB, FNMADD, FNMSUB in S and D | 6 | 1 | 8 |
+| FDIV.S and FSQRT.S | 1 | 34 | 34 |
+| FDIV.D and FSQRT.D | 1 | 63 | 63 |
+
+The two 32-image runs each matched 17,288 retirements. All 64 groups
+per operation retired with their target operations together. Split
+adds one clock to each spacing of the last four serialized operations
+(35 or 64). It must re-enter the window through the additional fetch
+stage. None of the other 28 operations changed spacing. This result
+isolates overhead around an arithmetic unit whose implementation
+did not change. Consult the [unit timing experiments](../../../physical_design/summitnyte)
+for the separate standalone circuit boundaries.
