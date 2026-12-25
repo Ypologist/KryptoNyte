@@ -98,7 +98,6 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   mmu.mode := Mux(state === memory && priv.status(17),priv.status(12,11),priv.mode)
   mmu.status := priv.status
   mmu.satp := priv.satp
-  require(!p.protectedMemory || lanes == 0, "the direct speculative ports do not enforce PMP")
   mmu.adUpdate.foreach(_ := priv.adUpdate)
   def allow(a: UInt, size: UInt, mode: UInt, read: Bool, write: Bool, exec: Bool): Bool =
     priv.protection.map(_.permit(a,size,mode,read,write,exec)).getOrElse(true.B)
@@ -184,7 +183,11 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   window.foreach { w =>
     // The precise engine owns traps, atomics, CSRs, translated memory and MMIO.
     // It lends the current architectural boundary to the window only in bare RAM.
-    w.offer := boundary && !interrupt && pc(63,28) === 8.U && !pc(0) &&
+    // PMP writes and mode changes are precise instructions. A window
+    // cannot survive either transition. Recheck before lending it the PC.
+    val grant = priv.protection.map(_.uniformRam(priv.mode)).getOrElse(true.B)
+    when(held) { assert(grant) }
+    w.offer := boundary && grant && !interrupt && pc(63,28) === 8.U && !pc(0) &&
       !priv.status(17) && (priv.mode === 3.U || !priv.satp(63)) && !reserved
     w.interrupt := interrupt
     w.x := x
@@ -336,6 +339,8 @@ object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
     case "piped" => () => new SummitHart(Summit.bringup.copy(fastFp=true))
+    case "guarded" => () => new SummitSystem(Summit.guarded)
+    case "guarded-twin" => () => new Spatial(Summit.guardedTwin)
     case "flight" => () => new SummitSystem(Summit.flight)
     case "paired" => () => new SummitSystem(Summit.paired)
     case "flight-hart" => () => new SummitHart(Summit.bringup.copy(fastFp=true,stages=Stages.flight))

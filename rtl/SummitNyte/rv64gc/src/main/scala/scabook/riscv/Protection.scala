@@ -9,6 +9,25 @@ import chisel3.util._
 class Protection extends Bundle {
   val cfg = Vec(16,UInt(8.W))
   val address = Vec(16,UInt(54.W))
+  // Admission certificate for the whole speculative aperture, 0x80000000
+  // through 0x8fffffff. A partial grant at a higher priority must prevent
+  // fast admission even when a lower-priority range permits all of RAM.
+  // The first rule alone suffices if its single interval covers both ends.
+  // Other valid combinations fall back to the precise per-access check.
+  def uniformRam(mode: UInt): Bool = {
+    val machine = mode === 3.U
+    val off = !cfg.map(_(4,3).orR).reduce(_ || _)
+    val first = cfg(0)
+    val hi = address(0)
+    val loWord = (BigInt("80000000",16) >> 2).U(54.W)
+    val hiWord = (BigInt("8fffffff",16) >> 2).U(54.W)
+    val keep = ~(hi ^ (hi + 1.U))
+    def contains(word: UInt): Bool = (word & keep) === (hi & keep)
+    val full = (first(4,3) === 1.U && hi > hiWord) ||
+      (first(4,3) === 3.U && contains(loWord) && contains(hiWord))
+    (machine && off) || (full && (first(2,0).andR || (machine && !first(7))))
+  }
+
   def permit(addr: UInt, size: UInt, mode: UInt, r: Bool, w: Bool, x: Bool): Bool = {
     val first = addr(55,2)
     val last = (addr + VecInit(0.U,1.U,3.U,7.U)(size))(55,2)

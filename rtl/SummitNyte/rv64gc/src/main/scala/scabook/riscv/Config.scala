@@ -48,6 +48,8 @@ object Summit {
   val six = eight.copy(fastFp=true)
   val flight = six.copy(stages=Stages.flight)
   val paired = flight.copy(stages=Stages.twoTargets)
+  val guarded = flight.copy(protectedMemory=true)
+  val guardedTwin = spatial.copy(fastFp=true,stages=Stages.flight,protectedMemory=true)
 }
 
 // Increment is bounded by the ring size. Use a carry bit even for a
