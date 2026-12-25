@@ -1204,7 +1204,12 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       val cnt = counters(j)
       val taken = Mux1H(update, records.map(_.taken))
       when(update.reduce(_ || _)) {
-        counters(j) := Mux(taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
+        val next = Mux(taken, Mux(cnt.andR, cnt, cnt + 1.U), Mux(cnt.orR, cnt - 1.U, cnt))
+        if (localDirection) {
+          val prior = histories.get(j)
+          patterns.get(j)(prior) := next
+          histories.get(j) := Cat(prior(0), taken)
+        } else counters(j) := next
       }
       assert(PopCount(update) <= 1.U)
     }
