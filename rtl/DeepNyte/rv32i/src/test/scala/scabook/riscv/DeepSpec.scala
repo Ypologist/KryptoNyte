@@ -49,3 +49,42 @@ class StackRowSpec extends RowPrecisionChecks(DeepWindow.stack)
 class RasSpec extends WindowChecks(DeepWindow.ras)
 class RasRowSpec extends RowPrecisionChecks(DeepWindow.ras)
 class RasTargetSpec extends TargetChecks(DeepWindow.ras)
+
+// Exercise the instrumented control through the same testOnly pattern.
+class TagwatchSpec extends WindowChecks(DeepWindow.tagWatch)
+class TagwatchFlightSpec extends BranchFlightChecks(DeepWindow.tagWatch)
+
+class TandemSpec extends WindowChecks(DeepWindow.tandem)
+class TandemRowSpec extends RowPrecisionChecks(DeepWindow.tandem)
+class TandemReturnSpec extends ReturnChecks(DeepWindow.tandem)
+class TandemPrecisionSpec extends SteeringChecks(DeepWindow.tandem)
+class TandemBypassSpec extends BypassChecks(DeepWindow.tandem)
+class TandemFlightSpec extends BranchFlightChecks(DeepWindow.tandem)
+
+class ScoutSpec extends WindowChecks(DeepWindow.scout)
+class ScoutRowSpec extends RowPrecisionChecks(DeepWindow.scout)
+class ScoutReturnSpec extends ReturnChecks(DeepWindow.scout)
+class ScoutPrecisionSpec extends SteeringChecks(DeepWindow.scout)
+class ScoutBypassSpec extends BypassChecks(DeepWindow.scout)
+class ScoutFlightSpec extends BranchFlightChecks(DeepWindow.scout)
+class ScoutPreviewSpec extends PreviewChecks(DeepWindow.scout)
+
+class CoupledSpec extends WindowChecks(DeepWindow.coupled)
+class CoupledRowSpec extends RowPrecisionChecks(DeepWindow.coupled)
+class CoupledReturnSpec extends ReturnChecks(DeepWindow.coupled)
+class CoupledPrecisionSpec extends SteeringChecks(DeepWindow.coupled)
+class CoupledBypassSpec extends BypassChecks(DeepWindow.coupled)
+class CoupledFlightSpec extends BranchFlightChecks(DeepWindow.coupled)
+class CoupledPreviewSpec extends PreviewChecks(DeepWindow.coupled)
+
+class CoupledConfigSpec extends org.scalatest.flatspec.AnyFlatSpec {
+  it should "bind packet observers to the measured four-bank, eight-row Tag control" in {
+    for (n <- Seq(4, 8, 16, 32, 64, 128))
+      assert(DeepWindow.tag.copy(routes = n).routes == n)
+    for (n <- Seq(-1, 2, 12, 256))
+      assertThrows[IllegalArgumentException](DeepWindow.tag.copy(routes = n))
+    assertThrows[IllegalArgumentException](DeepWindow.tandem.copy(entries = 64))
+    assertThrows[IllegalArgumentException](Window(observeBlocks = true))
+    assertThrows[IllegalArgumentException](DeepWindow.relay.copy(probeLoads = true))
+  }
+}

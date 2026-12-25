@@ -37,6 +37,10 @@ AVAILABLE_PROCESSORS=(
   "ahead|deepnyte|sim/build_issue_sim.sh|ahead_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/ahead/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep ahead|i"
   "relay|deepnyte|sim/build_issue_sim.sh|relay_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/relay/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep relay|i"
   "tag|deepnyte|sim/build_issue_sim.sh|tag_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tag/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tag|i"
+  "coupled|deepnyte|sim/build_issue_sim.sh|coupled_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/coupled/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep coupled|i"
+  "scout|deepnyte|sim/build_issue_sim.sh|scout_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/scout/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep scout|i"
+  "tagwatch|deepnyte|sim/build_issue_sim.sh|tagwatch_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tagwatch/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tagwatch|i"
+  "tandem|deepnyte|sim/build_issue_sim.sh|tandem_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/tandem/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep tandem|i"
   "fusion|deepnyte|sim/build_issue_sim.sh|fusion_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/fusion/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep fusion|i"
   "fusion2|deepnyte|sim/build_issue_sim.sh|fusion2_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/fusion2/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep fusion2|i"
   "indexed|deepnyte|sim/build_issue_sim.sh|indexed_sim|zeronyte/zeronyte_isa.yaml|zeronyte/zeronyte_platform.yaml|rtl/DeepNyte/rv32i/generated/indexed/RiscvSpeculative.sv|runMain scabook.riscv.GenerateDeep indexed|i"
@@ -326,7 +330,7 @@ if [[ "$DUT_NAME" == "deepnyte" ]]; then
   ISSUE_MODEL=DeepNyte
   RTL_PROJECT="$RTL_PROJECT/DeepNyte/rv32i"
   export ISSUE_WIDTH=deep
-  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == credit || "$PROCESSOR" == names72 || "$PROCESSOR" == names76 || "$PROCESSOR" == drain || "$PROCESSOR" == stream || "$PROCESSOR" == sustained || "$PROCESSOR" == btb || "$PROCESSOR" == btbif || "$PROCESSOR" == ras || "$PROCESSOR" == stack || "$PROCESSOR" == ahead || "$PROCESSOR" == relay || "$PROCESSOR" == tag || "$PROCESSOR" == fusion || "$PROCESSOR" == fusion2 || "$PROCESSOR" == indexed ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
+  if [[ "$PROCESSOR" == retimed || "$PROCESSOR" == credit || "$PROCESSOR" == names72 || "$PROCESSOR" == names76 || "$PROCESSOR" == drain || "$PROCESSOR" == stream || "$PROCESSOR" == sustained || "$PROCESSOR" == btb || "$PROCESSOR" == btbif || "$PROCESSOR" == ras || "$PROCESSOR" == stack || "$PROCESSOR" == ahead || "$PROCESSOR" == relay || "$PROCESSOR" == tag || "$PROCESSOR" == fusion || "$PROCESSOR" == fusion2 || "$PROCESSOR" == indexed || "$PROCESSOR" == tandem || "$PROCESSOR" == tagwatch || "$PROCESSOR" == scout || "$PROCESSOR" == coupled ]]; then ISSUE_WIDTH="$PROCESSOR"; fi
   rm -rf "$SCRIPT_DIR/sim/build/${ISSUE_WIDTH}_obj"
 elif [[ "$DUT_NAME" == "specunyte" ]]; then
   ISSUE_MODEL=SpecuNyte

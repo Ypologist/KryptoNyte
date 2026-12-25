@@ -22,17 +22,25 @@ object DeepWindow {
   val ahead = stack.copy(steer = true)
   val relay = ahead.copy(relay = true)
   val tag = relay.copy(tagMatch = true)
+  val tandem = tag.copy(routes = 32)
+  val scout = tag.copy(probeLoads = true)
+  val coupled = tandem.copy(probeLoads = true)
+  val tagWatch = tag.copy(observeBlocks = true)
 }
 
 object GenerateDeep extends App {
   require(args.isEmpty || (args.length == 1 &&
-    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag").contains(args.head)),
-    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay or tag")
+    Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem").contains(args.head)),
+    "Expected no argument, retimed, credit, names72, names76, drain, fusion, fusion2, indexed, stream, sustained, btb, btbif, ras, stack, ahead, relay, tag, tagwatch, scout, coupled or tandem")
   val fuse = args.contains("fusion") || args.contains("fusion2")
   val config = if (args.contains("btb")) DeepWindow.btb(32)
     else if (args.contains("credit")) DeepWindow.credit
     else if (args.contains("names72")) DeepWindow.names72
     else if (args.contains("names76")) DeepWindow.names76
+    else if (args.contains("scout")) DeepWindow.scout
+    else if (args.contains("coupled")) DeepWindow.coupled
+    else if (args.contains("tandem")) DeepWindow.tandem
+    else if (args.contains("tagwatch")) DeepWindow.tagWatch
     else if (args.contains("tag")) DeepWindow.tag
     else if (args.contains("relay")) DeepWindow.relay
     else if (args.contains("ahead")) DeepWindow.ahead
