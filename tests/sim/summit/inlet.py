@@ -64,17 +64,23 @@ def intervals(trace):
         return op&0x707f == 0x1057
     groups = [list(g) for is_fp, g in groupby(rows, supported) if is_fp]
     bodies = [g for g in groups if len(g) in (96,32)]
-    check(len(bodies)==20, list(map(len, groups)))
+    check(len(bodies)==22, list(map(len, groups)))
+    layout = [('add',0), ('mul',36), ('acc',44), ('div',32), ('sqrt',19)]
+    tests = layout[:2] + [('acc24',44),('acc6',44)] + layout[3:] + layout
     for idx, rows in enumerate(bodies):
-        precision = ('S','D')[idx//10]
-        op = ('add','mul','acc','div','sqrt')[idx%5]
-        grouped = idx%10 < 5
-        check(len(rows)==(96 if grouped else 32) and
-              {int(r[4],16)>>26 for r in rows}=={(0,36,44,32,19)[idx%5]}, (idx,op,len(rows)))
+        precision = ('S','D')[idx//len(tests)]
+        op, f6 = tests[idx % len(tests)]
+        grouped = idx % len(tests) < 6
+        words = [int(r[4],16) for r in rows]
+        check(len(rows)==(96 if grouped else 32) and {w>>26 for w in words}=={f6},
+              (idx,op,len(rows)))
+        if f6==44 and grouped:
+            streams = int(op[3:])
+            check([w>>7&31 for w in words]==[8+i%streams for i in range(96)],op)
         times = [int(r[0]) for r in rows]
         gaps = dict(sorted(Counter(t-s for s,t in zip(times,times[1:])).items()))
-        print(precision,op,'independent' if grouped else 'dependent',len(rows),
-              'retire span',times[-1]-times[0]+1,'gaps',gaps)
+        kind = ('interleaved' if f6==44 else 'independent') if grouped else 'dependent'
+        print(precision,op,kind,len(rows), 'retire span',times[-1]-times[0]+1,'gaps',gaps)
 
 
 def test(args,name,traps):
