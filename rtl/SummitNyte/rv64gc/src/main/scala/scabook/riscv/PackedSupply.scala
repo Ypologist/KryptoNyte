@@ -159,7 +159,9 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
         val prediction = new g.Lookup(d.pc,before,local)
         val mode = io.predictorBus.get.mode
         incomingPath += prediction.path
-        Mux(mode === 2.U,prediction.corrected,Mux(mode === 1.U,prediction.guess,local))
+        val choice = Mux(mode === 2.U,prediction.corrected,Mux(mode === 1.U,prediction.guess,local))
+        prediction.path.choice := choice
+        choice
       }
       val taken = j || (cond && pick.getOrElse(local)) || ret || hit
       val target = Mux(jr,Mux(ret,links.words(0)+X.immI(d.inst),btb(63,0)) & ~1.U(64.W),
@@ -168,7 +170,10 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
       val legal = d.supported || (io.fs && d.fpLegal(io.frm))
       mask(i) := open && legal
       conditionals(i) := mask(i) && cond
-      changes(i) := conditionals(i) && d.prediction =/= X.next(d.pc,d.raw)
+      // The earlier control tracks target changes. With tagged history a
+      // taken branch to its own fall-through must still shift in a one.
+      val keepOutcome = io.predictorBus.map(_.mode.orR).getOrElse(false.B)
+      changes(i) := conditionals(i) && Mux(keepOutcome,taken,d.prediction =/= X.next(d.pc,d.raw))
       val position = offset.pad(ib) + i.U
       incoming += ((position,d,mask(i)))
       when(mask(i)) {

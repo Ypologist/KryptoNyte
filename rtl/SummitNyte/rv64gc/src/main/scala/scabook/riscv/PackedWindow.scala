@@ -119,6 +119,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val waiting = RegInit(0.U(n.W)) // M/F grants awaiting writeback
   val names = Reg(Vec(n,new Names(tb,qb)))
   val inst = Mem(n,new Decoded)
+  val snapshots = grove.map(c => Mem(n,new GrovePath(c)))
+  val resolved = grove.map(_ => Mem(n,Bool()))
   val next = Mem(n,UInt(64.W))
   val flags = Mem(n,UInt(5.W))
   val bad = RegInit(0.U(n.W))
@@ -262,7 +264,9 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     train.valid := pop(j) && b.control && b.op =/= 111.U
     train.bits.pc := b.pc
     train.bits.next := pc
-    train.bits.taken := pc =/= X.next(b.pc,b.raw)
+    val changed = pc =/= X.next(b.pc,b.raw)
+    train.bits.taken := resolved.map(t =>
+      Mux(direction.get.orR && b.op === 99.U,t(k),changed)).getOrElse(changed)
     train.bits.jalr := b.op === 103.U
     when(pop(j)) {
       assert(b.pc === resume)
@@ -353,6 +357,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val addr = lanes.map(j => left(j)+Mux(req(j).store,X.immS(req(j).inst),X.immI(req(j).inst)))
   val miss = Wire(Vec(w,Bool()))
   val actual = Wire(Vec(w,UInt(64.W)))
+  val outcome = grove.map(_ => Wire(Vec(w,Bool())))
   for(j <- lanes) {
     val op = req(j)
     if(pooled) {
@@ -376,7 +381,14 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       a.fall := X.next(op.pc,op.raw)
       actual(j) := Mux(op.control,a.target,a.fall)
     }
-    miss(j) := brOps(j) && actual(j) =/= op.prediction
+    // Correct history even when both directions reach the same PC. Use
+    // the existing precise redirect to discard descendants of a bad bit.
+    val wrongBit = outcome.map { r =>
+      r(j) := shared.get.slot(j).taken
+      when(brOps(j)) { resolved.get(idx(j)) := r(j) }
+      direction.get.orR && op.op === 99.U && snapshots.get(idx(j)).choice =/= r(j)
+    }
+    miss(j) := brOps(j) && (actual(j) =/= op.prediction || wrongBit.getOrElse(false.B))
     when(issue(j)) { next(idx(j)) := actual(j) }
   }
   val rejected = union(lanes.map(j => Mux(miss(j),selected(j),0.U)))
@@ -709,28 +721,29 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   grove.foreach { c =>
     val port = front.predictorBus.get
     port.mode := direction.get
-    val snapshots = Mem(n,new GrovePath(c))
+    val savedPath = snapshots.get
     val committedHistory = RegInit(0.U(c.width.W))
     port.committed := committedHistory
     var history = committedHistory
-    val current = at.map(k => snapshots(k))
+    val current = at.map(k => savedPath(k))
     val dirs = lanes.map(j => pop(j) && d(j).op === 99.U)
-    val actualDir = lanes.map(j => front.train(j).bits.taken)
-    val observedTaken = lanes.map(j => d(j).prediction =/= X.next(d(j).pc,d(j).raw))
+    val actualDir = at.map(k => resolved.get(k))
+    val observedTaken = current.map(_.choice)
     for(j <- lanes) {
-      when(alloc(j) && ins(j).control) { snapshots(newSlots(j)) := port.out(j) }
+      when(alloc(j) && ins(j).control) { savedPath(newSlots(j)) := port.out(j) }
       // Every retiring conditional must have seen the committed prefix.
       // This checks FIFO fall-through, same-edge updates and recovery.
       when(dirs(j)) {
         assert(current(j).before === history)
         assert(front.train(j).valid && !front.train(j).bits.jalr)
       }
-      history = Mux(dirs(j),Cat(history(c.width-2,0),actualDir(j)),history)
+      history = Mux(dirs(j),Cat(history(c.width-2,0),front.train(j).bits.taken),history)
     }
     committedHistory := history
-    val saved = snapshots(cut).before
+    val saved = savedPath(cut).before
     val b = inst(cut)
-    val actualTaken = target =/= X.next(b.pc,b.raw)
+    val taken = Mux1H(lanes.map(j => (redirect & selected(j)).orR),outcome.get.toSeq)
+    val actualTaken = Mux(direction.get.orR,taken,target =/= X.next(b.pc,b.raw))
     val repaired = Mux(b.op === 99.U,Cat(saved(c.width-2,0),actualTaken),saved)
     port.restart := Mux(start,committedHistory,repaired)
     val stats = observed.get

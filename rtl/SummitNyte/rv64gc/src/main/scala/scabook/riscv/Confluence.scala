@@ -20,6 +20,7 @@ class Nomination(rb: Int) extends Bundle {
   val tag = Output(UInt(rb.W))
   val value = Input(UInt(64.W))
   val target = Input(UInt(64.W))
+  val taken = Input(Bool())
   val legal = Input(Bool())
 }
 class ReturnWord(rb: Int) extends Bundle {
@@ -122,6 +123,7 @@ class SharedExecution(p: Summit) extends Module {
     for(r <- Seq(x,y)) {
       r.value := alu.value
       r.target := alu.target
+      r.taken := alu.taken
       r.legal := alu.legal
     }
   }

@@ -19,6 +19,7 @@ class GrovePath(c: GrovePlan) extends Bundle {
   val provider = UInt(3.W) // zero means local
   val alternate = Bool()
   val base = Bool()
+  val choice = Bool()
   val tage = Bool()
   val corrected = Bool()
 }
@@ -86,6 +87,7 @@ class Grove(c: GrovePlan) {
     path.provider := top
     path.alternate := alt
     path.base := local
+    path.choice := local
     path.tage := guess
     path.corrected := corrected
   }
