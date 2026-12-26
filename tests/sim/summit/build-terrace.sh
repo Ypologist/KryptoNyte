@@ -6,9 +6,11 @@ sim=$(cd "$(dirname "$0")" && pwd)
 cd "$sim/../../../rtl/SummitNyte/rv64gc"
 core=${1:-terrace8}; bank=${2:-terrace}
 flags="-DTERRACE -std=c++17"
+driver=main.cpp
 case "$core" in
  terrace4|terrace8) top=SummitSystem;flags+=" -DPARALLEL -DPACKED -DPAIRED -DSUMMIT_LANES=${core#terrace}" ;;
  terrace-hart) top=SummitHart ;;
+ confluence) top=Confluence; driver=confluence.cpp; [[ "$bank" = terrace ]] || exit 2 ;;
  *) exit 2 ;;
 esac
 case "$bank" in
@@ -38,6 +40,6 @@ lint_top "$top"
 build="$build/$bank"
 mkdir -p "$build"
 verilator --cc --exe -j "${JOBS:-4}" -O3 -CFLAGS "$flags -I$cache" \
-  --output-split 8000 --Mdir "$build" "${args[@]}" "$sim/main.cpp" "$cache/VTerraceSlice__ALL.a"
+  --output-split 8000 --Mdir "$build" "${args[@]}" "$sim/$driver" "$cache/VTerraceSlice__ALL.a"
 make -C "$build" -f "V$top.mk" -j "${JOBS:-4}" OPT_FAST=-O2 "V${top}__ALL.a"
 make -C "$build" -f "V$top.mk" -j "${JOBS:-4}" OPT_FAST=-O2 "V$top"

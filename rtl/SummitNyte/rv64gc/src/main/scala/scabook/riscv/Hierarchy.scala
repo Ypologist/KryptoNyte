@@ -29,7 +29,7 @@ class ReadSector extends Bundle {
 
 // One update per bank. The extra asynchronous tag/data read is instantiated
 // only on the two-lookup L1D. It cannot fill a miss or write a tag.
-class Sectors(c: Cache) extends Module {
+class Sectors(c: Cache, measured: Boolean = false) extends Module {
   require((c.ports == 1 || c.ports == 2) && c.line == 64 && c.banks >= 2)
   // Each line contains eight independently tagged sectors. Changing the
   // number of banks must not silently resize the cache.
@@ -44,6 +44,7 @@ class Sectors(c: Cache) extends Module {
     val value = Output(UInt(64.W))
     val update = Flipped(Valid(new SectorLine))
     val ready = Output(Bool())
+    val removed = if(measured) Some(Output(UInt(8.W))) else None
   })
   val cursor = RegInit(0.U((idx+1).W))
   val init = !cursor(idx)
@@ -66,6 +67,8 @@ class Sectors(c: Cache) extends Module {
   // All store invalidations replace the relevant set with invalid tags.
   // This conservative policy needs no second read port for tag lookup.
   val value = io.update.bits
+  io.removed.foreach(_ := Mux(!init && io.update.valid && !value.valid,
+    PopCount(lines.map(_(index(value.tag)).valid)),0.U))
   for (k <- lines.indices) {
     when(init) {
       lines(k)(cursor(idx-1,0)) := 0.U.asTypeOf(new SectorLine)
@@ -77,6 +80,15 @@ class Sectors(c: Cache) extends Module {
     rr := Mux(rr===(c.ways-1).U,0.U,rr+1.U)
   }
   when(!init) { assert(PopCount(ways) <= 1.U) }
+}
+
+class SectorAudit extends Bundle {
+  val active = Bool()
+  val primary = Bool()
+  val secondary = Bool()
+  val invalid = Bool()
+  val l1 = UInt(8.W)
+  val l2 = UInt(8.W)
 }
 
 class BankCounters extends Bundle {
@@ -103,7 +115,7 @@ class ExtraDemand extends Bundle {
 // One miss owner and one backing beat per bank. A lookup
 // may start a read miss before retirement but no speculative store enters
 // the one-entry write-through buffer. Sectors are always in ordinary DRAM.
-class DataBank(p: Summit) extends Module {
+class DataBank(p: Summit, measured: Boolean = false) extends Module {
   val l1 = p.l1d
   val l2 = p.l2
   // The L2 and L1D carry a single outstanding record across both levels.
@@ -120,9 +132,10 @@ class DataBank(p: Summit) extends Module {
     val invalidate = Flipped(Valid(UInt(61.W)))
     val idle = Output(Bool())
     val stats = Output(new BankCounters)
+    val observe = if(measured) Some(Output(new SectorAudit)) else None
   })
-  val first = Module(new Sectors(l1)).io
-  val second = Module(new Sectors(l2)).io
+  val first = Module(new Sectors(l1,measured)).io
+  val second = Module(new Sectors(l2,measured)).io
   val q = io.probe
   val key = q.addr(63,3)
   val init = !first.ready || !second.ready
@@ -140,6 +153,14 @@ class DataBank(p: Summit) extends Module {
   val same = store && buffer.addr(63,3) === key
   val covered = same && buffer.addr === q.addr && buffer.size >= q.size
   val lookup = q.valid && !init && !io.invalidate.valid
+  io.observe.foreach { o =>
+    o.active := lookup
+    o.primary := first.hit
+    o.secondary := first.extra.get.hit
+    o.invalid := io.invalidate.valid || (io.accept && q.store)
+    o.l1 := first.removed.get
+    o.l2 := second.removed.get
+  }
   val miss = lookup && !q.store && !first.hit && !same && !matching.orR
   fifo.enq.valid := miss
   fifo.enq.bits := key

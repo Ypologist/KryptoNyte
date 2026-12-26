@@ -8,6 +8,9 @@ There are no special simulator instructions.
 [Terrace](../../../tests/sim/summit/TERRACE.md) connects Crest and the
 protected hart to banked, write-back caches and split translation buffers.
 
+[Confluence](../../../tests/sim/summit/CONFLUENCE.md) shares eight execution slots dynamically
+between two hardware threads and retains Crest Twin as a fixed-split control.
+
 ## Reproduce a stage
 
 Use the repository root, Python 3, JDK 25, sbt 1.12.9, Verilator 5.032,

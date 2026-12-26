@@ -343,6 +343,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "confluence" => () => new Confluence(Summit.terrace8)
     case "terrace8" => () => new SummitSystem(Summit.terrace8)
     case "terrace4" => () => new SummitSystem(Summit.terrace4)
     case "terrace-hart" => () => new SummitHart(Summit.terraceHart)
@@ -362,6 +363,7 @@ object GenerateSummit extends App {
     case "guarded-twin" => () => new Spatial(Summit.guardedTwin)
     case "flight" => () => new SummitSystem(Summit.flight)
     case "split" => () => new SummitSystem(Summit.splitScan)
+    case "crest-twin-meter" => () => new Spatial(Summit.crestTwin,measured=true)
     case "crest-twin" => () => new Spatial(Summit.crestTwin)
     case "crest4" => () => new SummitSystem(Summit.crest4)
     case "crest8" => () => new SummitSystem(Summit.crest8)

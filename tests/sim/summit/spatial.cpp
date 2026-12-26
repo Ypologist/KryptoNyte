@@ -2,6 +2,9 @@
 // store. The precise path also carries serialized device and atomic requests.
 #include "VSpatial.h"
 #include "trace.h"
+#ifdef DEMAND_METER
+#include "demand.h"
+#endif
 #include <algorithm>
 #include <array>
 
@@ -86,6 +89,10 @@ int main(int argc,char** argv) try {
 #endif
     Verilated::threadContextp()->threads(1);
     VSpatial d;
+#ifdef DEMAND_METER
+    DemandMeter meter;
+    Word invalidated=0,l1Lost=0,l2Lost=0;
+#endif
     Bus bus[]={BUS(io_ram_0),BUS(io_ram_1),BUS(io_ram_2),BUS(io_ram_3),
 #if BANKS==8
                BUS(io_ram_4),BUS(io_ram_5),BUS(io_ram_6),BUS(io_ram_7),
@@ -187,6 +194,18 @@ int main(int argc,char** argv) try {
                 fprintf(stderr,"read h0 cycle=%lu addr=%lx value=%lx\n",cycles,serial.address,serial.read);
         }
 #endif
+#ifdef DEMAND_METER
+        const Word samples[]={d.io_meter_0,d.io_meter_1,d.io_meter_2,d.io_meter_3,
+                             d.io_meter_4,d.io_meter_5,d.io_meter_6,d.io_meter_7};
+        for(unsigned j=0;j<8;j++) if(samples[j]>>52) {
+            auto t=samples[j];
+            meter.observe(j/width,cycles,t&((Word(1)<<50)-1),(t>>51)&1,(t>>50)&1);
+        }
+        for(auto v:{d.io_erased_0,d.io_erased_1,d.io_erased_2,d.io_erased_3,
+                    d.io_erased_4,d.io_erased_5,d.io_erased_6,d.io_erased_7}) {
+            invalidated+=v>>16;l1Lost+=(v>>8)&255;l2Lost+=v&255;
+        }
+#endif
         TRAP(0);
         unsigned i0=__builtin_popcount(d.io_internal_0_issue);
         unsigned i1=0;
@@ -256,6 +275,10 @@ int main(int argc,char** argv) try {
     fprintf(stderr,"secondaryHits=%lu banks=%d records=%d\n",extras,BANKS,RECORDS);
     fprintf(stderr,"icFills=%lu splitCycles=%lu\n",iFills,iSplits);
     fprintf(stderr,"fp=%lu,%lu fpMixed=%lu fpFull=%lu\n",fp[0],fp[1],fpMixed,fpFull);
+#ifdef DEMAND_METER
+    meter.report(harts);
+    fprintf(stderr,"clears=%lu lostL1=%lu lostL2=%lu\n",invalidated,l1Lost,l2Lost);
+#endif
     d.final();
     if (boot) return soc.done ? 0:1;
     return visible==1 && exitval==1 ? 0:1;

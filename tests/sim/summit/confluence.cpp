@@ -1,0 +1,281 @@
+// One clocked SMT2 top, one shared Terrace hierarchy. RTL arbitrates
+// the two windows and assigns operation classes to physical lanes.
+#include "VConfluence.h"
+#include "trace.h"
+#include "terrace.h"
+#include "demand.h"
+
+struct Bus {
+    CData &valid,&size,&write,&ready,&error;
+    QData &addr,&data,&read;
+};
+struct Request {
+    Bus pin;
+    CData &offer,&store,&size;
+    QData &addr,&token;
+    bool sampled=false,hit=false;
+    Word id=0;
+};
+struct Fetch { CData &valid,&ready; QData &address; VlWide<8>& bits; };
+struct Event { CData &valid,&mode,&fp,&rd; QData &pc,&data; IData &inst; CData &flags; };
+struct Status {
+    CData &issue,&dispatch,&fp,&mul,&br,&early,&forwarded,&retry,&redirect,&head,&precise;
+    SData &rows;
+    CData &trap;
+    QData &pc,&cause,&tval;
+};
+#define BUS(p) {d.p##_valid,d.p##_size,d.p##_write,d.p##_ready,d.p##_error,d.p##_address,d.p##_data,d.p##_read}
+#define FETCH(p) {d.p##_valid,d.p##_ready,d.p##_address,d.p##_bits}
+#define REQ(h,j) {BUS(io_data_##h##_##j),d.io_request_##h##_##j##_valid,d.io_request_##h##_##j##_store, \
+    d.io_request_##h##_##j##_size,d.io_request_##h##_##j##_addr,d.io_token_##h##_##j}
+#define EVENT(h,j) {d.io_committed_##h##_##j##_valid,d.io_committed_##h##_##j##_mode, \
+    d.io_committed_##h##_##j##_fp,d.io_committed_##h##_##j##_rd,d.io_committed_##h##_##j##_pc, \
+    d.io_committed_##h##_##j##_data,d.io_committed_##h##_##j##_insn,d.io_committed_##h##_##j##_flags}
+#define STATUS(h) {d.io_stats_##h##_issue,d.io_stats_##h##_dispatch,d.io_stats_##h##_floating, \
+    d.io_stats_##h##_multiply,d.io_stats_##h##_branches,d.io_stats_##h##_detail_probe, \
+    d.io_stats_##h##_detail_forwarded,d.io_stats_##h##_detail_retry,d.io_stats_##h##_redirect, \
+    d.io_stats_##h##_detail_head,d.io_stats_##h##_precise,d.io_stats_##h##_rows, \
+    d.io_trap_##h##_valid,d.io_trap_##h##_pc,d.io_trap_##h##_cause,d.io_trap_##h##_tval}
+#define ROW(f,h) {f(h,0),f(h,1),f(h,2),f(h,3),f(h,4),f(h,5),f(h,6),f(h,7)}
+
+static unsigned pop(unsigned n) { return __builtin_popcount(n); }
+
+struct Counts {
+    Word total=0,traps=0,issue=0,issued[9]={},commits[9]={},zero[9]={},idle=0,maxGap=0;
+    Word above=0,raced=0,checked=0,retries=0,forwards=0,redirect=0,rows=0;
+    void record(Status& s,unsigned n,bool replay,bool mixed) {
+        auto k=pop(s.issue);
+        ++issued[k];++commits[n];total+=n;issue+=k;
+        if(!n)++zero[s.head];
+        if(n) idle=0; else maxGap=std::max(maxGap,++idle);
+        above+=mixed && k>4;
+        checked+=pop(s.early);
+        raced+=replay;retries+=pop(s.retry);
+        forwards+=pop(s.forwarded);redirect+=s.redirect;rows+=s.rows;
+    }
+    void report(unsigned h,Word clocks) {
+        fprintf(stderr,"hart=%u cycles=%lu retired=%lu issue=%lu traps=%lu mixedAbove4=%lu "
+                "maxGap=%lu replay=%lu probes=%lu retries=%lu forwards=%lu redirects=%lu rows=%lu\n",
+                h,clocks,total,issue,traps,above,maxGap,raced,checked,retries,forwards,redirect,rows);
+        auto hist=[h](const char* s,auto& row){
+            fprintf(stderr,"%s%u",s,h);
+            for(auto x:row)fprintf(stderr," %lu",x);
+            fputc('\n',stderr);
+        };
+        hist("issue",issued);hist("retire",commits);hist("noCommit",zero);
+    }
+};
+
+int main(int argc,char** argv) try {
+    Platform soc;
+    Reference ref;
+    unsigned harts=1,wait=0,tick=1,traplog=20;
+    Word limit=10000000,progress=0,deny=~Word(0);
+    bool direct=std::getenv("SUMMIT_DIRECT"),recheck=std::getenv("SUMMIT_REREAD");
+    const bool replayLog=std::getenv("SUMMIT_REPLAY_LOG");
+    const char *signature=nullptr;
+    FILE* trace=nullptr;
+    for(int i=1;i<argc;i++) {
+        std::string key=argv[i];
+        auto arg=[&](){check(++i<argc,key+" needs value");return argv[i];};
+        auto num=[&](){return strtoul(arg(),nullptr,0);};
+        if(key=="--elf")soc.elf(arg());
+        else if(key=="--harts")harts=num();
+        else if(key=="--tick")tick=num();
+        else if(key=="--traps")traplog=num();
+        else if(key=="--wait")wait=num();
+        else if(key=="--deny-word")deny=num();
+        else if(key=="--cycles")limit=num();
+        else if(key=="--progress")progress=num();
+        else if(key=="--spike")ref.start(arg());
+        else if(key=="--signature")signature=arg();
+        else if(key=="--trace"){trace=fopen(arg(),"w");check(trace,"trace output");}
+        else if(key=="--direct")direct=true;
+        else if(key=="--reread")recheck=true;
+        else check(false,"unexpected option "+key);
+    }
+    check(harts>=1 && harts<=2 && tick && wait<1024 && soc.tohost,"bare platform parameters");
+    check(!ref.stream || harts==1,"use duet.py for independent references");
+    check(deny==~Word(0) || (dram(deny,8) && !(deny&7)),"denied address");
+    Verilated::threadContextp()->threads(1);
+    VConfluence d;
+    Bus serial=BUS(io_serial),fetch[]={BUS(io_fetch_0),BUS(io_fetch_1)};
+    Fetch block[]={FETCH(io_block_0),FETCH(io_block_1),FETCH(io_extra_0),FETCH(io_extra_1)};
+    Request ports[2][8]={ROW(REQ,0),ROW(REQ,1)};
+    Event commits[2][8]={ROW(EVENT,0),ROW(EVENT,1)};
+    Status st[]={STATUS(0),STATUS(1)};
+    Counts c[2];
+    DemandMeter meter;
+    Interval roi[2];
+    auto cache=direct?nullptr:std::make_unique<Terrace>(soc);
+    const bool timed=std::getenv("TERRACE_GU");
+    for(unsigned h=0;h<harts && timed;h++) {
+        auto& a=roi[h];a.hart=h;a.firstPC=base+(Word(h)<<24)+0x16f4;a.lastPC=a.firstPC+6;
+    }
+    Word cycle=0,exitval=0,mixed=0,all=0,fpMixed=0,fpFull=0,stall=0,occupied[9]={},issued[9]={};
+    Word requests=0,stores=0,samples=0;
+    unsigned random=1;
+    auto allow=[&](){
+        if(!wait)return true;
+        random=1664525*random+1013904223;
+        return ((random>>8)%(wait+1))==0;
+    };
+    d.io_enable=(1<<harts)-1;
+    d.io_recheck=recheck;
+    d.io_deviceWord=soc.tohost>>3;
+    d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
+    while(cycle<limit && !exitval) {
+        soc.mtime=cycle/tick;
+        const unsigned next0=soc.pending(0),next1=soc.pending(1);
+        const bool changed=cycle==0 || next0!=d.io_pending_0 || next1!=d.io_pending_1;
+        d.io_time=soc.mtime;
+        d.io_pending_0=next0;d.io_pending_1=next1;
+        // The rising evaluation already settled the next cycle's previews.
+        // They are independent of ready and read. Refresh on IRQ changes.
+        if(changed)d.eval();
+        d.clock=0;
+        unsigned order=d.io_phase;
+        for(unsigned t=0;t<2;t++) {
+            auto& b=fetch[t];
+            b.ready=b.error=0;
+            if(!b.valid || !allow()) continue;
+            unsigned bytes=1u<<b.size;
+            Word v=0;
+            if(cache && dram(b.addr,bytes)) b.ready=cache->fetch(b.addr,bytes,&v);
+            else {
+                b.ready=1;v=soc.load(b.addr,bytes);
+                b.error=!(dram(b.addr,bytes) || (b.addr>=0x1000 && b.addr<=0x1028-bytes));
+            }
+            b.read=v;
+        }
+        unsigned blocks=0;
+        for(unsigned k=0;k<4;k++) {
+            auto& f=block[k^order];
+            f.ready=0;
+            if(!f.valid || !allow())continue;
+            ++blocks;
+            check(dram(f.address,32),"fetch range");
+            if(cache)f.ready=cache->fetch(f.address,32,f.bits.data());
+            else {memcpy(f.bits.data(),soc.ram.get()+(f.address-base),32);f.ready=1;}
+        }
+        check(blocks<=2,"fetch width");
+        serial.ready=serial.error=0;
+        const bool slow=serial.valid;
+        const auto sa=serial.addr;
+        const auto sn=1u<<serial.size;
+        const bool cacheable=slow && cache && dram(sa,sn) && ((sa>>3)!=(soc.tohost>>3));
+        if(slow && allow()) {
+            Word v=0;
+            if(cacheable)serial.ready=cache->probe(sa,sn,v,serial.write);
+            else {v=soc.peek(sa,sn);serial.ready=1;}
+            serial.read=v;
+            serial.error=serial.ready && ((deny>>3)==(sa>>3) ||
+                !(dram(sa,sn) || soc.device(sa) || (!serial.write && sa>=0x1000 && sa<=0x1028-sn)));
+        }
+        unsigned rd=0,wr=0;
+        for(unsigned j=0;j<8;j++)for(unsigned t=0;t<2;t++) {
+            auto& a=ports[t^order][j];
+            auto& b=a.pin;b.ready=b.error=0;
+            a.sampled=false;
+            if(!a.offer) continue;
+            check(!slow && dram(a.addr,1u<<a.size),"invalid preview");
+            if(a.store) ++wr; else ++rd;
+            if(!allow()){++stall;continue;}
+            Word v=0;
+            if(cache) {
+                auto tries=cache->totals.dc,hits=cache->totals.dh;
+                b.ready=cache->probe(a.addr,1u<<a.size,v,a.store);
+                a.sampled=cache->totals.dc!=tries;
+                a.hit=cache->totals.dh!=hits;
+                a.id=a.token;
+                samples+=a.sampled;
+            } else { b.ready=1;v=soc.load(a.addr,1u<<a.size); }
+            b.read=v;
+            b.error=b.ready && (a.addr>>3)==(deny>>3);
+        }
+        check(rd<=4 && wr<=2,"data width");
+        d.eval();
+        check(slow==serial.valid && (!slow || sa==serial.addr),"changed serialized address");
+        unsigned fence=0,ret=0;
+        const bool together=st[0].issue && st[1].issue;
+        unsigned fp=pop(st[0].fp)+pop(st[1].fp);
+        unsigned issue=pop(st[0].issue)+pop(st[1].issue);
+        check(issue<=8 && !(st[0].issue & st[1].issue) &&
+              fp<=6 && pop(st[0].mul)+pop(st[1].mul)<=4 &&
+              pop(st[0].br)+pop(st[1].br)<=4,"issue classes");
+        mixed+=together;all+=issue==8;fpMixed+=st[0].fp && st[1].fp;fpFull+=fp==6;
+        ++issued[issue];
+        for(unsigned h=0;h<harts;h++) {
+            unsigned n=0;
+            auto& s=st[h];
+            for(unsigned j=0;j<8;j++) {
+                auto& a=ports[h][j];auto& b=a.pin;
+                const bool accepted=b.valid && b.ready;
+                if(a.sampled) {
+                    check(a.token==a.id && a.offer,"changed demand identity");
+                    meter.observe(h,cycle,a.token,a.hit,accepted);
+                }
+                auto& r=commits[h][j];
+                if(accepted) {
+                    check(a.offer && a.addr==b.addr && a.store==b.write &&
+                          a.size==b.size && (a.sampled || !cache),"lost request");
+                    if(b.error)
+                        fprintf(stderr,"replay cycle=%lu slot=%u addr=%lx write=%d\n",cycle,j,b.addr,b.write);
+                    else {
+                        ++requests;stores+=b.write;
+                        if(cache)cache->accept(b.addr,1u<<b.size,b.write,b.data);
+                        if(b.write) {
+                            check(r.valid,"store before commit");
+                            soc.accept(b.addr,1u<<b.size,true,b.data);
+                        }
+                        if(replayLog && h==0 && (s.early>>j&1))
+                            fprintf(stderr,"early h0 cycle=%lu addr=%lx value=%lx\n",cycle,b.addr,b.read);
+                    }
+                }
+                if(!r.valid)continue;
+                check(j==n && !(s.trap && r.pc==s.pc),"retirement prefix");
+                n++;
+                if((r.inst&0x707f)==0x100f)fence=1;
+                roi[h].event(cycle,h,r.mode,r.pc);
+                ref.consume(r.mode,r.pc,r.inst,r.fp,r.rd,r.data);
+                if(trace)fprintf(trace,"%lu %u %u %016lx %08x %c%u %016lx %02x\n",cycle,h,r.mode,r.pc,
+                                 r.inst,r.fp?'f':'x',r.rd,r.data,r.flags);
+            }
+            if(replayLog && !h && s.precise)fprintf(stderr,"step h0 cycle=%lu\n",cycle);
+            if(s.trap && c[h].traps++<traplog)
+                fprintf(stderr,"trap h%u cycle=%lu pc=%lx cause=%lx tval=%lx\n",h,cycle,s.pc,s.cause,s.tval);
+            c[h].record(s,n,(d.io_replay>>h)&1,together);
+            ret+=n;
+        }
+        check(ret<=8,"retirement width");
+        ++occupied[ret];
+        if(slow && serial.ready && !serial.error) {
+            if(cacheable)cache->accept(sa,sn,serial.write,serial.data);
+            if(replayLog && !d.io_owner && !serial.write)
+                fprintf(stderr,"read h0 cycle=%lu addr=%lx value=%lx\n",cycle,sa,serial.read);
+            soc.accept(sa,sn,serial.write,serial.data);
+            if(serial.write && sa==soc.tohost)exitval=soc.load(sa,8);
+        }
+        if(cache)cache->finish(fence);
+        if(progress && !(cycle%progress))fprintf(stderr,"cycle %lu retired %lu,%lu traps %lu,%lu pc %lx,%lx\n",
+              cycle,c[0].total,c[1].total,c[0].traps,c[1].traps,d.io_pc_0,d.io_pc_1);
+        d.clock=1;d.eval();++cycle;
+    }
+    if(trace)check(!fclose(trace),"trace close");
+    if(signature)soc.signature(signature);
+    if(ref.stream){fprintf(stderr,"matched=%lu\n",ref.count);fclose(ref.stream);}
+    if(cache) {cache->totals.print("hierarchy");meter.report(harts);}
+    for(unsigned h=0;h<harts;h++) {c[h].report(h,cycle);roi[h].report();}
+    fprintf(stderr,"shared mode=%s check=%d cycles=%lu retired=%lu,%lu issue=%lu,%lu mixed=%lu all8=%lu traps=%lu,%lu "
+            "exit=%lx visible=%lx fpFull=%lu fpMixed=%lu stalls=%lu requests=%lu stores=%lu sampled=%lu\n",
+            direct?"direct":"terrace",recheck,cycle,c[0].total,c[1].total,c[0].issue,c[1].issue,
+            mixed,all,c[0].traps,c[1].traps,exitval,exitval,fpFull,fpMixed,stall,requests,stores,samples);
+    for(auto h:{issued,occupied}) {
+        fprintf(stderr,"%s",h==issued?"issueTotal":"commitTotal");
+        for(unsigned j=0;j<=8;j++)fprintf(stderr," %lu",h[j]);
+        fputc('\n',stderr);
+    }
+    d.final();return exitval==1?0:1;
+} catch(const std::exception& e) {
+    fprintf(stderr,"error %s\n",e.what());return 2;
+}
