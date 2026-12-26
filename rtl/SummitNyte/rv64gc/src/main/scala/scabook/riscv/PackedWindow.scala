@@ -183,7 +183,9 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     })
     (poisoned.get | matchWord) & done & load & live
   }.getOrElse(0.U(n.W))
-  val eligible = lanes.map(j => run && j.U < used && (j < cw).B &&
+  // Only pooled contexts need the prefix before arbitration. Measurement
+  // alone must leave the unshared control and selection logic intact.
+  val eligible = if(!pooled) Seq.empty else lanes.map(j => run && j.U < used && (j < cw).B &&
     (0 to j).map(i => done(at(i)) && !bad(at(i))).reduce(_ && _))
   shared.foreach { ctx =>
     ctx.wantPop := count(eligible)
@@ -205,7 +207,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     // both harts could publish stores, prohibit a store->load inversion
     // on either side. With a single writer, put the reader first.
     val afterWrite = shared.map(c => c.peerStore && b.load && any(popStores.take(j))).getOrElse(false.B)
-    val ok = prefix && doneHere && popCredit(j) && !afterWrite
+    val ok = if(pooled) prefix && doneHere && popCredit(j) && !afterWrite else prefix && doneHere
     val safe = !bad(k)
     val conflict = any((0 until j).map(i => bind(i) &&
       (bank(addresses(i)) === bank(addresses(j)) || (d(i).store && b.load))))
@@ -295,15 +297,16 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     def open(group: Seq[Bool], cap: Int) = if (j<cap) true.B else count(group.take(j)) < cap.U
     val ports = Seq((load,open(ldOps,nl)),(store,open(stOps,ns)),(branch,open(brOps,nb)),
       (complex,open(mulOps,mul)),(fp,open(fpOps,nfp)),(divide,count(divOps.take(j)) < divCount))
-    val blocked = union(ports.zipWithIndex.map { case ((mask,ok),i) =>
-      val closed = shared.map(_.slot(j).blocked(i)).getOrElse(!ok)
-      Mux(closed,mask,0.U(n.W))
-    })
+    val blocked = shared match {
+      case None => union(ports.map { case (mask,ok) => Mux(ok,0.U(n.W),mask) })
+      case Some(ctx) => union(ports.zipWithIndex.map { case ((mask,_),i) =>
+        Mux(ctx.slot(j).blocked(i),mask,0.U(n.W))
+      })
+    }
     val ordinary = remaining & candidates & ~blocked
     val extra = if(j>=half && cfg.chain) remaining & bypass & ~blocked else 0.U(n.W)
     val grant = oldest(Mux(ordinary.orR,ordinary,extra))
-    val offer = run && (j<iw).B && grant.orR
-    shared.foreach { ctx => ctx.slot(j).offer := offer }
+    shared.foreach { ctx => ctx.slot(j).offer := run && (j<iw).B && grant.orR }
     selected(j) := Mux(shared.map(_.slot(j).grant).getOrElse(run && (j<iw).B),grant,0.U)
     linked(j) := !ordinary.orR && selected(j).orR
     issue(j) := selected(j).orR
@@ -325,8 +328,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val actual = Wire(Vec(w,UInt(64.W)))
   for(j <- lanes) {
     val op = req(j)
-    val fall = X.next(op.pc,op.raw)
     if(pooled) {
+      val fall = X.next(op.pc,op.raw)
       val a = shared.get.slot(j)
       a.kind := Cat(divOps(j),fpOps(j),mulOps(j),brOps(j),stOps(j),ldOps(j))
       a.inst := op.inst
@@ -343,8 +346,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       a.a := left(j)
       a.b := right(j)
       a.pc := op.pc
-      a.fall := fall
-      actual(j) := Mux(op.control,a.target,fall)
+      a.fall := X.next(op.pc,op.raw)
+      actual(j) := Mux(op.control,a.target,a.fall)
     }
     miss(j) := brOps(j) && actual(j) =/= op.prediction
     when(issue(j)) { next(idx(j)) := actual(j) }
@@ -360,7 +363,9 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   // The same ports carry committed writes and side-effect-free probes.
   // Reserve the complete retirement prefix before assigning spare ports.
   // No combinational dependence on a memory response in preview/arbitration.
-  val reserve = lanes.map(j => eligible(j) && binding(j) && popCredit(j))
+  val reserve = if(pooled) lanes.map(j => eligible(j) && binding(j) && popCredit(j))
+    else lanes.map(j => run && j.U < used && (j < cw).B && binding(j) &&
+      (0 to j).map(i => done(at(i)) && !bad(at(i))).reduce(_ && _))
   val portMask = bits(reserve)
   val aliases = lanes.map(j => sq.check(src(j).ticket,addr(j),req(j).func(1,0)))
   val legalMem = lanes.map(j => legal(addr(j),req(j).func(1,0)))
@@ -555,7 +560,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val rd = name(op)
     val space = (!op.store || (stores +& count(pushStores.take(j))) < depth.U) &&
       (!op.load || (loads +& count(pushLoads.take(j))) < maxLoads.U)
-    alloc(j) := admit && shared.map(c => j.U < c.push).getOrElse(true.B) && (j < limit).B && j.U < available && j.U < supply && space
+    val granted = shared.map(c => admit && j.U < c.push).getOrElse(admit)
+    alloc(j) := granted && (j < limit).B && j.U < available && j.U < supply && space
     admit = alloc(j)
     val nextMap = WireDefault(ratNext)
     when(alloc(j) && rd.orR) { nextMap(rd) := t }
