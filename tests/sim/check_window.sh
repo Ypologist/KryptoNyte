@@ -6,7 +6,7 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
-  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|step64|pool64|line64|pool128|loom64|flight64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced|muladd|flow64|pair64)
+  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|step64|pool64|line64|pool128|silk64|flight64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced|muladd|flow64|pair64)
     model=DeepNyte
     processor=$name
     width=4
@@ -33,7 +33,7 @@ case "$name" in
   *) echo "Unknown speculative configuration" >&2; exit 1 ;;
 esac
 case "$name" in
-  pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|step64|pool64|line64|pool128|loom64|flight64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64) testTask+=" *PendingStoresSpec" ;;
+  pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|step64|pool64|line64|pool128|silk64|flight64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64) testTask+=" *PendingStoresSpec" ;;
 esac
 core="rtl/$model/rv32i"
 sim="tests/sim/build/${name}_sim"
@@ -56,7 +56,7 @@ while IFS= read -r elf; do
   python3 tests/riscof/issue_trace.py "$dut/wait.trace" "$dut/../ref/spike.log" "$dut/test.elf"
 done < <(find "$suite" -path '*/dut/test.elf' | sort)
 expected=40
-if [[ $name == d7mul || $name == mul4 || $name == mulflow || $name == rapid || $name == swift || $name == pstack || $name == pahead || $name == ptag || $name == plink || $name == pqueue || $name == ptwin || $name == pslice || $name == pburst || $name == pfinish || $name == carry64 || $name == launch64 || $name == pulse64 || $name == surge64 || $name == spark64 || $name == ribbon64 || $name == weft64 || $name == dash64 || $name == step64 || $name == pool64 || $name == line64 || $name == pool128 || $name == loom64 || $name == flight64 || $name == pivot64 || $name == shelter64 || $name == bridge64 || $name == reach64 || $name == chain64 || $name == weave64 || $name == splice64 || $name == rejoin64 || $name == crest64 || $name == glide64 || $name == trim64 || $name == sprint64 || $name == prism64 || $name == jet64 || $name == stride64 || $name == paced || $name == flow64 || $name == pair64 || $name == muladd ]]; then
+if [[ $name == d7mul || $name == mul4 || $name == mulflow || $name == rapid || $name == swift || $name == pstack || $name == pahead || $name == ptag || $name == plink || $name == pqueue || $name == ptwin || $name == pslice || $name == pburst || $name == pfinish || $name == carry64 || $name == launch64 || $name == pulse64 || $name == surge64 || $name == spark64 || $name == ribbon64 || $name == weft64 || $name == dash64 || $name == step64 || $name == pool64 || $name == line64 || $name == pool128 || $name == silk64 || $name == flight64 || $name == pivot64 || $name == shelter64 || $name == bridge64 || $name == reach64 || $name == chain64 || $name == weave64 || $name == splice64 || $name == rejoin64 || $name == crest64 || $name == glide64 || $name == trim64 || $name == sprint64 || $name == prism64 || $name == jet64 || $name == stride64 || $name == paced || $name == flow64 || $name == pair64 || $name == muladd ]]; then
   expected=44
   for op in mul mulh mulhsu mulhu; do
     [[ $(find "$suite" -iname "*$op-*.S" -type d | wc -l) == 1 ]]
@@ -87,7 +87,7 @@ done
 # port. The private-load variants must retry the load in order instead
 # of relying on the legacy unqualified, same-row store bypass.
 private=0
-case "$name" in rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|step64|pool64|line64|pool128|loom64|flight64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced) private=1;; esac
+case "$name" in rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|step64|pool64|line64|pool128|silk64|flight64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced) private=1;; esac
 awk -v width="$width" -v private="$private" 'NR>1 {
   if ($4 == 2^width - 1) full++
   if ($2 && $8) bypass++

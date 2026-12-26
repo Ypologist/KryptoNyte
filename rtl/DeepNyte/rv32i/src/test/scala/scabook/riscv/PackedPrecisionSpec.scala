@@ -21,7 +21,7 @@ class Line64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, 
 
 class Pool128PrecisionSpec extends PackedPrecisionSpec(PackedConfig(entries = 128, pace = true, loadGap = 2, continueStore = true, pooled = true))
 
-class Loom64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, stageWrites = true, localSelect = true))
+class Silk64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, stageWrites = true, localSelect = true))
 
 class Flight64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true))
 

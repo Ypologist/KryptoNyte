@@ -282,8 +282,9 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val haveB = RegInit(0.U(n.W))
   val earlyWake = WireDefault(0.U(c.phys.W))
   // A provisional wake can enter the priority tree as soon as the
-  // two registered read tags are known. Validation is a final enable.
-  // On a miss replay the *entire* selection, including split stores.
+  // two registered read tags are known. Denial masks only dependent
+  // selections. Unrelated arithmetic and other split stores keep moving.
+  val poison = WireDefault(0.U(c.phys.W))
   val retry = WireDefault(false.B)
   val available = ready | earlyWake
   val aReady = bits(slots.map(i => available(entries(i).a)))
@@ -331,7 +332,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   }
   // An excess read deliberately remains ready in the issue window. Do
   // not turn it into an ordered operation just because two ports are busy.
-  val grants = if (!c.pace) proposed else if (c.pooled) {
+  val scheduled = if (!c.pace) proposed else if (c.pooled) {
     val isLoad = bits(slots.map(j => entries(j).inst(6,0) === RiscvOpcodes.LOAD))
     val requesting = proposed.map(g => (g & isLoad).orR)
     lanes.map(i => if (i < 2) proposed(i) else
@@ -359,6 +360,12 @@ class PackedDeep(val c: PackedConfig) extends Module {
       Mux(load(i) && PopCount(older) >= 2.U, 0.U(n.W), proposed(i))
     }
   }
+  // Mask before consuming issue credit or recording a store half. The
+  // tentative wake only applies to a load, never to a destination of
+  // an unrelated instruction in this grant group.
+  val denied = if (c.localSelect) bits(slots.map(i =>
+    poison(entries(i).a) || poison(entries(i).b))) else 0.U(n.W)
+  val grants = scheduled.map(g => g & ~denied)
   val chosen = union(grants)
   if (c.pooled) {
     for (g <- proposed) { assert(PopCount(g) <= 1.U) }
@@ -393,7 +400,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   }
   val outcomes = execution.map(_._2)
   val nextPC = outcomes.map(r => Mux(r.taken, r.target, r.pc + 4.U))
-  // A rejected offer in Loom cancels selection only. Flight has
+  // A rejected offer in Silk cancels selection only. Flight has
   // already granted the consumer and must cancel its execution too.
   val undoExecute = if (c.aheadRead) retry else false.B
   val misses = lanes.map { i =>
@@ -428,7 +435,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
         val x = entries(j)
         val early = x.rd.orR && !ScalarProduct.accepts(x.inst) &&
           x.inst(6,0) =/= RiscvOpcodes.LOAD
-        Mux(early && proposed(i)(j), UIntToOH(x.dst, c.phys), 0.U(c.phys.W))
+        Mux(early && proposed(i)(j) && !denied(j), UIntToOH(x.dst, c.phys), 0.U(c.phys.W))
       }
       writeReady += Mux(allow, union(names), 0.U(c.phys.W))
     } else wake(s.dst, issue(i) && fast)
@@ -555,6 +562,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val states = Wire(Vec(2, UInt(5.W)))
   val forwarded = collection.mutable.ArrayBuffer.empty[UInt]
   val failed = collection.mutable.ArrayBuffer.empty[Bool]
+  val revoked = collection.mutable.ArrayBuffer.empty[UInt]
   def extend(raw: UInt, inst: UInt): UInt = {
     val signed = !inst(14)
     MuxLookup(inst(13,12), raw)(Seq(
@@ -604,7 +612,8 @@ class PackedDeep(val c: PackedConfig) extends Module {
       }
       val consumed = lanes.map(i => exValid(i) && !kill(pos(i)) &&
         ((fields(i)(0) && ex(i).a === t) || (fields(i)(1) && ex(i).b === t))).reduce(_ || _)
-      failed += valid && !success && (if (c.aheadRead) consumed else true.B)
+      if (c.localSelect) revoked += Mux(valid && !success, UIntToOH(t, c.phys), 0.U)
+      failed += valid && !success && consumed
     }
     write(dest, wordIn, v)
     wake(dest, v)
@@ -615,7 +624,11 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val nextLoad = lanes.map(i => Mux(loads(i), UIntToOH(ex(i).dst, c.phys), 0.U))
     earlyWake := union(forwarded.toSeq ++ nextLoad)
   } else if (c.loadGap == 2) earlyWake := union(forwarded.toSeq)
-  if ((c.localSelect || c.aheadRead) && c.loadGap == 2) {
+  if (c.localSelect && c.loadGap == 2) {
+    poison := union(revoked.toSeq)
+    assert((chosen & denied) === 0.U)
+  }
+  if (c.aheadRead) {
     retry := failed.reduce(_ || _)
     assert(!retry || !bits(issue).orR)
   }
