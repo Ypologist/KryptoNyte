@@ -72,3 +72,18 @@ class Reach64SettingsSpec extends AnyFlatSpec {
 
 class Reach64RecoverySpec extends RecoveryChecks(DeepWindow.reach64)
 class Reach64PrecisionSpec extends AcrossChecks(DeepWindow.reach64)
+
+class Bridge64Spec extends WindowChecks(DeepWindow.bridge64)
+class Bridge64CapacitySpec extends WindowCapacityChecks(DeepWindow.bridge64)
+class Bridge64ProductSpec extends ProductPrecisionChecks(DeepWindow.bridge64)
+class Bridge64RowSpec extends ProductRowPrecisionChecks(DeepWindow.bridge64)
+class Bridge64PrivateSpec extends PrivateChecks(DeepWindow.bridge64)
+
+class Bridge64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from reach64" in {
+    assert(DeepWindow.bridge64 == DeepWindow.reach64.copy(targetFetch = true))
+  }
+}
+
+class Bridge64RecoverySpec extends RecoveryChecks(DeepWindow.bridge64)
+class Bridge64PrecisionSpec extends AcrossChecks(DeepWindow.bridge64)
