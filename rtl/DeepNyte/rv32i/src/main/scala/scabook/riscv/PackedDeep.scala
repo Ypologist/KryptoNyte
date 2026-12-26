@@ -292,7 +292,9 @@ class PackedDeep(val c: PackedConfig) extends Module {
         (if (j == 0) true.B else a(j-1)) && (if (j == a.size) true.B else !a(j)))
       val joined = (0 until math.min(4,width)).map { r =>
         val positions = (0 to math.min(a.size,r)).filter(j => r-j < b.size)
-        val right = Mux1H(positions.map(j => lowCount(j) -> hi(r-j)))
+        // A one-candidate Mux1H alone need not mask an unselected
+        // input. Explicitly zero the absent suffix at every tree level.
+        val right = union(positions.map(j => Mux(lowCount(j), hi(r-j), 0.U(half.W))))
         val active = positions.map(j => lowCount(j) && b(r-j)).reduce(_ || _)
         (Cat(right, lo.lift(r).getOrElse(0.U(half.W))), a.lift(r).getOrElse(false.B) || active)
       }
@@ -323,6 +325,11 @@ class PackedDeep(val c: PackedConfig) extends Module {
     }
   }
   val chosen = union(grants)
+  if (c.pooled) {
+    for (g <- proposed) { assert(PopCount(g) <= 1.U) }
+    assert(PopCount(chosen) === PopCount(grants.map(_.orR)))
+    assert((chosen & ~candidates) === 0.U)
+  }
   val finished = chosen & aReady & bReady
   val issue = lanes.map(i => grants(i).orR && !redirect && !halted)
   val selection = grants.map(g => OHToUInt(g))
