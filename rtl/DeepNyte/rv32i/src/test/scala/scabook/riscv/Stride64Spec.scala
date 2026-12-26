@@ -38,3 +38,15 @@ class Prism64SettingsSpec extends AnyFlatSpec {
     assert(DeepWindow.prism64 == DeepWindow.pulse64.copy(localDirection = true))
   }
 }
+
+class Sprint64Spec extends WindowChecks(DeepWindow.sprint64)
+class Sprint64CapacitySpec extends WindowCapacityChecks(DeepWindow.sprint64)
+class Sprint64ProductSpec extends ProductPrecisionChecks(DeepWindow.sprint64)
+class Sprint64RowSpec extends ProductRowPrecisionChecks(DeepWindow.sprint64)
+class Sprint64PrivateSpec extends PrivateChecks(DeepWindow.sprint64)
+
+class Sprint64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from jet64" in {
+    assert(DeepWindow.sprint64 == DeepWindow.jet64.copy(leadInteger = true))
+  }
+}
