@@ -13,11 +13,13 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         stores: Int = 8, pace: Boolean = false,
                         registerCut: Boolean = false, stageWrites: Boolean = false,
                         localSelect: Boolean = false, aheadRead: Boolean = false,
-                        pattern: Boolean = false, refillDispatch: Boolean = false) {
+                        pattern: Boolean = false, refillDispatch: Boolean = false,
+                        linkLogic: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
   require(!localSelect || (registerCut && stageWrites && pace && !pooled))
+  require(!linkLogic || (aheadRead && pooled))
   require(!refillDispatch || registerCut)
   require(!aheadRead || (pace && registerCut && loadGap == 2 && !localSelect))
   val phys = entries + 32 + 16
@@ -428,14 +430,44 @@ class PackedDeep(val c: PackedConfig) extends Module {
   // an unrelated instruction in this grant group.
   val denied = if (c.localSelect) bits(slots.map(i =>
     poison(entries(i).a) || poison(entries(i).b))) else 0.U(n.W)
-  val grants = scheduled.map(g => g & ~denied)
+  // One additional RAW edge inside a grant group. Use the fourth
+  // integer lane only if ordinary arbitration has left it empty.
+  // This is not fusion. Both operations own a name and a retirement.
+  val ordinary = scheduled.map(g => g & ~denied)
+  def shortLogic(e: PackedSlot, immediate: Boolean): Bool = {
+    val w = e.inst
+    val fn = w(14,12)
+    val imm = w(6,0) === RiscvOpcodes.OP_IMM
+    val shift = fn === 1.U || fn === 5.U
+    val base = w(31,25) === 0.U || (fn === 5.U && w(31,25) === 32.U)
+    val legal = (imm && (!shift || base)) ||
+      (!immediate.B && w(6,0) === RiscvOpcodes.OP && base)
+    !e.fetch.word.error && legal && (fn === 1.U || fn(2))
+  }
+  val companion = if (c.linkLogic) {
+    // The adjacent younger slot has no second source. Match physical
+    // names, not architectural encodings. Never wrap past the youngest.
+    val adjacent = bits(slots.map { k =>
+      val j = (k+n-1)%n
+      val p = entries(j)
+      val q = entries(k)
+      head =/= k.U && pending(k) && !aReady(k) && bReady(k) &&
+        p.rd.orR && q.a === p.dst && shortLogic(p, false) && shortLogic(q, true)
+    })
+    val laneZero = ordinary(0)
+    val successor = Cat(laneZero(n-2,0), laneZero(n-1))
+    Mux(ordinary.last.orR, 0.U(n.W), successor & adjacent)
+  } else 0.U(n.W)
+  val grants = if (c.linkLogic) ordinary.updated(3, ordinary.last | companion) else ordinary
+  val eligible = if (c.linkLogic) candidates | companion else candidates
+  val linkedA = if (c.linkLogic) aReady | companion else aReady
   val chosen = union(grants)
   if (c.pooled) {
     for (g <- proposed) { assert(PopCount(g) <= 1.U) }
     assert(PopCount(chosen) === PopCount(grants.map(_.orR)))
-    assert((chosen & ~candidates) === 0.U)
+    assert((chosen & ~eligible) === 0.U)
   }
-  val finished = chosen & aReady & bReady
+  val finished = chosen & linkedA & bReady
   val allow = !redirect && !halted && !retry
   val issue = lanes.map(i => grants(i).orR && allow)
   val capture = if (c.localSelect) proposed else grants
@@ -448,13 +480,29 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val exValid = issue.map(g => RegNext(g, false.B))
   val fields = if (c.localSelect) capture.map(g =>
     RegNext(Cat((g & bReady).orR, (g & aReady).orR)))
-    else selection.map(k => RegNext(Cat(bReady(k), aReady(k))))
+    else selection.map(k => RegNext(Cat(bReady(k), linkedA(k))))
+  val fromZero = if (c.linkLogic) Some(Wire(word())) else None
+  val useZero = if (c.linkLogic) RegNext(allow && companion.orR, false.B) else false.B
+  if (c.linkLogic) {
+    val watchRamLink = WireDefault(allow && companion.orR)
+    dontTouch(watchRamLink)
+    when(useZero) {
+      assert(exValid(0) && exValid(3) && pos(3) === (pos(0) +% 1.U))
+      assert(ex(0).rd.orR && ex(0).dst === ex(3).a)
+      assert(shortLogic(ex(0), false) && shortLogic(ex(3), true))
+      assert(!kill(pos(0)) || kill(pos(3)))
+    }
+  }
   val execution = lanes.map { i =>
     val e = ex(i)
     val op = Scalar.decode(e.fetch.pc, e.fetch.word, zmmul = true)
-    val a = operand(e.a)
+    // A rejection of either provisional input cancels this complete
+    // execute group. Never let the dependent write without its producer.
+    val a = if (c.linkLogic && i == 3) Mux(useZero, fromZero.get, operand(e.a))
+      else operand(e.a)
     val b = operand(e.b)
     val r = Scalar.execute(op, a, b, io.byteWindow, parallel = true)
+    if (i == 0) fromZero.foreach(_ := r.data)
     val mul = Module(new LaneMultiplier)
     mul.io.a := a
     mul.io.b := b
@@ -718,7 +766,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   // addresses. Preserve raw credits and readiness separately for profiling.
   val watchRamLive = WireDefault(used)
   val watchRamSupply = WireDefault(ingress)
-  val watchRamReady = PopCount(candidates)
+  val watchRamReady = PopCount(eligible)
   val watchRamStall = Mux(!used.orR, 2.U(3.W), Mux(pending(head), 3.U,
     Mux(done(head), 5.U, 4.U)))
   val watchRamParts = VecInit(lanes.map(i => Mux(accept(i) && ex(i).store &&
@@ -731,7 +779,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   // Count occupancy before any same-edge redirect frees a suffix.
   events.blockedRob := (if (c.refillDispatch) used === n.U else !credit.orR)
   events.redirect := redirect
-  events.contention := (candidates & ~chosen).orR
+  events.contention := (eligible & ~chosen).orR
   events.issueMask := bits(issue)
   val previousWake = RegNext(marking, 0.U)
   events.bypass := lanes.map(i => issue(i) && (previousWake(selected(i).a) ||

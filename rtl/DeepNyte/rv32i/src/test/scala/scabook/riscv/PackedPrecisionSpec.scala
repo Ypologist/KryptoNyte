@@ -29,6 +29,8 @@ class Harp64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, 
 
 class Turn64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true))
 
+class Span64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true))
+
 abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
   it should "retire compactly and preserve precise order across redirects, faults and wrap" in {
     simulate(new PackedDeep(config)) { dut =>
@@ -55,7 +57,8 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       val mul = 0x02108333L // mul x6,x1,x1
 
       final case class Run(retired: Vector[(Int, Int, Long)], stores: Vector[(Long, Long, Long)],
-                           issued: Vector[Int], cycles: Int, repairs: Int, probes: Int, orderedReads: Int)
+                           issued: Vector[Int], cycles: Int, repairs: Int, probes: Int, orderedReads: Int,
+                           linked: Vector[(Int, Int)])
       def run(program: Vector[Long], faultStore: Int = -1, stallStore: Int = -1,
               byteWindow: Boolean = false, maxCycles: Int = 900,
               probe: Boolean = false, deny: Boolean = false, readFault: Boolean = false): Run = {
@@ -73,6 +76,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         val retired = ArrayBuffer.empty[(Int, Int, Long)]
         val stores = ArrayBuffer.empty[(Long, Long, Long)]
         val issued = ArrayBuffer.empty[Int]
+        val linked = ArrayBuffer.empty[(Int, Int)]
         var storeCount = 0
         var stallCount = 0
         var cycles = 0
@@ -101,6 +105,8 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           if (stall) stallCount += 1
           if (high(dut.events.redirect)) repairs += 1
           val issueMask = n(dut.events.issueMask).toInt
+          if ((issueMask & 9) == 9)
+            linked += ((pcIndex(n(dut.events.issuePc(0))), pcIndex(n(dut.events.issuePc(3)))))
           for (lane <- 0 until 4 if (issueMask & (1 << lane)) != 0)
             issued += pcIndex(n(dut.events.issuePc(lane)))
           for (lane <- 0 until 4 if high(io.retire(lane).valid)) {
@@ -111,7 +117,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           cycles += 1
         }
         assert(cycles < maxCycles, s"did not halt within $maxCycles cycles")
-        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs, probes, orderedReads)
+        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs, probes, orderedReads, linked.toVector)
       }
 
       // A blocked first store remains stable, then the second store faults.
@@ -146,6 +152,54 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       // takes the precise load fault before the following store.
       val base4 = 0x80000237L // lui x4,0x80000
       val load5 = 0x00022283L // lw x5,0(x4)
+      if (config.linkLogic) {
+        def imm(rd: Int, rs: Int, fn: Int, x: Int): Long =
+          addi(rd,rs,x) | (fn.toLong << 12)
+        // A chain of strictly dependent shifts, including WAW, takes
+        // two real lanes. Each source and intermediate result is observed.
+        // The default words beyond the stop are independent traps.
+        // They can occupy lane three even though they never retire.
+        // Keep that occupied-lane control, then let the unreachable
+        // suffix depend on the last result so the spare lane exists.
+        def afterStop(rd: Int) = Vector.fill(config.entries)(addi(rd,rd,0))
+        val operations = Vector(addi(1,0,-7), imm(2,1,4,6), imm(2,2,5,1),
+          imm(3,2,1,4), imm(4,3,5,0x404), sw(4,88), stop)
+        val busy = run(operations)
+        assert(busy.linked.contains((1,7)) && !busy.linked.contains((1,2)))
+        val logic = run(operations ++ afterStop(4))
+        assert(logic.retired == busy.retired && logic.stores == busy.stores)
+        assert(logic.linked.contains((1,2)) && logic.linked.contains((3,4)))
+        assert(logic.retired.map(_._3) ==
+          Vector(0xfffffff9L,0xffffffffL,0x7fffffffL,0xfffffff0L,0xffffffffL,0L))
+        assert(logic.stores == Vector((88L,15L,0xffffffffL)))
+        val lap = run(Vector.fill(63)(addi(1,1,1)) ++ Vector(
+          imm(5,1,4,-1),imm(5,5,1,1),sw(5,100),stop) ++ afterStop(5))
+        assert(lap.linked.contains((63,64)))
+        assert(lap.stores == Vector((100L,15L,0xffffff80L)))
+        // Producer on ordinary lane one cannot lend lane zero's value.
+        val other = run(Vector(addi(1,0,77),imm(2,0,6,15),imm(3,2,4,7),sw(3,104),stop))
+        assert(!other.linked.contains((0,2)))
+        assert(other.stores == Vector((104L,15L,8L)))
+        // Reject a provisional input to the first operation. Both
+        // destinations must be replayed from the final ordered value.
+        val trial = Vector(base4, load5, imm(6,5,4,3), imm(7,6,1,2), sw(7,92), stop) ++ afterStop(7)
+        val retry = run(trial, probe = true, deny = true)
+        assert(retry.linked.count(_ == (2,3)) == 2)
+        assert(retry.retired.map(_._1) == (0 to 4).toVector)
+        assert(retry.retired.slice(1,4).map(_._3) == Vector(41L,42L,168L))
+        assert(retry.stores == Vector((92L,15L,168L)))
+        val deniedPair = run(trial, probe = true, deny = true, readFault = true)
+        assert(deniedPair.linked.contains((2,3)) && deniedPair.stores.isEmpty)
+        assert(deniedPair.retired.map(_._1) == Vector(0))
+        io.trap.pc.expect((base+4).U)
+        io.trap.cause.expect(Cause.loadAccess)
+        // A shift with a reserved upper immediate is not eligible.
+        val bad = run(Vector(imm(8,0,6,13),imm(9,8,1,32),sw(9,96),stop))
+        assert(!bad.linked.contains((0,1)) && bad.stores.isEmpty)
+        assert(bad.retired == Vector((0,8,13L)))
+        io.trap.pc.expect((base+4).U)
+        io.trap.cause.expect(2.U)
+      }
       val probeProgram = Vector(base4, load5, addi(6, 5, 1), sw(6, 56), stop)
       val denied = run(probeProgram, probe = true, deny = true)
       assert(denied.probes == 1 && denied.orderedReads == 1)
