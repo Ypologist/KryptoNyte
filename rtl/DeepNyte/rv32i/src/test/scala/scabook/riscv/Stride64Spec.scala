@@ -86,3 +86,15 @@ class Crest64SettingsSpec extends AnyFlatSpec {
     assert(DeepWindow.crest64 == DeepWindow.trim64.copy(localDirection = true))
   }
 }
+
+class Spark64Spec extends WindowChecks(DeepWindow.spark64)
+class Spark64CapacitySpec extends WindowCapacityChecks(DeepWindow.spark64)
+class Spark64ProductSpec extends ProductPrecisionChecks(DeepWindow.spark64)
+class Spark64RowSpec extends ProductRowPrecisionChecks(DeepWindow.spark64)
+class Spark64PrivateSpec extends PrivateChecks(DeepWindow.spark64)
+
+class Spark64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from crest64" in {
+    assert(DeepWindow.spark64 == DeepWindow.crest64.copy(warmDirection = true, registerPreview = true))
+  }
+}

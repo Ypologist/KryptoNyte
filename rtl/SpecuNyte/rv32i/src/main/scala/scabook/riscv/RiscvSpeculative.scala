@@ -28,7 +28,10 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   productReady: Boolean = false, responseWake: Boolean = false,
                   predictLoad: Boolean = false, localDirection: Boolean = false,
                   leadInteger: Boolean = false, splitPermission: Boolean = false,
-                  resumeSuffix: Boolean = false) {
+                  resumeSuffix: Boolean = false, warmDirection: Boolean = false,
+                  registerPreview: Boolean = false) {
+  require(!warmDirection || localDirection)
+  require(!registerPreview || predictLoad)
   require(!resumeSuffix || (turnover && drain && stream && !solo && splitPermission))
   require(!splitPermission || predictLoad)
   require(!leadInteger || predictLoad)
@@ -884,7 +887,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val directionHi = log2Ceil(directionSize) + 1
   val histories = if (localDirection) Some(RegInit(VecInit(Seq.fill(directionSize)(0.U(2.W))))) else None
   val patterns = histories.map(_ => RegInit(VecInit(Seq.fill(directionSize)(
-    VecInit(Seq.fill(4)(1.U(2.W)))))))
+    // Before this history context has trained, use the last direction
+    // as the weak prediction. The all-zero reset history still predicts N.
+    VecInit(Seq.tabulate(4)(h => (if (warmDirection && h % 2 == 1) 2 else 1).U(2.W)))))))
   val counters = if (localDirection)
     VecInit(Seq.tabulate(directionSize)(j => patterns.get(j)(histories.get(j))))
   else RegInit(VecInit(Seq.fill(64)(1.U(2.W))))
@@ -2029,7 +2034,14 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     } else false.B
     val executing = RegNext(reading && retain(location(read, i)) && !cancel, false.B)
     previewTags.foreach { tags =>
-      tags(i) := Mux(executing && x.u.decoded.op.c.memRead, x.u.dest, 0.U)
+      val decoded = Mux(executing && x.u.decoded.op.c.memRead, x.u.dest, 0.U)
+      if (registerPreview) {
+        // Decode and null the read tag on the RR side of the existing
+        // register. A veto or squash must prevent the next reservation.
+        val eligible = reading && retain(location(read, i)) && !cancel && read.u.decoded.op.c.memRead
+        tags(i) := RegNext(Mux(eligible, read.u.dest, 0.U), 0.U)
+        assert(tags(i) === decoded)
+      } else tags(i) := decoded
     }
     if (privateLoads) {
       ramLoad.get(i) := reading && read.u.decoded.op.c.memRead

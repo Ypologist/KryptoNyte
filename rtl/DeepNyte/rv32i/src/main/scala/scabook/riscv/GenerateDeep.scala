@@ -98,6 +98,7 @@ object DeepWindow {
   val trim64 = jet64.copy(splitPermission = true)
   val glide64 = trim64.copy(resumeSuffix = true)
   val crest64 = trim64.copy(localDirection = true)
+  val spark64 = crest64.copy(warmDirection = true, registerPreview = true)
 }
 
 object GenerateDeep extends App {
@@ -115,7 +116,7 @@ object GenerateDeep extends App {
 private object DeepSelection {
   def apply(args: Array[String]): Window = {
     require(args.isEmpty || (args.length == 1 &&
-      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "ptwin", "pslice", "pburst", "pfinish", "carry64", "launch64", "pulse64", "surge64", "crest64", "glide64", "trim64", "sprint64", "prism64", "jet64", "stride64", "paced", "muladd", "flow64", "pair64").contains(args.head)),
+      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "ptwin", "pslice", "pburst", "pfinish", "carry64", "launch64", "pulse64", "surge64", "spark64", "crest64", "glide64", "trim64", "sprint64", "prism64", "jet64", "stride64", "paced", "muladd", "flow64", "pair64").contains(args.head)),
       "Expected a supported DeepWindow configuration")
     val fuse = args.contains("fusion") || args.contains("fusion2")
     if (args.contains("btb")) DeepWindow.btb(32)
@@ -142,6 +143,7 @@ private object DeepSelection {
       else if (args.contains("trim64")) DeepWindow.trim64
       else if (args.contains("glide64")) DeepWindow.glide64
       else if (args.contains("crest64")) DeepWindow.crest64
+      else if (args.contains("spark64")) DeepWindow.spark64
       else if (args.contains("surge64")) DeepWindow.surge64
       else if (args.contains("paced")) DeepWindow.paced
       else if (args.contains("swift")) DeepWindow.swift
