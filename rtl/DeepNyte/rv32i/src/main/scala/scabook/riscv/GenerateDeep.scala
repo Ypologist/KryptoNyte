@@ -124,6 +124,7 @@ object GenerateDeep extends App {
     case List("flight64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true))
     case List("harp64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true))
     case List("turn64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true))
+    case List("span64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true))
     case _ => None
   }
   require(!mul || packed.isEmpty, "Packed cores already implement Zmmul")
