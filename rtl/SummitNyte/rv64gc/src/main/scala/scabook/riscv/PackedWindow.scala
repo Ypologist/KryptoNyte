@@ -250,14 +250,14 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     }
     // An older store cannot bind on the edge of this read. The global
     // ordered control also rechecks every load. Preserve peer snoops.
-    val changed = tide.map { x =>
+    val readChanged = tide.map { x =>
       x.mismatch(j) := b.load && x.owed(k) && access && !failed && extend(port.read,b.func) =/= raw
       when(pop(j) && b.load && x.owed(k)) {
         assert(access && !x.mismatch(j) && !any(popStores.take(j)))
       }
       x.mismatch(j)
     }.getOrElse(false.B)
-    val retry = rejectedGuess.map(r => mismatch || r).getOrElse(mismatch) || changed
+    val retry = rejectedGuess.map(r => mismatch || r).getOrElse(mismatch) || readChanged
     pop(j) := ok && !failed && !retry && (!binding(j) || access)
     replay(j) := ok && (failed || retry)
     latest = latest.map { prior =>
