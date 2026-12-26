@@ -32,6 +32,7 @@ class VStatePort extends Bundle {
 }
 class VPort(w: Int) extends Bundle {
   val config = Output(new VShape)
+  val loaded = Output(UInt(128.W))
   val enabled = Output(Bool())
   val regs = Output(Vec(32,UInt(128.W)))
   val data = Input(Vec(w,UInt(128.W)))

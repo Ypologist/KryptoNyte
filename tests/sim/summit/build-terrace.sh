@@ -12,7 +12,7 @@ case "$core" in
  terrace-hart|terrace48-hart) top=SummitHart ;;
  confluence) top=Confluence; driver=confluence.cpp; [[ "$bank" = terrace ]] || exit 2 ;;
  relay) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY"; [[ "$bank" = terrace ]] || exit 2 ;;
- atlas10|brook10|shoal10|inlet10) [[ "$core" = brook10 ]] || flags+=" -DATLAS";top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD -DGROVE -DREACH=10 -DWEAVE -DTIDE -DBROOK"; [[ "$bank" = terrace-metered ]] || exit 2 ;;
+ atlas10|brook10|shoal10|inlet10) [[ "$core" != inlet10 ]] || flags+=" -DINLET"; [[ "$core" = brook10 ]] || flags+=" -DATLAS";top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD -DGROVE -DREACH=10 -DWEAVE -DTIDE -DBROOK"; [[ "$bank" = terrace-metered ]] || exit 2 ;;
  tide10) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD -DGROVE -DREACH=10 -DWEAVE -DTIDE"; [[ "$bank" = terrace ]] || exit 2 ;;
  weave10) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD -DGROVE -DREACH=10 -DWEAVE"; [[ "$bank" = terrace ]] || exit 2 ;;
  reach8|reach10) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD -DGROVE -DREACH=${core#reach}"; [[ "$bank" = terrace ]] || exit 2 ;;

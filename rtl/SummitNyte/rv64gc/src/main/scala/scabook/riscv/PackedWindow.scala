@@ -306,7 +306,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     c.pc := b.pc
     c.insn := b.raw
     c.mode := h.mode
-    c.data := Mux(name(b).orR,raw,0.U)
+    c.data := Mux(name(b).orR && !isV(b),raw,0.U)
     c.flags := Mux(isFp(b) || isV(b),flags(k),0.U)
     val pc = next(k)
     val train = front.train(j)

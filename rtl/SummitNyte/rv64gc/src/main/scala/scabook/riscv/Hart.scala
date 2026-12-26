@@ -63,6 +63,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val fpEnabled = priv.status(14,13).orR
   val vector = priv.vectors
   val vr = vector.map(_ => RegInit(VecInit(Seq.fill(32)(0.U(128.W)))))
+  val vectorReadback = vr.map(regs => WireDefault(regs(rd)))
   val vEnabled = vector.map(_ => priv.status(10,9).orR).getOrElse(false.B)
   val vReady = vector.map(v => vEnabled && !v.current.bits(63)).getOrElse(false.B)
   val vSingle = state === execute && vReady && Inlet.allowed(i,fpEnabled,priv.frm)
@@ -226,6 +227,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
     when(held) { assert(vSingle || (bare && grant) || (!bare && w.pages.isDefined.B)) }
     w.vectors.foreach { v =>
       v.regs := vr.get
+      v.loaded := vectorReadback.get
       v.config := vector.get.current.shape
       v.enabled := vReady && !vIndex.orR
       v.single.valid := vSingle
@@ -386,7 +388,9 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
           when(load) {
             val mask = Mux(size===2.U,"hffffffff".U,"hffffffffffffffff".U)
             val original = vr.get(rd)
-            vr.get(rd) := (original & ~(mask << offset)) | ((old & mask) << offset)
+            val assembled = ((original & ~(mask << offset)) | ((old & mask) << offset))(127,0)
+            vr.get(rd) := assembled
+            vectorReadback.get := assembled
           }
           retired := last
         }

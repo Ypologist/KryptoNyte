@@ -360,6 +360,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val events = relay.map(_ => IO(Output(Vec(2,new RelayEvents))))
   val w = p.width.dispatch
   val harts = 0 until 2
+  val packedReadback = if(p.packing.exists(_.inlet)) Some(IO(Output(Vec(2,Vec(w,UInt(128.W)))))) else None
+  val packedIssue = if(p.packing.exists(_.inlet)) Some(IO(Output(Vec(2,UInt(w.W))))) else None
   val lanes = 0 until w
   val io = IO(new Bundle {
     val enable = Input(UInt(2.W))
@@ -455,6 +457,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     val e = engines(t)
     val ctx = windows(t).shared.get
     ctx <> x.ctx(t)
+    packedIssue.foreach(_(t) := VecInit(ctx.slot.map(a => a.kind(4) && Inlet.arithmetic(a.inst))).asUInt)
     windows(t).policy.foreach(_ := policy.get)
     windows(t).events.foreach(e => events.get(t) := e)
     windows(t).erase.foreach(_ := erase.get)
@@ -511,6 +514,10 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
       io.request(t)(j).valid := allow && e.preview(j).valid
       a.valid := allow && u.valid
       u.ready := allow && a.ready
+      packedReadback.foreach { v =>
+        val port = e.h.vectors.get
+        v(t)(j) := Mux(c.retire.valid,port.loaded,port.data(j))
+      }
       io.committed(t)(j) := (if(j==0) Mux(c.retire.valid,c.retire,e.h.commit(j)) else e.h.commit(j))
       when(a.valid && a.ready && a.write) { assert(e.h.commit(j).valid === !a.error) }
     }
