@@ -143,3 +143,71 @@ are separate D7 experiments. Both implement the four integer products.
 They leave division in software. See the
 [matched study instructions](../../../tests/sim/issue_study/d7mul/README.md)
 for the tests, programs, measured cycles and ASAP7 TT estimates.
+
+## Timing the packed scheduler
+
+The four timing trials keep Span64 as the control. Select one name in
+`GenerateDeep` or pass it to `tests/sim/check_window.sh`. All use one
+four-wide RV32I + Zmmul thread, 64 instruction slots, 112 physical names,
+a 16-word fall-through queue, 512 × 4 counters with ten history bits,
+an eight-entry return stack, redirect checkpoints, four four-stage product
+pipes, eight store tickets, two nonbinding read paths and the adjacent
+lane-zero to lane-three logic bypass. Each instruction keeps its own
+retirement credit. All four new settings register the response to each
+private read and all eleven potential physical register writes.
+
+| Preset | Compare with | Selection before the two-load quota |
+| --- | --- | --- |
+| `span64` | Earlier control | Four oldest in the full pool, consumer can issue during address generation |
+| `arc64` | Span64 | Same pool, consumer can issue during the read request |
+| `bay64` | Arc64 | Oldest in each of four 16-slot stripes, then sort the winners by age |
+| `cove64` | Bay64 | Same stripes, compute earlier-stripe predicates beside local selection |
+| `quay64` | Arc64 | Same full pool, parallel prefix of saturated counts from eight-slot segments |
+
+In `PackedConfig`, `pooled` enables ordered lane assignment. With
+`striped` the inputs to that ordering are restricted to four winners.
+`parallelRank` changes how their positions are computed. `prefixRank`
+uses a different full-pool implementation. The load grant interval on
+successful dependent reads changes from one clock in Span64 to two in
+these trials. This is distinct from a one-clock dependent integer grant
+and a five-clock dependent product grant.
+
+### The replay boundary
+
+The request tag may wake a consumer. Its execution sees a registered
+response that carries the matching slot, destination, payload, validity
+and success. An unsuccessful consumed offer annuls the entire execution
+beat. Replay restores the previous grant mask and partially collected
+store fields, and clears the fast destinations. A denied read remains
+a binding operation at retirement. Quay64 allows early tag comparisons
+before the current redirect check. A redirect prevents grant acceptance.
+The slot kill check still protects every data write and completion.
+A newly allocated physical name has its readiness cleared.
+
+Private reads require explicit permission and an ordinary side-effect-free
+scratch address. A store never retires before binding acknowledgement.
+The primary port prioritizes an ordered operation. All private failures
+defer to ordered resolution. These rules exclude speculative MMIO.
+The extra staged writers feed both execution and retirement until the
+physical file receives the data. They do not increase retirement width.
+
+### Reproducing a trial
+
+Run from the repository root with the documented simulator and RISC-V
+toolchain on PATH. The first command includes fresh sbt generation,
+Verilator lint, the Scala precision tests and the 40 integer plus four
+multiply cases against Spike with and without memory waits.
+
+```bash
+core=quay64
+bash tests/sim/check_window.sh "$core"
+LSU_OUT="$PWD/tests/output/$core/waits" bash tests/sim/issue_study/lsu/fixtures.sh "$core"
+LSU_OUT="$PWD/tests/output/$core/ports" bash tests/sim/issue_study/lsu/cumulative.sh "$core"
+# Set ASAP7_LIB and ASAP7_OUT as described in physical_design/asap7.
+bash physical_design/asap7/map.sh "$core" RiscvSpeculative "rtl/DeepNyte/rv32i/generated/$core"
+bash physical_design/asap7/sta.sh "$ASAP7_OUT/$core"
+```
+
+See [the timing experiment](../../../physical_design/asap7/PACKED_TIMING.md)
+for the comparison boundaries and source revisions. The clock proxies
+exclude the RAM environment, placement, interconnect and clock trees.
