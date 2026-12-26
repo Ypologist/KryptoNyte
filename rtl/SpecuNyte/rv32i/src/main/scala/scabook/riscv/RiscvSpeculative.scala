@@ -30,6 +30,10 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   leadInteger: Boolean = false, splitPermission: Boolean = false,
                   resumeSuffix: Boolean = false, warmDirection: Boolean = false,
                   registerPreview: Boolean = false) {
+  // The cumulative checkpoint pipeline includes every Spark64 execution
+  // path. Other checkpoint configurations retain their original contract.
+  val rejoin = checkpoint && registerPreview
+  require(!rejoin || (stagedCut && splitPermission && !leadInteger && warmDirection))
   require(!warmDirection || localDirection)
   require(!registerPreview || predictLoad)
   require(!resumeSuffix || (turnover && drain && stream && !solo && splitPermission))
@@ -51,7 +55,7 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   require(!paceLoads || storeLookup)
   require(!storeLookup || privateLoads)
   require(!privateLoads || (width == 4 && (entries == 32 || entries == 64) && turnover && laneStages == 4 &&
-    compound.isEmpty && !probeLoads && !fusion && !indexed && !checkpoint))
+    compound.isEmpty && !probeLoads && !fusion && !indexed && (!checkpoint || rejoin)))
   require(!zmmul || multiply.isEmpty, "Select only one product implementation")
   require(routes == 0 || (isPow2(routes) && routes >= 4 && routes <= 128))
   val blockStudy = routes > 0 || probeLoads || observeBlocks
@@ -62,7 +66,7 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   require(!stagedCut || (checkpoint && extraRegisters >= 4 * width),
     "Registered prefix recovery needs a full window plus four spare rows of names")
   require(!checkpoint || steer, "Checkpointed conditional recovery starts from Ahead")
-  require(!(checkpoint && relay), "Relay and checkpoint recovery are separate experiments")
+  require(!(checkpoint && relay) || rejoin, "Relay and checkpoint recovery are separate experiments")
   require(returnDepth == 0 || (turnover && returnDepth >= 2 && returnDepth <= 32))
   val stackOnly = returnDepth > 0 && btbEntries == 0
   require(!steer || stackOnly, "Isolate early fetch on the D7 return-stack control")
@@ -77,7 +81,7 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   require(!solo || (drain && !stream), "Solo qualifies its own row exchange with exclusive ownership")
   require(multiply.isEmpty || drain, "The product follows D7's two execute stages")
   require(multiply.isEmpty || !(fusion || indexed || solo), "Keep product, fusion and SMT controls separate")
-  require(multiply.isEmpty || !steer || (paceLoads && !checkpoint && (!relay || tagMatch)),
+  require(multiply.isEmpty || !steer || (paceLoads && (!checkpoint || rejoin) && (!relay || tagMatch)),
     "Only the paced local lanes implement cumulative fetch and tag bypass")
   require(!(multiply.isDefined && turnover) || extraRegisters >= 4 * width,
     "A sustained product exchange needs four spare rows of names")
@@ -166,6 +170,19 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
   def release(commit: Bool, cleanup: Bool): Unit = {
     when(commit) { assert(valid(head)); valid(head) := false.B }
     when(cleanup) { valid.foreach(_ := false.B) }
+  }
+
+  // Keep only the half-open ticket interval [retired, cut). Tags
+  // include the wrap bit. A concurrent older commit can only further
+  // shorten that interval. Address/data validity is reset on reserve.
+  def rewind(cut: UInt, fire: Bool): Unit = {
+    val remaining = cut - retired
+    when(fire) {
+      assert(remaining <= occupancy)
+      for (i <- slots) {
+        when((i.U(indexBits.W) - head) >= remaining) { valid(i) := false.B }
+      }
+    }
   }
 
   // The load's ticket excludes itself and every younger store. Reject
@@ -855,6 +872,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val visibleRepair = if (stagedCut) repair && !veto.get else repair
   val redirect = commitRedirect || visibleRepair
   val flush = fullFlush || repair
+  val stopGrant = if (rejoin) flush else cleanup
   val restart = Mux1H(miss, bank.map(b =>
     Mux(b.result.taken, b.result.target, b.result.pc + 4.U)))
   val recoveryPc = if (checkpoint) Mux(repair, correctedPc, RegNext(restart))
@@ -967,6 +985,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val correctRows = if (checkpoint) Some(Wire(lanesOf(UInt(rowBits.W)))) else None
   val correctStore = if (checkpoint) Some(Wire(lanesOf(UInt(slotBits.W)))) else None
   val conditional = if (checkpoint) Some(Wire(lanesOf(Bool()))) else None
+  val correctionTickets = if (rejoin) Some(Wire(lanesOf(UInt((slotBits+1).W)))) else None
   val storeAtCut = if (checkpoint) Some(Wire(UInt(slotBits.W))) else None
   // Four serial priority encoders put physical allocation on the critical
   // path. DeepNyte reserves four candidates before the map lookup. Parallel
@@ -1591,6 +1610,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       for (i <- lanes) {
         q.reserve(tickets(i), dispatch(i).decoded.op.inst(13,12), push && stores(i))
       }
+      correctionTickets.foreach { tickets =>
+        // A conditional never allocates a store ticket. Roll back the
+        // speculative tail, never the independently retiring head.
+        val atBranch = Mux1H(wbCorrection.get, tickets)
+        q.rewind(atBranch, repair)
+        when(repair) { sent := atBranch }
+      }
       q.release((accept.asUInt & bits(bank.map(_.result.store))).orR, cleanup)
     }
     when(push) { sent := sent + PopCount(stores) }
@@ -1828,7 +1854,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       val coupled = join.orR
       val halves = storeParts.map(_(i))
       val fragment = halves.map(x =>
-        Mux(!ready(i).orR && !cleanup, select(x(0) ^ x(1)), 0.U(rows.W))).getOrElse(0.U(rows.W))
+        Mux(!ready(i).orR && !stopGrant, select(x(0) ^ x(1)), 0.U(rows.W))).getOrElse(0.U(rows.W))
       val one = if (compound.isDefined) select(ready(i)) | join
         else if (splitStores) select(ready(i)) | fragment else select(ready(i))
       if (shared) {
@@ -1840,13 +1866,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         requests.get(i) := candidate && isProduct(scheduled(i).u.decoded.op.inst)
         issue(i) := candidate && (!requests.get(i) || winner.get(i))
       } else if (paceLoads) {
-        issue(i) := fragment.orR || (ready(i).orR && !cleanup && (loadGrant.get(i) || !(one & loadRows.get(i)).orR))
+        issue(i) := fragment.orR || (ready(i).orR && !stopGrant && (loadGrant.get(i) || !(one & loadRows.get(i)).orR))
       } else issue(i) := (ready(i).orR && !(if (checkpoint) flush else cleanup)) || coupled
       pulse.foreach { tags =>
         // Nonzero names belong only to uncontested fixed-latency ALU
         // producers. The full RR decode checks that invariant below.
         val announceNow = if (leadInteger) one & ~tentatives.get(i) else one
-        tags(i) := Mux(cleanup, 0.U, Mux1H(announceNow, pulseName.get(i)))
+        tags(i) := Mux(stopGrant, 0.U, Mux1H(announceNow, pulseName.get(i)))
       }
       scheduled(i) := Mux1H(one, rowsRange.map(j => queues(i)(j.U(rowBits.W))))
       partialGrant.foreach(_(i) := fragment)
@@ -1865,12 +1891,15 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       // Losing arbitration must never dequeue an instruction.
       // Qualify each row locally. Avoid selecting the load bit, then
       // broadcasting a late bank issue bit back into every pending entry.
-      granted(i) := (if (paceLoads) one & ~fragment & (~loadRows.get(i) | Fill(rows, loadGrant.get(i)))
+      granted(i) := (if (paceLoads) {
+        val take = one & ~fragment & (~loadRows.get(i) | Fill(rows, loadGrant.get(i)))
+        if (rejoin) Mux(repair, 0.U, take) else take
+      }
         else if (sharedProduct.isDefined) Mux(issue(i), one, 0.U)
         else link.map(port => Mux(port.grant(i), one, 0.U)).getOrElse(if (checkpoint) Mux(repair, 0.U, one) else one))
       if (localProducts) {
         // The RAM arbiter can never deny a product.
-        laneLaunch.get(i) := (if (paceLoads) !cleanup else issue(i)) &&
+        laneLaunch.get(i) := (if (paceLoads) !stopGrant else issue(i)) &&
           ((one & productRows.get(i)).orR || coupled)
         if (paceLoads) {
           when(!cleanup) { assert((granted(i) | fragment) === Mux(issue(i), one, 0.U)) }
@@ -2060,7 +2089,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         }
       }
       ramEx.get(i) := x
-      ramValid.get(i) := executing
+      ramValid.get(i) := (if (rejoin) executing && retain(location(x, i)) else executing)
       ramStore.get(i) := b
       storeQueue.foreach { q =>
         val part = x.fragment.get
@@ -2109,21 +2138,25 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
           shortName.get(i) := x.u.dest
           shortValid.get(i) := short
           shortData.get(i) := RegNext(SlicedExecute.finish(parts, false.B).data)
-          when(RegNext(short && !cleanup, false.B)) {
+          when(RegNext(short && (if (rejoin) survives else !cleanup), false.B)) {
             assert(exValid(i) && shortData.get(i) === exResult(i).data)
           }
         }
         val atFinish = RegNext(x)
         val valid = RegNext(executing && (if (checkpoint) survives else !cleanup), false.B)
         if (localProducts) {
-          val normal = executing && op.writes && !op.c.memRead && !cleanup
+          val normal = executing && op.writes && !op.c.memRead && (if (rejoin) survives else !cleanup)
           // iterate includes x at index 0, then one tag register per
           // internal data cut. The common WB capture completes M4.
           // A linked ADD uses its own RR and WB capacity but borrows the
           // previous bank's partial product. Both tags follow the long pipe.
           val isMul = isProduct(op.inst) || paired(x)
           val tags = Seq.iterate(x, laneStages)(u => RegNext(u))
-          val active = Seq.iterate(executing && isMul, laneStages)(advanceValid)
+          // Carry the original ROB identity through every M4 cut. Never
+          // let a killed product wake or overwrite a reallocated name.
+          val active = if (rejoin) tags.init.scanLeft(executing && isMul) { (valid, tag) =>
+            RegNext(valid && retain(location(tag, i)), false.B)
+          } else Seq.iterate(executing && isMul, laneStages)(advanceValid)
           val short = valid && !isProduct(atFinish.u.decoded.op.inst) && !paired(atFinish) &&
             !atFinish.fragment.map(_.orR).getOrElse(false.B)
           val long = active.last
@@ -2134,7 +2167,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
           // two-edge announcement remains the exact WB-port assertion below.
           def promise(k: Int): UInt = {
             val u = tags(k).u
-            bit(u.dest, active(k) && u.decoded.op.writes && !cleanup)
+            bit(u.dest, active(k) && u.decoded.op.writes &&
+              (if (rejoin) retain(location(tags(k), i)) else !cleanup))
           }
           val alu = bit(x.u.dest, normal && !isMul)
           // The ALU and an older product may announce two distinct names
@@ -2172,7 +2206,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
           }
           value.cause := late.cause
           value.tval := late.pc
-          bypassProduct.get(i) := RegNext(long && late.writes && !cleanup, false.B)
+          bypassProduct.get(i) := RegNext(long && late.writes &&
+            (if (rejoin) retain(location(tags.last, i)) else !cleanup), false.B)
           when(bypassProduct.get(i)) {
             assert(wbValid(i) && (isProduct(atWb(i).u.decoded.op.inst) || paired(atWb(i))) && atWb(i).u.dest.orR)
           }
@@ -2297,10 +2332,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       val retry = if (leadInteger || splitPermission) {
         // A failed value is never executed. Hold the slot live until
         // the following edge to isolate permission from pending's fanout.
-        val rejected = RegNext(cancel, false.B)
+        val rejected = RegNext(if (rejoin) cancel && retain(location(read, i)) else cancel, false.B)
         Mux(rejected && !cleanup, UIntToOH(RegNext(read.row), rows), 0.U)
       } else if (predictLoad) Mux(cancel, UIntToOH(read.row, rows), 0.U) else 0.U
-      pending(i) := (pending(i) & ~granted(i) & keep(i)) | added | retry
+      pending(i) := (pending(i) & ~granted(i) & keep(i)) | added |
+        (if (rejoin) retry & keep(i) else retry)
       complete(i) := (complete(i) & ~removed & keep(i)) | finished
     }
     assert((pending(i) & ~live(i)) === 0.U && (complete(i) & ~live(i)) === 0.U)
@@ -2386,7 +2422,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
 
     // Port zero also carries ordered traffic. Port one has a separate
     // response and never substitutes for a faulting or device transaction.
-    val eligible = select.orR && local && (io.byteWindow || aligned) &&
+    // A private read is discardable, but its wake and result must
+    // belong to a surviving slot. A veto cannot kill an older read.
+    val survivor = if (rejoin) lanes.map(i => select(i) && retain(location(ex(i), i))).reduce(_ || _)
+      else select.orR
+    val eligible = survivor && local && (io.byteWindow || aligned) &&
       !cleanup && !halted && permitPrivate.get
     val offer = eligible && (clear || disjoint || cover)
     val alignedAddress = Mux(io.byteWindow, addr, addr & "hfffffffc".U)
@@ -2561,6 +2601,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         conditional.get(i) := RegNext(r.inst(6, 0) === RiscvOpcodes.BRANCH)
         correctRows.get(i) := RegNext(w.row)
         correctStore.get(i) := RegNext(w.precedingStore)
+        correctionTickets.foreach(_(i) := RegNext(w.priorStores.get))
       }
     }
     entry.foldedLink.foreach(_ := false.B)
