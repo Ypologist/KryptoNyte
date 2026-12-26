@@ -91,9 +91,9 @@ object DeepWindow {
   val launch64 = carry64.copy(dispatchReady = true)
   val pulse64 = carry64.copy(holdPulse = true)
   val surge64 = pulse64.copy(productReady = true)
-  val sprint64 = jet64.copy(leadInteger = true)
   val prism64 = pulse64.copy(localDirection = true)
   val jet64 = pulse64.copy(predictLoad = true)
+  val sprint64 = jet64.copy(leadInteger = true)
   val stride64 = pulse64.copy(responseWake = true)
 }
 
