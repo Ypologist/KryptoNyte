@@ -14,11 +14,13 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         registerCut: Boolean = false, stageWrites: Boolean = false,
                         localSelect: Boolean = false, aheadRead: Boolean = false,
                         pattern: Boolean = false, refillDispatch: Boolean = false,
-                        linkLogic: Boolean = false, registeredRead: Boolean = false) {
+                        linkLogic: Boolean = false, registeredRead: Boolean = false,
+                        striped: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
   require(!localSelect || (registerCut && stageWrites && pace && !pooled))
+  require(!striped || (registeredRead && linkLogic && entries == 64))
   require(!registeredRead || (aheadRead && stageWrites))
   require(!linkLogic || (aheadRead && pooled))
   require(!refillDispatch || registerCut)
@@ -383,7 +385,26 @@ class PackedDeep(val c: PackedConfig) extends Module {
     }
   }
   val upper = ~(UIntToOH(head, n) - 1.U)
-  val proposed = if (c.pooled) {
+  // One independent local priority encoder per quarter of the window.
+  // Compare only the four winners. A bank cannot supply a second normal
+  // candidate even if another bank is empty. Lane zero still receives
+  // the oldest winner and only an otherwise spare lane three may borrow.
+  val proposed = if (c.striped) {
+    val banks = lanes.map(i => slots.filter(_ % 4 == i))
+    val wins = banks.map { bank =>
+      val hits = bits(bank.map(j => candidates(j)))
+      val high = bits(bank.map(j => candidates(j) && upper(j)))
+      val take = Mux(high.orR, PriorityEncoderOH(high), PriorityEncoderOH(hits))
+      bits(slots.map(j => if (bank.contains(j)) take(j/4) else false.B))
+    }
+    // Distinct positions have distinct circular ages. The four by four
+    // comparisons run in parallel, without a full-window sorting tree.
+    val ages = wins.map(w => age(OHToUInt(w)))
+    val present = wins.map(_.orR)
+    val places = lanes.map(i => PopCount(lanes.filter(_ != i).map(j =>
+      present(j) && ages(j) < ages(i))))
+    lanes.map(r => union(lanes.map(i => Mux(places(i) === r.U, wins(i), 0.U(n.W)))))
+  } else if (c.pooled) {
     val bottom = UIntToOH(head, n) - 1.U
     rank(Cat(candidates & bottom, candidates & ~bottom))._1.map(g =>
       g(2*n-1,n) | g(n-1,0))
@@ -494,6 +515,17 @@ class PackedDeep(val c: PackedConfig) extends Module {
       assert(!kill(pos(0)) || kill(pos(3)))
     }
   }
+  // Derive the integer wake directly from the granted resident entries.
+  // This removes the selected-name gather followed by a binary decoder.
+  if (c.striped) {
+    val bySlot = slots.map { j =>
+      val e = entries(j)
+      val fast = e.rd.orR && !ScalarProduct.accepts(e.inst) &&
+        e.inst(6,0) =/= RiscvOpcodes.LOAD
+      Mux(chosen(j) && fast, UIntToOH(e.dst, c.phys), 0.U(c.phys.W))
+    }
+    writeReady += Mux(allow, union(bySlot), 0.U(c.phys.W))
+  }
   val execution = lanes.map { i =>
     val e = ex(i)
     val op = Scalar.decode(e.fetch.pc, e.fetch.word, zmmul = true)
@@ -550,7 +582,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
         Mux(early && proposed(i)(j) && !denied(j), UIntToOH(x.dst, c.phys), 0.U(c.phys.W))
       }
       writeReady += Mux(allow, union(names), 0.U(c.phys.W))
-    } else wake(s.dst, issue(i) && fast)
+    } else if (!c.striped) wake(s.dst, issue(i) && fast)
     write(e.dst, r.data, alu && e.rd.orR)
     when(real) { result(k) := r }
     sq.collect(e.ticket, r.data, r.storeData, Mux(accept(i) && e.store, fields(i), 0.U))

@@ -31,6 +31,8 @@ class Turn64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, 
 
 class Span64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true))
 
+class Bay64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, striped = true))
+
 class Arc64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true))
 
 abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
@@ -167,7 +169,17 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         val operations = Vector(addi(1,0,-7), imm(2,1,4,6), imm(2,2,5,1),
           imm(3,2,1,4), imm(4,3,5,0x404), sw(4,88), stop)
         val busy = run(operations)
-        assert(busy.linked.contains((1,7)) && !busy.linked.contains((1,2)))
+        if (!config.striped) {
+          assert(busy.linked.contains((1,7)) && !busy.linked.contains((1,2)))
+        } else {
+          // Slots 1 and 5 contend, freeing a lane for 2. Fill all four
+          // banks explicitly with a dependent pair waiting for a multiply.
+          assert(busy.linked.contains((1,2)))
+          val full = run(Vector(addi(1,0,3), mul, imm(2,6,4,6), imm(3,2,5,1),
+            addi(8,6,1), addi(9,6,2), addi(10,6,3), addi(11,6,4), sw(3,88), stop))
+          assert(full.linked.contains((2,7)) && !full.linked.contains((2,3)))
+          assert(full.stores == Vector((88L,15L,7L)))
+        }
         val logic = run(operations ++ afterStop(4))
         assert(logic.retired == busy.retired && logic.stores == busy.stores)
         assert(logic.linked.contains((1,2)) && logic.linked.contains((3,4)))
@@ -195,6 +207,25 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         assert(deniedPair.retired.map(_._1) == Vector(0))
         io.trap.pc.expect((base+4).U)
         io.trap.cause.expect(Cause.loadAccess)
+        if (config.registeredRead) {
+          // Denying the read must not steer on the private bus value 99.
+          // The older store succeeds in both runs. The correct load of
+          // 41 changes the path, or the binding error ends the prefix.
+          val branchBinding = Vector(base4, addi(1,0,55), sw(1,12), addi(7,0,41),
+            load5, beq(5,7,12), sw(1,16), addi(8,0,1), sw(1,20), stop)
+          val ok = run(branchBinding, probe = true, deny = true)
+          assert(ok.probes == 1 && ok.orderedReads == 1 && ok.repairs >= 1)
+          assert(ok.retired.map(_._1) == Vector(0,1,2,3,4,5,8))
+          assert(ok.retired(4)._3 == 41L)
+          assert(ok.stores == Vector((12L,15L,55L), (20L,15L,55L)))
+          val fault = run(branchBinding, probe = true, deny = true, readFault = true)
+          assert(fault.probes == 1 && fault.orderedReads == 1)
+          assert(fault.retired.map(_._1) == Vector(0,1,2,3))
+          assert(fault.stores == Vector((12L,15L,55L)))
+          io.trap.pc.expect((base + 16).U)
+          io.trap.cause.expect(Cause.loadAccess)
+          io.trap.tval.expect(base.U)
+        }
         // A shift with a reserved upper immediate is not eligible.
         val bad = run(Vector(imm(8,0,6,13),imm(9,8,1,32),sw(9,96),stop))
         assert(!bad.linked.contains((0,1)) && bad.stores.isEmpty)
