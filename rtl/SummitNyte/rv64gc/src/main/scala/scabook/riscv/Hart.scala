@@ -4,7 +4,9 @@ package scabook.riscv
 import chisel3._
 import chisel3.util._
 
-class PlatformIO extends Bundle {
+class PlatformIO(terrace: Boolean=false) extends Bundle {
+  val secondHit = if(terrace) Some(Output(Bool())) else None
+  val startWalk = if(terrace) Some(Output(Bool())) else None
   val resetPc = Input(UInt(64.W))
   val hart = Input(UInt(64.W))
   val pending = Input(UInt(12.W))
@@ -25,7 +27,7 @@ class PlatformIO extends Bundle {
 // require the oldest instruction, an accepted response and no access fault.
 class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) extends Module {
   import X._
-  val io = IO(new PlatformIO)
+  val io = IO(new PlatformIO(p.lookaside.nonEmpty))
   val window = if (lanes > 0) Some(IO(new WindowLink(lanes))) else None
   val invalidate = if (snoops>0) Some(IO(Input(Vec(snoops, Valid(UInt(64.W)))))) else None
   val held = window.map(_.hold).getOrElse(false.B)
@@ -36,7 +38,10 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val x = RegInit(VecInit(Seq.fill(32)(0.U(64.W))))
   val fp = Reg(Vec(32,UInt(64.W)))
   val priv = Module(new Privilege(p.protectedMemory)).io
-  val mmu = Module(new Sv39(p)).io
+  val mmu = if (p.lookaside.nonEmpty) Module(new TerraceMmu(p,1)).io(0)
+    else Module(new Sv39(p)).io
+  io.secondHit.foreach(_ := mmu.secondHit.get)
+  io.startWalk.foreach(_ := mmu.startWalk.get)
   val i = Compressed(raw)
   val op = i(6,0)
   val rd = i(11,7)
@@ -338,6 +343,14 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "terrace8" => () => new SummitSystem(Summit.terrace8)
+    case "terrace4" => () => new SummitSystem(Summit.terrace4)
+    case "terrace-hart" => () => new SummitHart(Summit.terraceHart)
+    case "terrace-walk" => () => new TerraceMmu(Summit.terraceHart,4)
+    case "terrace" => () => new TerraceSlice(TerracePlan())
+    case "terrace-pair" => () => new TerraceSlice(TerracePlan(cores=2))
+    case "terrace-small" => () => new TerraceSlice(TerracePlan(iBytes=16384,iWays=2,dBytes=32768,dWays=4,l2Bytes=262144,l2Ways=4,sharedBytes=524288,sharedWays=4))
+    case "terrace-narrow" => () => new TerraceSlice(TerracePlan(dBytes=65536,dWays=4))
     case "piped" => () => new SummitHart(Summit.bringup.copy(fastFp=true))
     case "read-pair" => () => new Spatial(Summit.twoReads(Summit.eight))
     case "read-pair-twin" => () => new Spatial(Summit.twoReads(Summit.guardedTwin))

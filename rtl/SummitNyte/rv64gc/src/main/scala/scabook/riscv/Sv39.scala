@@ -26,8 +26,7 @@ class Translation extends Bundle {
 
 // Blocking shared page walker. Cache superpage translations at 4 KiB
 // granularity. Any satp change or SFENCE.VMA flushes both local TLBs.
-class Sv39(p: Summit) extends Module {
-  val io = IO(new Bundle {
+class MmuPort(p: Summit) extends Bundle {
     val valid = Input(Bool())
     val address = Input(UInt(64.W))
     val exec = Input(Bool())
@@ -44,7 +43,14 @@ class Sv39(p: Summit) extends Module {
     val addressOut = Output(UInt(64.W))
     val miss = Output(Bool())
     val walking = Output(Bool())
-  })
+    val secondHit = if(p.lookaside.nonEmpty) Some(Output(Bool())) else None
+    val startWalk = if(p.lookaside.nonEmpty) Some(Output(Bool())) else None
+}
+class Sv39(p: Summit, walkOnly: Boolean = false) extends Module {
+  val io = IO(new MmuPort(p))
+  val result = if(walkOnly) Some(IO(Output(new Translation))) else None
+  io.secondHit.foreach(_ := false.B)
+  io.startWalk.foreach(_ := io.miss)
   val vpn = io.address(38,12)
   val offset = io.address(11,0)
   val enabled = io.satp(63) && io.mode =/= 3.U
@@ -90,10 +96,17 @@ class Sv39(p: Summit) extends Module {
     when(io.flush) { mask := 0.U }
     (mask(idx) && line.vpn === vpn,line)
   }
-  val (ih,it) = tlb(p.iTlb,true)
-  val (dh,dt) = tlb(p.dTlb,false)
-  val line = Mux(io.exec,it,dt)
-  val hit = Mux(io.exec,ih,dh) && (!io.store || line.flags(7))
+  val (hit,line) = if (walkOnly) {
+    val r = Reg(new Translation)
+    when(fill) { r.vpn := vpn; r.ppn := mapped; r.flags := updated(7,0) }
+    result.get := r
+    (RegNext(fill,false.B),r)
+  } else {
+    val (ih,it) = tlb(p.iTlb,true)
+    val (dh,dt) = tlb(p.dTlb,false)
+    val l = Mux(io.exec,it,dt)
+    (Mux(io.exec,ih,dh) && (!io.store || l.flags(7)),l)
+  }
   val bad = enabled && (!canonical || (hit && !permit(line.flags)))
   io.ready := !active && (!enabled || hit || bad || fault || access)
   io.pageFault := bad || fault

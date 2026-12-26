@@ -17,7 +17,7 @@ class ParallelIO(w: Int, p: Summit) extends Bundle {
 // instruction counter. At any one edge exactly one path may advance the PC.
 class SummitSystem(p: Summit) extends Module {
   val w = p.width.dispatch / p.threads
-  val io = IO(new PlatformIO)
+  val io = IO(new PlatformIO(p.lookaside.nonEmpty))
   val wide = IO(new ParallelIO(w,p))
   val control = Module(new SummitHart(p,w))
   val engine = if(p.packing.nonEmpty) Module(new PackedWindow(p)).io else Module(new Window(p)).io
