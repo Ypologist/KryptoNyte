@@ -203,6 +203,9 @@ int main(int argc,char** argv) try {
     const bool replayLog=std::getenv("SUMMIT_REPLAY_LOG");
     const char *signature=nullptr;
     FILE* trace=nullptr;
+#ifdef INLET
+    FILE* vtrace=nullptr;
+#endif
     for(int i=1;i<argc;i++) {
         std::string key=argv[i];
         auto arg=[&](){check(++i<argc,key+" needs value");return argv[i];};
@@ -228,6 +231,9 @@ int main(int argc,char** argv) try {
         else if(key=="--progress")progress=num();
         else if(key=="--spike")ref.start(arg());
         else if(key=="--signature")signature=arg();
+#ifdef INLET
+        else if(key=="--vector-log"){vtrace=fopen(arg(),"w");check(vtrace,"packed trace");}
+#endif
         else if(key=="--trace"){trace=fopen(arg(),"w");check(trace,"trace output");}
         else if(key=="--direct")direct=true;
         else if(key=="--reread")recheck=true;
@@ -392,6 +398,13 @@ int main(int argc,char** argv) try {
         check(issue<=W && !(st[0].issue & st[1].issue) &&
               fp<=6 && pop(st[0].mul)+pop(st[1].mul)<=4 &&
               pop(st[0].br)+pop(st[1].br)<=4,"issue classes");
+#ifdef INLET
+        if(vtrace && fp) {
+            const unsigned vv=pop(d.packedIssue_0)+pop(d.packedIssue_1);
+            check(vv<=fp && fp<=6,"shared arithmetic issue");
+            fprintf(vtrace,"G %lu %u %u\n",cycle,vv,fp-vv);
+        }
+#endif
         mixed+=together;all+=issue==W;fpMixed+=st[0].fp && st[1].fp;fpFull+=fp==6;
         ++issued[issue];
 #ifdef REACH
@@ -478,6 +491,22 @@ int main(int argc,char** argv) try {
 #endif
 #ifdef GROVE
                 if(roi[h].count!=previous)selected|=1u<<j;
+#endif
+#ifdef INLET
+                if(vtrace) {
+                    const auto op=r.inst&127,func=(r.inst>>12)&7;
+                    if((op==87 && func!=7) || (op==7 && func>=6)) {
+#define VDATA(h,j) (&d.packedReadback_##h##_##j[0])
+#define VPACK(h) {VDATA(h,0),VDATA(h,1),VDATA(h,2),VDATA(h,3),VDATA(h,4), \
+                  VDATA(h,5),VDATA(h,6),VDATA(h,7),VDATA(h,8),VDATA(h,9)}
+                        const uint32_t* rows[2][10]={VPACK(0),VPACK(1)};
+                        const auto a=rows[h][j];
+                        fprintf(vtrace,"R %lu %u %lx %x %u %08x%08x%08x%08x\n",cycle,h,r.pc,r.inst,
+                                (r.inst>>7)&31,a[3],a[2],a[1],a[0]);
+#undef VPACK
+#undef VDATA
+                    }
+                }
 #endif
                 ref.consume(r.mode,r.pc,r.inst,r.fp,r.rd,r.data);
                 if(trace)fprintf(trace,"%lu %u %u %016lx %08x %c%u %016lx %02x\n",cycle,h,r.mode,r.pc,
