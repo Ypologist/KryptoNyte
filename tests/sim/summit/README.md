@@ -6,6 +6,9 @@ architectural and operating system control. It executes one instruction at
 a time, including its data access. Speculative bandwidth, cache and protected
 memory configurations have separate gates in the stacked changes.
 
+See [Terrace](TERRACE.md) for the full-line hierarchy, four-walker test,
+fixed GU100 controls and Linux user-mode interval.
+
 ## Build from the repository root
 
 ```sh

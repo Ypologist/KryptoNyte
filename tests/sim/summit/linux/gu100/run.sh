@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 sim=${1:?usage: run.sh sim fw_jump.bin Image built-dir case logs [--direct]}
 fw=${2:?firmware}; image=${3:?Image}; root=${4:?built-dir}
 name=${5:?gzu or gzu-validation}; out=${6:?logs}
-case "$name" in gzu) crc=988c;; gzu-validation) crc=844d;; *) exit 2;; esac
+case "$name" in gzu) crc=988c; retired=34359338;; gzu-validation) crc=844d; retired=34352963;; *) exit 2;; esac
 args=()
 case "${7:-}" in '') ;; --direct) args+=(--direct);; *) exit 2;; esac
 exe="$root/coremark-$name"
@@ -24,6 +24,6 @@ bash "$here/../boot.sh" "$sim" "$fw" "$image" "$root/$name" "$out" \
 for marker in COREMARK_PASS "final=0x$crc" 'Linux CoreMark exit 0';do
     grep -F "$marker" "$out/uart"
 done
-grep '^interval ' "$out/harts"
+grep -E "^interval .* timed=$retired " "$out/harts"
 sha256sum -c "$out/inputs"
 echo 0 >"$out/pass.rc"

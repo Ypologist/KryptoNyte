@@ -5,6 +5,9 @@ stream can use. The architectural control, direct-memory issue experiments,
 spatial hierarchy and protection model have distinct checks. All use RV64GC.
 There are no special simulator instructions.
 
+[Terrace](../../../tests/sim/summit/TERRACE.md) connects Crest and the
+protected hart to banked, write-back caches and split translation buffers.
+
 ## Reproduce a stage
 
 Use the repository root, Python 3, JDK 25, sbt 1.12.9, Verilator 5.032,
