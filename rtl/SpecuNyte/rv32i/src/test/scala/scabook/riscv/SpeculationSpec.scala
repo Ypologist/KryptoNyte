@@ -20,7 +20,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
     // Only this simulation top exposes the RR veto. A reservation is a
     // grant only if it survives the following cycle's response check.
     class ObserveRetries extends RiscvSpeculative(config) {
-      val veto = cancelRead.map { mask =>
+      val observedLoadVeto = cancelRead.map { mask =>
         val port = IO(Output(UInt(config.width.W)))
         port := mask.asUInt
         port
@@ -150,7 +150,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           if (orderedConsumers > 0) {
             // These runs deny all private reads. Every pre-response
             // reservation must be killed, lane for lane, at RR.
-            assert(dut.veto.map(value).getOrElse(0L) == expectVeto,
+            assert(dut.observedLoadVeto.map(value).getOrElse(0L) == expectVeto,
               "missing or unmatched provisional load cancellation")
             expectVeto = 0
             for (lane <- 0 until width if (value(e.issueMask) & (1 << lane)) != 0) {
