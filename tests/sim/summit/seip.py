@@ -141,7 +141,7 @@ def main():
         text = log.read_text()
         m = re.search(r"\bexit=([0-9a-f]+)", text)
         code = int(m[1], 16) if m else None
-        if result.returncode or code != 1 or " traps=0 " not in text:
+        if result.returncode or code != 1 or not re.search(r" traps=0(?:,0)? ", text):
             failures.append((delay, result.returncode, code, log))
             print("wait", delay, "FAIL", f"exit={code}", f"log={log}")
         else:
