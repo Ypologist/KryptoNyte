@@ -49,14 +49,15 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       val mul = 0x02108333L // mul x6,x1,x1
 
       final case class Run(retired: Vector[(Int, Int, Long)], stores: Vector[(Long, Long, Long)],
-                           issued: Vector[Int], cycles: Int, repairs: Int)
+                           issued: Vector[Int], cycles: Int, repairs: Int, probes: Int, orderedReads: Int)
       def run(program: Vector[Long], faultStore: Int = -1, stallStore: Int = -1,
-              byteWindow: Boolean = false, maxCycles: Int = 900): Run = {
+              byteWindow: Boolean = false, maxCycles: Int = 900,
+              probe: Boolean = false, deny: Boolean = false, readFault: Boolean = false): Run = {
         dut.reset.poke(true.B)
-        dut.permitPrivate.get.poke(false.B)
-        dut.load2.get.ready.poke(false.B)
-        dut.load2.get.error.poke(false.B)
-        dut.load2.get.data.poke(0.U)
+        dut.permitPrivate.get.poke(probe.B)
+        dut.load2.get.ready.poke(probe.B)
+        dut.load2.get.error.poke(deny.B)
+        dut.load2.get.data.poke(99.U)
         io.byteWindow.poke(byteWindow.B)
         io.mem.ready.poke(false.B)
         io.mem.error.poke(false.B)
@@ -70,6 +71,8 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         var stallCount = 0
         var cycles = 0
         var repairs = 0
+        var probes = 0
+        var orderedReads = 0
         while (!high(io.halted) && cycles < maxCycles) {
           val first = pcIndex(n(io.fetchPc))
           for (lane <- 0 until 4) {
@@ -78,11 +81,13 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           }
           val req = high(io.mem.valid)
           val mask = n(io.mem.mask)
-          val fault = req && mask != 0 && storeCount == faultStore
+          if (high(dut.load2.get.valid)) probes += 1
+          if (req && mask == 0) orderedReads += 1
+          val fault = req && (if (mask != 0) storeCount == faultStore else readFault)
           val stall = req && mask != 0 && storeCount == stallStore && stallCount < 9
           io.mem.ready.poke((req && !stall).B)
           io.mem.error.poke(fault.B)
-          io.mem.rdata.poke(0.U)
+          io.mem.rdata.poke(41.U)
           if (req && mask != 0 && !stall) {
             stores += ((n(io.mem.addr), mask, n(io.mem.wdata)))
             storeCount += 1
@@ -100,7 +105,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           cycles += 1
         }
         assert(cycles < maxCycles, s"did not halt within $maxCycles cycles")
-        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs)
+        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs, probes, orderedReads)
       }
 
       // A blocked first store remains stable, then the second store faults.
@@ -129,6 +134,30 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         (4, 5, 42L), (5, 0, 0L), (10, 6, 43L), (11, 0, 0L)))
       assert(redirected.stores == Vector((32L, 15L, 43L)),
         s"wrong-path store escaped or target value was stale: ${redirected.stores}")
+
+      // The default singleton uses the spare read port. Its denied data
+      // (99) must not wake a consumer. The binding retry returns 41, or
+      // takes the precise load fault before the following store.
+      val base4 = 0x80000237L // lui x4,0x80000
+      val load5 = 0x00022283L // lw x5,0(x4)
+      val probeProgram = Vector(base4, load5, addi(6, 5, 1), sw(6, 56), stop)
+      val denied = run(probeProgram, probe = true, deny = true)
+      assert(denied.probes == 1 && denied.orderedReads == 1)
+      assert(denied.stores == Vector((56L, 15L, 42L)))
+      val failed = run(probeProgram, probe = true, deny = true, readFault = true)
+      assert(failed.probes == 1 && failed.orderedReads == 1 && failed.stores.isEmpty)
+      assert(failed.retired.map(_._1) == Vector(0))
+      io.trap.pc.expect((base + 4).U)
+      io.trap.cause.expect(5.U)
+      io.trap.tval.expect(base.U)
+      // The multiply delays resolution until after the wrong path has
+      // obtained a successful read. Its result must never escape the cut.
+      val annul = run(Vector(base4, addi(1,0,7), mul, beq(6,6,16),
+        load5, sw(1,60), addi(7,5,1), addi(6,5,1), sw(6,64), stop), probe = true)
+      assert(annul.probes == 1 && annul.orderedReads == 0 && annul.repairs == 1)
+      assert(annul.issued.contains(5) && annul.retired.map(_._1) == Vector(0,1,2,3,7,8))
+      assert(annul.stores == Vector((64L,15L,1L)))
+      io.trap.cause.expect(3.U)
 
       // Exercise compact issue/retirement over more than 128 instruction
       // positions without tying assertions to a physical row or lane pattern.
