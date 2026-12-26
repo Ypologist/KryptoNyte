@@ -7,8 +7,13 @@
 #define SUMMIT_LANES 8
 #endif
 using Engine = VSummitSystem;
+#ifdef PACKED
+constexpr unsigned mulPaths=4;
+#else
+constexpr unsigned mulPaths=2;
+#endif
 struct Counters {
-    Word floating[9]={},dispatch[9]={},issue[9]={},retire[9]={},load[5]={},store[3]={},mul[3]={},branch[5]={};
+    Word floating[9]={},dispatch[9]={},issue[9]={},retire[9]={},load[5]={},store[3]={},mul[mulPaths+1]={},branch[5]={};
 #ifdef PACKED
     Word probe=0,forward=0,retry=0,links=0,head[9]={},loadRetired[9]={};
     Word occupancy=0,waiting=0,ready=0,storesLive=0;
@@ -120,6 +125,8 @@ struct Pins {
                 ++c.postHost;
                 continue;
             }
+            if (preview && p.ready && p.error)
+                fprintf(stderr,"read error cycle=%lu slot=%u addr=%lx write=0\n",cycle,j,p.addr);
             if (!preview && p.valid && p.ready && p.error) {
                 check(!e.valid,"failed access retired");
                 fprintf(stderr,"replay cycle=%lu slot=%u addr=%lx write=%d\n",cycle,j,p.addr,p.write);
@@ -181,7 +188,7 @@ struct Pins {
         ++c.retire[width+d.io_retire_valid];
         const unsigned mult=__builtin_popcount(d.wide_stats_multiply);
         const unsigned br=__builtin_popcount(d.wide_stats_branches);
-        check(mult<=2 && br<=4 && stores<=2 && loads<=4,"execution resource overflow");
+        check(mult<=mulPaths && br<=4 && stores<=2 && loads<=4,"execution resource overflow");
         ++c.load[loads]; ++c.store[stores]; ++c.mul[mult]; ++c.branch[br];
         c.cycles+=d.wide_stats_running;
         c.redirects+=d.wide_stats_redirect;

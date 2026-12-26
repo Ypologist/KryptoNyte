@@ -62,10 +62,9 @@ class PackedSupply(p: Summit, w: Int) extends Module {
   val pc = Reg(UInt(64.W))
   val active = RegInit(false.B)
   val stack = Reg(new Links)
-  for (i <- 0 until w) io.out(i) := fifo(head+i.U)
-  io.available := count
+  val incoming = collection.mutable.ArrayBuffer.empty[(UInt,Decoded,Bool)]
   io.empty := !active && !count.orR
-  assert(io.take <= count && count <= depth.U)
+  assert(io.take <= io.available && count <= depth.U)
   val kill = io.cancel || io.start.valid
   val h = p.history
   val b = log2Ceil(h)
@@ -137,7 +136,9 @@ class PackedSupply(p: Summit, w: Int) extends Module {
       d.prediction := Mux(taken,target,X.next(d.pc,d.raw))
       val legal = d.supported || (io.fs && d.fpLegal(io.frm))
       mask(i) := open && legal
-      when(mask(i)) { fifo(tail + offset + i.U) := d }
+      val position = offset.pad(ib) + i.U
+      incoming += ((position,d,mask(i)))
+      when(mask(i)) { fifo(tail + position) := d }
       when(mask(i) && cond) { tentative(a) := Cat(hist(8,0),taken) }
       updates += Mux(mask(i) && cond,UIntToOH(a,h),0.U(h.W))
       pause = pause || (open && !legal)
@@ -176,6 +177,16 @@ class PackedSupply(p: Summit, w: Int) extends Module {
     when(m.orR) { next := next2; after := stack2 }
     when(pause2) { stop := true.B }
     pushed := n +& m
+  }
+  // Turn64 fall-through. Consume old queued words first. A not-yet-stored
+  // suffix can fill the other rename slots, including across a taken edge.
+  io.available := (if(cfg.fallThrough) count+pushed else count)
+  for (i <- 0 until w) {
+    val old = fifo(head+i.U)
+    if (cfg.fallThrough) {
+      val choice = incoming.map { case (at,_,valid) => valid && at === i.U-count }.toSeq
+      io.out(i) := Mux(i.U < count,old,Mux1H(choice,incoming.map(_._2).toSeq))
+    } else io.out(i) := old
   }
   head := head+io.take
   tail := tail+pushed

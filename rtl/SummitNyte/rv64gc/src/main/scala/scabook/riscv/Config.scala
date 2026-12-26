@@ -30,7 +30,7 @@ object Stages {
 }
 // Dense per-instruction window. SQ capacity is separate from the load quota.
 case class Packing(stores: Int = 16, second: Boolean = true, chain: Boolean = true,
-                   shared: Boolean = false) {
+                   shared: Boolean = false, fallThrough: Boolean = true, products: Int = 4) {
   require(isPow2(stores) && stores >= 4)
 }
 case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: Int = 128,

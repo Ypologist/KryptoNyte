@@ -70,7 +70,9 @@ class PackedWindow(p: Summit) extends Module {
   val limit = Seq(p.width.decode,p.width.rename,p.width.dispatch).min / ways
   val iw = p.width.issue / ways
   val cw = p.width.retire / ways
-  val mul = p.pipes.complex / ways
+  val dividers = p.pipes.complex / ways
+  val mul = cfg.products / ways
+  require(dividers > 0 && mul >= dividers)
   val nfp = p.pipes.floating / ways
   val nb = p.pipes.branch / ways
   val nl = p.pipes.loads / ways
@@ -150,7 +152,8 @@ class PackedWindow(p: Summit) extends Module {
   val complex = bits(classes.map(_(3)))
   val fp = bits(classes.map(_(4)))
   val divide = bits(classes.map(_(5)))
-  val m = Seq.fill(mul)(Module(new ComplexPipe(rb)).io)
+  val m = Seq.fill(dividers)(Module(new ComplexPipe(rb)).io)
+  val extraM = Seq.fill(mul-dividers)(Module(new ProductLane(rb)).io)
   val f = Seq.fill(nfp)(Module(new FmaPipe(rb)).io)
 
   // Retire a contiguous prefix. A faulting access, including a failed
@@ -400,7 +403,7 @@ class PackedWindow(p: Summit) extends Module {
     idle = idle & ~g
     g
   }
-  var products = ~union(divRoutes)
+  var products = ~union(divRoutes).pad(mul)
   val routes = lanes.map { j =>
     val g = Mux(mulOps(j) && !divOps(j),PriorityEncoderOH(products),0.U)
     products = products & ~g
@@ -423,6 +426,21 @@ class PackedWindow(p: Summit) extends Module {
       when(out.valid) { assert(waiting(r)) }
       record(out.valid,r,names(r).dst,out.bits.value)
     }
+  }
+  // Keep four independent product pipelines. Only the first two inputs
+  // share an integer divider. No additional divide capability is inferred.
+  for(k <- extraM.indices) {
+    val sel = routes.map(_(dividers+k))
+    val unit = extraM(k)
+    unit.valid := any(sel) && !flush
+    unit.kill := flush
+    unit.tag := Mux1H(sel,idx)
+    unit.a := Mux1H(sel,left)
+    unit.b := Mux1H(sel,right)
+    unit.narrow := Mux1H(sel,req.map(_.inst(3)))
+    unit.func := Mux1H(sel,req.map(_.func(1,0)))
+    when(unit.out.valid) { assert(waiting(unit.dest)) }
+    record(unit.out.valid,unit.dest,names(unit.dest).dst,unit.out.bits)
   }
   for(k <- f.indices) {
     val sel = lanes.map(j => fpOps(j) && count(fpOps.take(j)) === k.U)
