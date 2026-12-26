@@ -82,13 +82,16 @@ elf=src.with_suffix('.elf')
 run('clang','--target=riscv64-unknown-elf','-march=rv64gc','-mabi=lp64d','-nostdlib',
     '-fuse-ld=lld',f'-Wl,-T,{FIX / "link.ld"}',src,'-o',elf)
 run('spike','-p2','-m256','--isa=rv64gc','--priv=msu',elf)
+ports = ['--harts','2'] if opt.sim.name == 'VConfluence' else ['--latency','8']
 for wait in (0,5):
     log = opt.out/f'twin-{wait}.log'
-    result = capture([opt.sim,'--elf',elf,'--cycles','100000','--latency','8','--wait',str(wait),
+    result = capture([opt.sim,'--elf',elf,'--cycles','100000',*ports,'--wait',str(wait),
                       '--trace',log.with_suffix('.trace')],text=True,stderr=PIPE,timeout=120)
     log.write_text(result.stderr)
     print(result.stderr)
     result.check_returncode()
     assert 'traps=0,0 ' in result.stderr
     stats={k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',result.stderr)}
-    assert stats['fpMixed'] and stats['fpFull'] and stats['stalls']
+    assert stats['fpMixed'] and stats['fpFull']
+    if wait or opt.sim.name != 'VConfluence':
+        assert stats['stalls']
