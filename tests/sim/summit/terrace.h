@@ -8,6 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <unordered_map>
+
+#ifndef TERRACE_MAXREAD
+#define TERRACE_MAXREAD 2
+#endif
 
 #ifndef TERRACE_BANKS
 #define TERRACE_BANKS 8
@@ -18,7 +23,7 @@
 
 struct Terrace {
     static constexpr unsigned B=TERRACE_BANKS, L=TERRACE_LINE;
-    static_assert(B<=32 && B>=2 && !(B&(B-1)) && (L==32||L==64||L==128));
+    static_assert(B<=16 && B>=2 && !(B&(B-1)) && (L==32||L==64||L==128));
     static unsigned setting(const char *name, unsigned def, unsigned lo, unsigned hi) {
         auto s=getenv(name); if (!s) return def;
         char *end=nullptr;
@@ -65,7 +70,7 @@ struct Terrace {
     std::unique_ptr<unsigned char[]> backing;
     Platform& soc;
     unsigned active=0, current=0, loads=0, stores=0, rotate=0;
-    const unsigned ports=setting("TERRACE_READS",2,1,2);
+    const unsigned ports=setting("TERRACE_READS",TERRACE_MAXREAD,1,TERRACE_MAXREAD);
     const unsigned cycles=setting("TERRACE_L1",1,1,32);
     const unsigned prefetch=setting("TERRACE_PREFETCH",0,0,1);
     const unsigned slots=setting("TERRACE_MSHR",3,1,3);
@@ -78,8 +83,9 @@ struct Terrace {
     Word time=0,next=0;
     // Optional input delay belongs to the interconnect. A later retry
     // rechecks both identity and the actual tag. No stale data is saved.
-    struct Delay { Word key=~Word(0),due=0; };
-    std::array<std::array<Delay,64>,2> delays{};
+    // A direct-mapped retry timer can livelock two unrelated addresses.
+    // Only the optional latency experiment needs pending retry credits.
+    std::array<std::unordered_map<Word,Word>,2> delays{};
     static unsigned bank(Word addr) {return addr/L%B;}
     static unsigned key(Word addr) {return (addr-base)/(L*B);}
     static Word addr(unsigned b,unsigned tag) { return base+(Word(tag)*B+b)*L; }
@@ -89,10 +95,10 @@ struct Terrace {
     bool available(Word a,bool fetch) {
         if(cycles==1) return true;
         Word k=(a<<1)|fetch;
-        auto& e=delays[current][((a>>1)^(a>>7)^fetch)%64];
-        if(e.key!=k) e={k,time+cycles-1};
-        if(time<e.due) {count(&Stats::delayed);return false;}
-        e.key=~Word(0);
+        auto& pending=delays[current];
+        auto entry=pending.emplace(k,time+cycles-1).first;
+        if(time<entry->second) {count(&Stats::delayed);return false;}
+        pending.erase(entry);
         return true;
     }
     explicit Terrace(Platform& platform):backing(new unsigned char[bytes]),soc(platform) {
@@ -239,6 +245,13 @@ struct Terrace {
         if(track)++region.hist[loads][stores];
         loads=stores=0;
         ++time;
+        // Bound orphan credits from squashed requests. Only an address is
+        // remembered. A retry still requires a fresh successful RTL lookup.
+        if(cycles!=1 && !(time%1024)) for(auto& m:delays) {
+            for(auto it=m.begin();it!=m.end();)
+                if(it->second+1024<time)it=m.erase(it);
+                else ++it;
+        }
     }
     // Untimed warm start. Only line addresses cross runs. Values are
     // fetched again from the freshly initialized, unmodified image.
@@ -260,7 +273,7 @@ struct Terrace {
         check(f.eof() && lines,"incomplete warm file");
         while(active) finish();
         fprintf(stderr,"warm addresses=%lu untimed=%lu\n",lines,time);
-        totals={};time=0;
+        totals={};time=0;delays={};
     }
 };
 

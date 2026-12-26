@@ -12,8 +12,9 @@ case "$core" in
  *) exit 2 ;;
 esac
 case "$bank" in
- terrace|terrace-small|terrace-narrow) flags+=" -DTERRACE_CORES=1" ;;
+ terrace|terrace-small|terrace-narrow|terrace-three) flags+=" -DTERRACE_CORES=1" ;;
  terrace-pair) flags+=" -DTERRACE_CORES=2" ;;
+ terrace-half) flags+=" -DTERRACE_CORES=1 -DTERRACE_BANKS=4 -DTERRACE_LINE=32 -DTERRACE_MAXREAD=1" ;;
  *) exit 2 ;;
 esac
 python3 prepare.py

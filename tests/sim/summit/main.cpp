@@ -230,6 +230,7 @@ int main(int argc,char** argv) try {
                 cache->region.edgeDelta(prior,cache->totals);
             }
             cache->finish(fence);
+            cache->track=roi.live; // exclude probes on the first post-stop edge
         }
 #endif
         ++cycle;

@@ -351,6 +351,8 @@ object GenerateSummit extends App {
     case "terrace-pair" => () => new TerraceSlice(TerracePlan(cores=2))
     case "terrace-small" => () => new TerraceSlice(TerracePlan(iBytes=16384,iWays=2,dBytes=32768,dWays=4,l2Bytes=262144,l2Ways=4,sharedBytes=524288,sharedWays=4))
     case "terrace-narrow" => () => new TerraceSlice(TerracePlan(dBytes=65536,dWays=4))
+    case "terrace-three" => () => new TerraceSlice(TerracePlan(dWays=3))
+    case "terrace-half" => () => new TerraceSlice(TerracePlan(line=32,banks=4,readPorts=1))
     case "piped" => () => new SummitHart(Summit.bringup.copy(fastFp=true))
     case "read-pair" => () => new Spatial(Summit.twoReads(Summit.eight))
     case "read-pair-twin" => () => new Spatial(Summit.twoReads(Summit.guardedTwin))
