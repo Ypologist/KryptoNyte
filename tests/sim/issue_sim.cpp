@@ -504,8 +504,19 @@ int main(int argc, char** argv) try {
       execution << ' ' << unsigned(root->RiscvSpeculative__DOT__movedRead);
 #endif
 #ifdef D7_LOAD_RETRY
+#ifdef D7_PACKED
+      // EX rejects all previous grants when one consumer would read
+      // unvalidated data. Preserve the failed attempts in the raw trace.
+      const unsigned canceled = root->RiscvSpeculative__DOT__retry ?
+        root->RiscvSpeculative__DOT__exValid_0 |
+        (root->RiscvSpeculative__DOT__exValid_1 << 1) |
+        (root->RiscvSpeculative__DOT__exValid_2 << 2) |
+        (root->RiscvSpeculative__DOT__exValid_3 << 3) : 0;
+      execution << ' ' << canceled;
+#else
       // RR vetoes the provisional consumer selected one clock earlier.
       execution << ' ' << unsigned(root->RiscvSpeculative__DOT__watchRamRetry);
+#endif
 #endif
 #endif
 #endif

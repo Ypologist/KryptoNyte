@@ -12,6 +12,7 @@ case "$width" in
     top=RiscvSpeculative
     name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE -DD7_PACKED -DD7_LSU -DD7_TWO_LOADS"
+    case "$name" in flight64) flags+=" -DD7_LOAD_RETRY";; esac
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated/$name"
     ;;
   pair32|quad32|quad64)
