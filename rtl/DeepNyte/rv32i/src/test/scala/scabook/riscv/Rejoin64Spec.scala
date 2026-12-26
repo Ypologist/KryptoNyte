@@ -57,3 +57,18 @@ class Chain64SettingsSpec extends AnyFlatSpec {
 
 class Chain64RecoverySpec extends RecoveryChecks(DeepWindow.chain64)
 class Chain64PrecisionSpec extends AcrossChecks(DeepWindow.chain64)
+
+class Reach64Spec extends WindowChecks(DeepWindow.reach64)
+class Reach64CapacitySpec extends WindowCapacityChecks(DeepWindow.reach64)
+class Reach64ProductSpec extends ProductPrecisionChecks(DeepWindow.reach64)
+class Reach64RowSpec extends ProductRowPrecisionChecks(DeepWindow.reach64)
+class Reach64PrivateSpec extends PrivateChecks(DeepWindow.reach64)
+
+class Reach64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from weave64" in {
+    assert(DeepWindow.reach64 == DeepWindow.weave64.copy(resumeSuffix = true, serviceTurn = true))
+  }
+}
+
+class Reach64RecoverySpec extends RecoveryChecks(DeepWindow.reach64)
+class Reach64PrecisionSpec extends AcrossChecks(DeepWindow.reach64)
