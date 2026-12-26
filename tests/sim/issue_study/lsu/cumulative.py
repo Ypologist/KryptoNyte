@@ -12,6 +12,7 @@ nm = os.environ.get('RISCV_TOOLCHAIN_PREFIX', 'riscv64-unknown-elf-') + 'nm'
 symbols = {r[2]:int(r[0], 16) for r in map(str.split, subprocess.check_output(
     [nm, base.with_suffix('.elf')], text=True).splitlines()) if len(r)==3}
 wide = {"carry64", "launch64", "pulse64", "surge64", "sprint64", "prism64", "jet64", "stride64"}
+dual = wide | {"ptwin", "pslice", "pburst", "pfinish"}
 rows = []
 for cpu in sys.argv[2:]:
     # With 64 entries the signature store can share a clock with an
@@ -52,10 +53,12 @@ for cpu in sys.argv[2:]:
             if wait == 0:
                 print(row)
                 if roi == 'integer':
-                    gap = {'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1, 'pburst': 1, 'pfinish': 1, 'carry64': 1, 'launch64': 1, 'pulse64': 1, 'surge64': 1, 'sprint64': 1, 'prism64': 1, 'jet64': 1, 'stride64': 1}.get(cpu, 2)
+                    gap = 1 if cpu in wide else {
+                        'paced': 4, 'pstack': 4, 'pahead': 4, 'plink': 1, 'pburst': 1, 'pfinish': 1
+                    }.get(cpu, 2)
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
-                elif cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64', 'pulse64', 'surge64', 'stride64', 'jet64', 'prism64'):
+                elif cpu in dual:
                     ports = {(tick, lanes[pc] % 2) for pc, tick in zip(pcs, launch)}
                     if len(ports) != len(pcs):
                         raise ValueError(f'{roi} multiple grants to one physical port')
@@ -96,7 +99,7 @@ for cpu in sys.argv[2:]:
                         raise ValueError('lost one of the two read grants')
                 elif hist != Counter({1: 128}):
                     raise ValueError('unexpected single-port load bandwidth')
-        if cpu in ('ptwin', 'pslice', 'pburst', 'pfinish', 'carry64', 'launch64', 'pulse64', 'surge64', 'stride64', 'jet64', 'prism64'):
+        if cpu in dual:
             log = Path(f'{base}.{cpu}.{wait}.log').read_text()
             if wait == 0 and not mixed and int(re.search(r'simultaneous=(\d+)', log)[1]) < 128:
                 raise ValueError('missing concurrent physical read responses')
