@@ -484,10 +484,17 @@ int main(int argc, char** argv) try {
       // still discard the instruction before either half is collected.
       const auto *root = cpu.rootp;
       unsigned addrParts = 0, dataParts = 0;
+#ifdef D7_PACKED
+      for (auto part : {root->RiscvSpeculative__DOT__watchRamParts_0,
+                        root->RiscvSpeculative__DOT__watchRamParts_1,
+                        root->RiscvSpeculative__DOT__watchRamParts_2,
+                        root->RiscvSpeculative__DOT__watchRamParts_3}) {
+#else
       for (auto part : {root->RiscvSpeculative__DOT__read_fragment,
                         root->RiscvSpeculative__DOT__read_1_fragment,
                         root->RiscvSpeculative__DOT__read_2_fragment,
                         root->RiscvSpeculative__DOT__read_3_fragment}) {
+#endif
         if (part == 3) throw std::runtime_error("both halves on a fragment grant");
         addrParts += part == 1;
         dataParts += part == 2;
@@ -585,7 +592,16 @@ int main(int argc, char** argv) try {
 #ifdef D7_LSU
         if (saved) {
           internal = true;
+#ifdef D7_PACKED
+          const auto *root = cpu.rootp;
+          const uint32_t addr[] = {root->RiscvSpeculative__DOT__rapid_watchRamAddr_0,
+                                   root->RiscvSpeculative__DOT__rapid_watchRamAddr_1,
+                                   root->RiscvSpeculative__DOT__rapid_watchRamAddr_2,
+                                   root->RiscvSpeculative__DOT__rapid_watchRamAddr_3};
+          address = addr[bank];
+#else
           address = cpu.rootp->RiscvSpeculative__DOT__rapid_watchRamAddr[bank];
+#endif
         }
 #endif
         if (memory && !internal && (!cpu.io_mem_valid || (opcode == 0x23) != bool(cpu.io_mem_mask)))
