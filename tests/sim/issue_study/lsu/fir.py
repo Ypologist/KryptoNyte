@@ -53,6 +53,7 @@ def main():
     p.add_argument("simulators", type=Path, nargs="+")
     p.add_argument("--observe", action="store_true",
                    help="capture the private port counters on each timed FIR clock")
+    p.add_argument("--adjacent", action="store_true", help="permit shared call/return edges and record them")
     args = p.parse_args()
     with args.manifest.open() as f:
         cases = [r for r in csv.DictReader(f) if r["name"] == "fir"]
@@ -75,7 +76,7 @@ def main():
             fields = dict(re.findall(r"(\w+)=(\d+)", log.read_text()))
             require(sha(raw) == case["trace_sha256"] and fields["result"] == case["expected"]
                     and fields["retired"] == case["retired"], "wrong FIR output or stream")
-            checked = kernel(src, trace, raw)
+            checked = kernel(src, trace, raw, adjacent=args.adjacent)
             for field in ["kernel_retired","kernel_mul","kernel_branches","verified_outputs"]:
                 require(checked[field] == int(case[field]), f"FIR mismatch on {field}")
             if args.observe:
