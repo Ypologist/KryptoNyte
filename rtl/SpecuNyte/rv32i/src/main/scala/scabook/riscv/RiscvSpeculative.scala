@@ -31,11 +31,11 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   resumeSuffix: Boolean = false, warmDirection: Boolean = false,
                   registerPreview: Boolean = false, splice: Boolean = false,
                   serviceTurn: Boolean = false) {
-  require(!serviceTurn || (rejoin && splice && resumeSuffix))
   require(!splice || (registerPreview && turnover && splitPermission && !solo && (!resumeSuffix || serviceTurn)))
   // The cumulative checkpoint pipeline includes every Spark64 execution
   // path. Other checkpoint configurations retain their original contract.
   val rejoin = checkpoint && registerPreview
+  require(!serviceTurn || (rejoin && splice && resumeSuffix))
   require(!rejoin || (stagedCut && splitPermission && (!leadInteger || splice) && warmDirection))
   require(!warmDirection || localDirection)
   require(!registerPreview || predictLoad)
