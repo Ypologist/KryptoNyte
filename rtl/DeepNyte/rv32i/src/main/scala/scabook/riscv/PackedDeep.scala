@@ -15,11 +15,13 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         localSelect: Boolean = false, aheadRead: Boolean = false,
                         pattern: Boolean = false, refillDispatch: Boolean = false,
                         linkLogic: Boolean = false, registeredRead: Boolean = false,
-                        striped: Boolean = false, parallelRank: Boolean = false) {
+                        striped: Boolean = false, parallelRank: Boolean = false,
+                        prefixRank: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
   require(!localSelect || (registerCut && stageWrites && pace && !pooled))
+  require(!prefixRank || (registeredRead && linkLogic && !striped && entries == 64))
   require(!parallelRank || striped)
   require(!striped || (registeredRead && linkLogic && entries == 64))
   require(!registeredRead || (aheadRead && stageWrites))
@@ -358,7 +360,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val available = ready | earlyWake
   // Compare two request and two response tags at each resident source.
   // This avoids routing the provisional offers through a global ready RAM.
-  val hints = if (c.parallelRank) Some(Wire(Vec(4, Valid(tag())))) else None
+  val hints = if (c.parallelRank || c.prefixRank) Some(Wire(Vec(4, Valid(tag())))) else None
   def sourceReady(t: UInt) = hints.map { hs =>
     ready(t) || hs.map(h => h.valid && h.bits === t).reduce(_ || _)
   }.getOrElse(available(t))
@@ -391,7 +393,38 @@ class PackedDeep(val c: PackedConfig) extends Module {
       joined.unzip
     }
   }
-  val upper = if (c.parallelRank) bits(slots.map(i => head <= i.U))
+  // Keep individual grant vectors within eight-slot segments. Only four
+  // unary occupancy bits cross a segment boundary. A parallel prefix then
+  // gives every segment its lane offsets, saturated at four predecessors.
+  private def segmentRank(m: UInt): Seq[UInt] = {
+    val segments = (0 until m.getWidth/8).map(j => rank(m(8*j+7,8*j)))
+    val prefix = Iterator.iterate(1)(_ * 2).takeWhile(_ < segments.size)
+      .foldLeft(segments.map(_._2)) { case (previous, step) =>
+        previous.indices.map { i =>
+          val u = previous(i)
+          if (i < step) u else {
+            val v = previous(i-step)
+            lanes.map(r => (0 until r).foldLeft(u(r) || v(r)) { (yes, k) =>
+              yes || (u(k) && v(r-1-k))
+            })
+          }
+        }
+      }
+    lanes.map { r =>
+      val parts = segments.indices.map { j =>
+        val local = segments(j)._1
+        if (j == 0) local(r) else {
+          val earlier = prefix(j-1)
+          union((0 to r).map { k =>
+            val exactly = !earlier(k) && (if (k == 0) true.B else earlier(k-1))
+            Mux(exactly, local(r-k), 0.U(8.W))
+          })
+        }
+      }
+      Cat(parts.reverse)
+    }
+  }
+  val upper = if (c.parallelRank || c.prefixRank) bits(slots.map(i => head <= i.U))
     else ~(UIntToOH(head, n) - 1.U)
   val localWinners = if (c.parallelRank) Some(Wire(mask())) else None
   // One independent local priority encoder per quarter of the window.
@@ -442,6 +475,9 @@ class PackedDeep(val c: PackedConfig) extends Module {
         present(j) && ages(j) < ages(i))))
       lanes.map(r => union(lanes.map(i => Mux(places(i) === r.U, wins(i), 0.U(n.W)))))
     }
+  } else if (c.prefixRank) {
+    segmentRank(Cat(candidates & ~upper, candidates & upper)).map(g =>
+      g(2*n-1,n) | g(n-1,0))
   } else if (c.pooled) {
     val bottom = UIntToOH(head, n) - 1.U
     rank(Cat(candidates & bottom, candidates & ~bottom))._1.map(g =>
@@ -538,7 +574,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val ex = selected.map(x => RegNext(x))
   val pos = selection.map(k => RegNext(k))
   val exValid = issue.map(g => RegNext(g, false.B))
-  val fields = if (c.localSelect || c.parallelRank) capture.map(g =>
+  val fields = if (c.localSelect || c.parallelRank || c.prefixRank) capture.map(g =>
     RegNext(Cat((g & bReady).orR, (g & linkedA).orR)))
     else selection.map(k => RegNext(Cat(bReady(k), linkedA(k))))
   val fromZero = if (c.linkLogic) Some(Wire(word())) else None
@@ -555,10 +591,11 @@ class PackedDeep(val c: PackedConfig) extends Module {
   }
   // Derive the integer wake directly from the granted resident entries.
   // This removes the selected-name gather followed by a binary decoder.
-  if (c.striped) {
+  if (c.striped || c.prefixRank) {
     // Only loads can lose a grant to the port quota. No load receives
     // this fast integer wake, so start it before rank and quota resolve.
-    val wakeMask = localWinners.map(_ | companion).getOrElse(chosen)
+    val wakeMask = if (c.prefixRank) union(proposed) | companion
+      else localWinners.map(_ | companion).getOrElse(chosen)
     val bySlot = slots.map { j =>
       val e = entries(j)
       val fast = e.rd.orR && !ScalarProduct.accepts(e.inst) &&
@@ -623,7 +660,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
         Mux(early && proposed(i)(j) && !denied(j), UIntToOH(x.dst, c.phys), 0.U(c.phys.W))
       }
       writeReady += Mux(allow, union(names), 0.U(c.phys.W))
-    } else if (!c.striped) wake(s.dst, issue(i) && fast)
+    } else if (!c.striped && !c.prefixRank) wake(s.dst, issue(i) && fast)
     write(e.dst, r.data, alu && e.rd.orR)
     when(real) { result(k) := r }
     sq.collect(e.ticket, r.data, r.storeData, Mux(accept(i) && e.store, fields(i), 0.U))
@@ -761,7 +798,8 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val t = RegNext(Mux1H(offer, ex.map(_.dst)))
     val ticket = RegNext(Mux1H(offer, ex.map(_.ticket)))
     val r = RegNext(Mux1H(offer, outcomes))
-    val valid = RegNext(offer.orR, false.B) && !kill(k)
+    val reservation = RegNext(offer.orR, false.B)
+    val valid = reservation && !kill(k)
     val addr = Mux(io.byteWindow, r.data, r.data & "hfffffffc".U)
     val eligible = valid && permitPrivate.get && addr >= "h80000000".U && addr <= "h803ffffc".U
     val older = ticket =/= sqHead
@@ -800,9 +838,12 @@ class PackedDeep(val c: PackedConfig) extends Module {
     if (c.loadGap == 2) {
       if (c.registeredRead) forwarded += Mux(valid, UIntToOH(t, c.phys), 0.U)
       hints.foreach { hs =>
-        hs(j).valid := valid
+        // During a cut, grant permission is unconditionally false. Use
+        // the registered reservation and the preceding successful beat
+        // for tentative priority only. No grant or write can escape kill.
+        hs(j).valid := (if (c.prefixRank) reservation else valid)
         hs(j).bits := t
-        hs(j+2).valid := hit
+        hs(j+2).valid := (if (c.prefixRank) RegNext(success, false.B) else hit)
         hs(j+2).bits := tag
       }
       val provisional = if (c.localSelect) response else hit

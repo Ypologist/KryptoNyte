@@ -7,12 +7,12 @@ rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
 flags="-DISSUE_WIDTH=$width"
 opt=()
 case "$width" in
-  weft64|dash64|step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|arc64|bay64|cove64|span64|ribbon64)
+  weft64|dash64|step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|arc64|bay64|cove64|quay64|span64|ribbon64)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE -DD7_PACKED -DD7_LSU -DD7_TWO_LOADS"
-    case "$name" in flight64|harp64|turn64|arc64|bay64|cove64|span64) flags+=" -DD7_LOAD_RETRY";; esac
+    case "$name" in flight64|harp64|turn64|arc64|bay64|cove64|quay64|span64) flags+=" -DD7_LOAD_RETRY";; esac
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated/$name"
     ;;
   pair32|quad32|quad64)
