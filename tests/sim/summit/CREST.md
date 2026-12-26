@@ -29,7 +29,7 @@ for c in crest4 crest8; do
     bash "$v/protection.sh" "$exe" "$d/pmp"
     python3 -B "$v/regression.py" --pmp --sim "$exe" --out "$d/dir" --act "$ACT_FLAT" --jobs 2
     bash "$v/fma.sh" "$d/fma" "$exe"
-    for test in faults stress recurrence; do
+    for test in faults stress recurrence interrupt; do
         python3 -B "$v/$test.py" "$d/$test" "$exe"
     done
     python3 -B "$v/sweep.py" "$exe" "$ACT_TREE" "$d/act" --limit 25000000 --timeout 1200 -j3 --resume
@@ -44,6 +44,13 @@ fixture. The architectural tests also exercise denials. A terminal host
 store followed by younger arithmetic exposed an early version that let
 the younger operation retire. `deviceWord` now reserves this doubleword
 for precise execution. The simulator keeps its post-store check.
+
+The asynchronous timer fixture derives an expected prefix from `mepc`.
+For a saved position after `p` instructions of an increment/store train,
+the register must contain the ceiling of `p/2` and memory must contain
+the floor. Require one timer interrupt, a return to the exact next PC,
+each of the 1,536 instructions retired once, and the final memory value.
+A reference interpreter need not interrupt at the same physical cycle.
 
 ## Fixed GU100 applications
 
@@ -90,6 +97,7 @@ mkdir -p "$d"
 python3 -B "$v/twin.py" "$d/fp" "$exe"
 python3 -B "$v/smp.py" --out "$d/smp" --sim "$exe"
 python3 -B "$v/guard.py" "$d/guard" "$exe"
+python3 -B "$v/interrupt.py" "$exe" "$d/interrupt"
 python3 -B "$v/revalidate.py" "$exe" "$d/stale"
 python3 -B "$v/litmus.py" "$LITMUS" "$d/litmus" "$exe"
 for n in 1 2; do
