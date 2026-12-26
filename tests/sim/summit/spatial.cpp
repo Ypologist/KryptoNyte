@@ -277,7 +277,7 @@ int main(int argc,char** argv) try {
     fprintf(stderr,"fp=%lu,%lu fpMixed=%lu fpFull=%lu\n",fp[0],fp[1],fpMixed,fpFull);
 #ifdef DEMAND_METER
     meter.report(harts);
-    fprintf(stderr,"clears=%lu lostL1=%lu lostL2=%lu\\n",invalidated,l1Lost,l2Lost);
+    fprintf(stderr,"clears=%lu lostL1=%lu lostL2=%lu\n",invalidated,l1Lost,l2Lost);
 #endif
     d.final();
     if (boot) return soc.done ? 0:1;

@@ -135,6 +135,7 @@ class SharedExecution(p: Summit) extends Module {
     past
   }
   def deliver(port: Int, valid: Bool, tag: UInt, v: UInt, flags: UInt, latency: Int): Unit = {
+    require(latency >= 1 && latency <= 7, "extend the per-context cancellation history for a longer pipe")
     for(t <- 0 until 2) {
       val out = ctx(t).result(port)
       val dead = if(latency==1) false.B else history(t)(latency-2,0).orR
