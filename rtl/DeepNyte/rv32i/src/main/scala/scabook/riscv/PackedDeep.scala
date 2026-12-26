@@ -11,10 +11,12 @@ import chisel3.util._
 case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         loadGap: Int = 5, continueStore: Boolean = false,
                         stores: Int = 8, pace: Boolean = false,
-                        registerCut: Boolean = false, stageWrites: Boolean = false) {
+                        registerCut: Boolean = false, stageWrites: Boolean = false,
+                        localSelect: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
+  require(!localSelect || (registerCut && stageWrites && pace && !pooled))
   val phys = entries + 32 + 16
   val tag = log2Ceil(phys)
   val index = log2Ceil(entries)
@@ -271,6 +273,10 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val haveA = RegInit(0.U(n.W))
   val haveB = RegInit(0.U(n.W))
   val earlyWake = WireDefault(0.U(c.phys.W))
+  // A provisional wake can enter the priority tree as soon as the
+  // two registered read tags are known. Validation is a final enable.
+  // On a miss replay the *entire* selection, including split stores.
+  val retry = WireDefault(false.B)
   val available = ready | earlyWake
   val aReady = bits(slots.map(i => available(entries(i).a)))
   val bReady = bits(slots.map(i => available(entries(i).b)))
@@ -301,13 +307,19 @@ class PackedDeep(val c: PackedConfig) extends Module {
       joined.unzip
     }
   }
+  val upper = ~(UIntToOH(head, n) - 1.U)
   val proposed = if (c.pooled) {
     val bottom = UIntToOH(head, n) - 1.U
     rank(Cat(candidates & bottom, candidates & ~bottom))._1.map(g =>
       g(2*n-1,n) | g(n-1,0))
   } else lanes.map { i =>
     val bank = slots.filter(_ % 4 == i).map(j => BigInt(1) << j).sum.U(n.W)
-    first(candidates & bank, head)
+    if (!c.localSelect) first(candidates & bank, head)
+    else {
+      val hits = candidates & bank
+      val recent = hits & upper
+      Mux(recent.orR, PriorityEncoderOH(recent), PriorityEncoderOH(hits))
+    }
   }
   // An excess read deliberately remains ready in the issue window. Do
   // not turn it into an ordered operation just because two ports are busy.
@@ -316,6 +328,21 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val requesting = proposed.map(g => (g & isLoad).orR)
     lanes.map(i => if (i < 2) proposed(i) else
       Mux(requesting(i) && PopCount(requesting.take(i)) >= 2.U, 0.U(n.W), proposed(i)))
+  } else if (c.localSelect) {
+    // Every grant in the upper suffix precedes every grant in the
+    // lower prefix. Compare the one-hot indices directly. In parallel,
+    // gather operands and the independent integer wake for each bank.
+    val isLoad = bits(slots.map(j => entries(j).inst(6,0) === RiscvOpcodes.LOAD))
+    val load = proposed.map(g => (g & isLoad).orR)
+    val beforeWrap = proposed.map(g => (g & upper).orR)
+    val lower = proposed.map(g => g - 1.U)
+    lanes.map { i =>
+      val older = lanes.filter(_ != i).map { j =>
+        load(j) && Mux(beforeWrap(i) === beforeWrap(j),
+          (proposed(j) & lower(i)).orR, beforeWrap(j))
+      }
+      Mux(load(i) && PopCount(older) >= 2.U, 0.U(n.W), proposed(i))
+    }
   } else {
     val key = proposed.map(g => OHToUInt(g))
     val load = lanes.map(i => proposed(i).orR && entries(key(i)).inst(6,0) === RiscvOpcodes.LOAD)
@@ -331,14 +358,19 @@ class PackedDeep(val c: PackedConfig) extends Module {
     assert((chosen & ~candidates) === 0.U)
   }
   val finished = chosen & aReady & bReady
-  val issue = lanes.map(i => grants(i).orR && !redirect && !halted)
-  val selection = grants.map(g => OHToUInt(g))
-  val selected = if (c.pooled) grants.map(g => Mux1H(g, entries))
+  val allow = !redirect && !halted && !retry
+  val issue = lanes.map(i => grants(i).orR && allow)
+  val capture = if (c.localSelect) proposed else grants
+  val selection = capture.map(g => OHToUInt(g))
+  val selected = if (c.localSelect) capture.map(g => Mux1H(g, entries))
+    else if (c.pooled) grants.map(g => Mux1H(g, entries))
     else selection.map(k => entries(k))
   val ex = selected.map(x => RegNext(x))
   val pos = selection.map(k => RegNext(k))
   val exValid = issue.map(g => RegNext(g, false.B))
-  val fields = selection.map(k => RegNext(Cat(bReady(k), aReady(k))))
+  val fields = if (c.localSelect) capture.map(g =>
+    RegNext(Cat((g & bReady).orR, (g & aReady).orR)))
+    else selection.map(k => RegNext(Cat(bReady(k), aReady(k))))
   val execution = lanes.map { i =>
     val e = ex(i)
     val op = Scalar.decode(e.fetch.pc, e.fetch.word, zmmul = true)
@@ -378,7 +410,17 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val real = active(i)
     val alu = real && !multiply(i) && !r.memory
     val fast = s.rd.orR && !ScalarProduct.accepts(s.inst) && s.inst(6,0) =/= RiscvOpcodes.LOAD
-    wake(s.dst, issue(i) && fast)
+    if (c.localSelect) {
+      // Integer instructions are never throttled by the load quota.
+      // Decode each resident destination before priority selection.
+      val names = slots.filter(_ % 4 == i).map { j =>
+        val x = entries(j)
+        val early = x.rd.orR && !ScalarProduct.accepts(x.inst) &&
+          x.inst(6,0) =/= RiscvOpcodes.LOAD
+        Mux(early && proposed(i)(j), UIntToOH(x.dst, c.phys), 0.U(c.phys.W))
+      }
+      writeReady += Mux(allow, union(names), 0.U(c.phys.W))
+    } else wake(s.dst, issue(i) && fast)
     write(e.dst, r.data, alu && e.rd.orR)
     when(real) { result(k) := r }
     sq.collect(e.ticket, r.data, r.storeData, Mux(accept(i) && e.store, fields(i), 0.U))
@@ -396,9 +438,9 @@ class PackedDeep(val c: PackedConfig) extends Module {
     complete += oh(mk, mv)
     events.issuePc(i) := s.fetch.pc
   }
-  pending := ((pending & ~Mux(redirect, 0.U, finished)) & ~kill) | addMask
-  haveA := (haveA | Mux(redirect, 0.U, chosen & aReady)) & ~addMask
-  haveB := (haveB | Mux(redirect, 0.U, chosen & bReady)) & ~addMask
+  pending := ((pending & ~Mux(!allow, 0.U, finished)) & ~kill) | addMask
+  haveA := (haveA | Mux(!allow, 0.U, chosen & aReady)) & ~addMask
+  haveB := (haveB | Mux(!allow, 0.U, chosen & bReady)) & ~addMask
 
   // Compact prefix retirement, even across bank 3 -> 0. The first
   // binding access has priority over private reads. Neither eligibility
@@ -487,6 +529,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   }
   val states = Wire(Vec(2, UInt(5.W)))
   val forwarded = collection.mutable.ArrayBuffer.empty[UInt]
+  val failed = collection.mutable.ArrayBuffer.empty[Bool]
   def extend(raw: UInt, inst: UInt): UInt = {
     val signed = !inst(14)
     MuxLookup(inst(13,12), raw)(Seq(
@@ -526,13 +569,21 @@ class PackedDeep(val c: PackedConfig) extends Module {
       val next = RegNext(at)
       (RegNext(on, false.B) && !kill(next), next, RegNext(name), RegNext(x))
     }
-    if (c.loadGap == 2) forwarded += Mux(success, UIntToOH(t, c.phys), 0.U)
+    if (c.loadGap == 2) {
+      val provisional = if (c.localSelect) valid else success
+      forwarded += Mux(provisional, UIntToOH(t, c.phys), 0.U)
+      failed += valid && !success
+    }
     write(dest, wordIn, v)
     wake(dest, v)
     late += oh(slot, v)
     complete += oh(slot, v) | oh(k, valid && !success)
   }
   if (c.loadGap == 2) earlyWake := union(forwarded.toSeq)
+  if (c.localSelect && c.loadGap == 2) {
+    retry := failed.reduce(_ || _)
+    assert(!retry || !bits(issue).orR)
+  }
   val rapid_watchRamState = Cat(states(0), wasSaved.asUInt, 0.U(2.W))
   val twin_watchRamSecond = WireDefault(states(1))
   dontTouch(rapid_watchRamState)
