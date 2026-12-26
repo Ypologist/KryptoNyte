@@ -5,7 +5,7 @@ import chisel3._
 import chisel3.util._
 
 case class Lookaside(instructions: Int=64, data: Int=112, sets: Int=512,
-                     ways: Int=6, walkers: Int=4) {
+                     ways: Int=6, walkers: Int=4, sv48: Boolean=false) {
   require(instructions >= 2 && data >= 2 && isPow2(sets) && sets >= 2 && ways >= 2)
   require(walkers >= 1 && walkers <= 4)
 }
@@ -18,9 +18,9 @@ class TerraceMmu(p: Summit, n: Int) extends Module {
   require(n >= 1 && n <= cfg.walkers)
   val io = IO(Vec(n,new MmuPort(p)))
   val flush = io.map(_.flush).reduce(_ || _)
-  val vpn = io.map(_.address(38,12))
+  val vpn = io.map(x => VirtualPage.key(p,x.address))
   val done = Wire(Vec(n,Bool()))
-  val write = Wire(Vec(n,new Translation))
+  val write = Wire(Vec(n,new Translation(p)))
   val selected = PriorityEncoderOH(done.asUInt)
   val incoming = Mux1H(selected.asBools,write)
   val exec = Mux1H(selected.asBools,io.map(_.exec))
@@ -29,7 +29,7 @@ class TerraceMmu(p: Summit, n: Int) extends Module {
   // throttle a second completed translation merely to write a cache.
   def fully(entries: Int, fetch: Boolean): Seq[(Bool,Translation)] = {
     val active = RegInit(0.U(entries.W))
-    val table = Reg(Vec(entries,new Translation))
+    val table = Reg(Vec(entries,new Translation(p)))
     val rr = RegInit(0.U(log2Ceil(entries).W))
     def find(key: UInt) = VecInit(table.map(_.vpn===key)).asUInt & active
     val matching = find(incoming.vpn)
@@ -49,7 +49,7 @@ class TerraceMmu(p: Summit, n: Int) extends Module {
   val d = fully(cfg.data,false)
   val sb = log2Ceil(cfg.sets)
   def index(k: UInt) = k(sb-1,0)
-  val arrays = Seq.fill(cfg.ways)(Mem(cfg.sets,new Translation))
+  val arrays = Seq.fill(cfg.ways)(Mem(cfg.sets,new Translation(p)))
   val valid = Seq.fill(cfg.ways)(RegInit(0.U(cfg.sets.W)))
   val first = RegInit(0.U(log2Ceil(cfg.ways).W))
   val row = index(incoming.vpn)
@@ -69,7 +69,7 @@ class TerraceMmu(p: Summit, n: Int) extends Module {
     val x = io(k)
     val a = x.address
     val enable = x.satp(63) && x.mode =/= 3.U
-    val canonical = a(63,39) === Fill(25,a(38))
+    val canonical = VirtualPage.canonical(p,a,x.satp)
     val r = index(vpn(k))
     val ways = arrays.map(_(r))
     val matching = VecInit(ways.indices.map(j => valid(j)(r) && ways(j).vpn === vpn(k))).asUInt
