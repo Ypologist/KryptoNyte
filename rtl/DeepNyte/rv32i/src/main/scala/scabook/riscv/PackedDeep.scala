@@ -16,7 +16,8 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         pattern: Boolean = false, refillDispatch: Boolean = false,
                         linkLogic: Boolean = false, registeredRead: Boolean = false,
                         striped: Boolean = false, parallelRank: Boolean = false,
-                        prefixRank: Boolean = false) {
+                        prefixRank: Boolean = false, secondBlock: Boolean = false) {
+  require(!secondBlock || (refillDispatch && pattern && linkLogic && entries == 64))
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
@@ -64,6 +65,10 @@ class PackedRead extends Bundle {
 class PackedDeep(val c: PackedConfig) extends Module {
   override def desiredName = "RiscvSpeculative"
   val io = IO(new CoreIO(4))
+  // The predicted successor is a second independent read of instruction
+  // memory. No response may steer, train or allocate until its PC matches.
+  val fetch2Pc = if (c.secondBlock) Some(IO(Output(word()))) else None
+  val fetch2 = if (c.secondBlock) Some(IO(Input(Vec(4, new FetchWord)))) else None
   val permitPrivate = Some(IO(Input(Bool())))
   val privateRead = Some(IO(Output(Bool())))
   val load2 = Some(IO(new PackedRead))
@@ -234,16 +239,79 @@ class PackedDeep(val c: PackedConfig) extends Module {
     }
     f
   }
+  val firstCount = PopCount(push)
+  val firstNext = VecInit(packet)((firstCount-1.U)(1,0)).next
+  val firstStack = lanes.foldLeft(predictStack) { (s, i) =>
+    changeStack(s, packet(i).word.inst, packet(i).pc + 4.U, push(i))
+  }
+
+  // Braid: read two four-word regions in parallel. A tagged last-successor
+  // table guesses the second address; sequential fall-through on a miss.
+  // A stale guess costs supply only. The original packet retains priority.
+  val extension = if (c.secondBlock) {
+    val index = fetch(10,2)
+    val present = RegInit(0.U(512.W))
+    val successors = Mem(512, UInt(51.W))
+    val entry = successors(index)
+    val hit = present(index) && entry(50,30) === fetch(31,11)
+    val secondPc = Mux(hit, Cat(entry(29,0), 0.U(2.W)), fetch + 16.U)
+    fetch2Pc.get := secondPc
+    when(push(0)) {
+      successors(index) := Cat(fetch(31,11), firstNext(31,2))
+      present := present | UIntToOH(index, 512)
+    }
+    val room = refill || count <= 8.U
+    val matchPc = firstNext === secondPc
+    val take = Wire(Vec(4, Bool()))
+    val turn = Wire(Vec(4, Bool()))
+    val extra = lanes.map { i =>
+      val f = Wire(new PredictedWord)
+      val pc = secondPc + (4*i).U
+      val w = fetch2.get(i).inst
+      val addr = directionIndex(pc)
+      val recent = Mux(speculate(addr) && !refill, speculative.get(addr), history(addr))
+      // A loop can reach the same history row twice. Let the later
+      // packet see the prediction from the earlier one.
+      val h = lanes.foldLeft(recent) { (acc,j) =>
+        val earlier = packet(j)
+        val branch = earlier.word.inst(6,0) === RiscvOpcodes.BRANCH
+        Mux(push(j) && branch && directionIndex(earlier.pc) === addr,
+          Cat(acc(depth-2,0), follow(j)), acc)
+      }
+      val jal = w(6,0) === RiscvOpcodes.JAL
+      val cond = w(6,0) === RiscvOpcodes.BRANCH
+      val immJ = Cat(Fill(12,w(31)), w(19,12), w(20), w(30,21), false.B)
+      val immB = Cat(Fill(20,w(31)), w(7), w(30,25), w(11,8), false.B)
+      f.pc := pc
+      f.word := fetch2.get(i)
+      f.ras := ReturnHint.canonical(w) && firstStack.valid(0)
+      turn(i) := jal || (cond && table(counterIndex(addr,h))(h(1,0))(1)) || f.ras
+      f.next := Mux(f.ras, Cat(firstStack.words(0), 0.U(2.W)),
+        Mux(turn(i), pc + Mux(jal,immJ,immB), pc + 4.U))
+      take(i) := (if (i == 0) push(0) && room && matchPc else take(i-1) && !turn(i-1))
+      when(take(i)) { queue(qTail + firstCount + i.U) := f }
+      val spec = take(i) && cond
+      when(spec) { speculative.get(addr) := Cat(h(depth-2,0), turn(i)) }
+      predictions += Mux(spec, UIntToOH(addr, pcRows), 0.U(pcRows.W))
+      f
+    }
+    val size = PopCount(take)
+    val advanced = lanes.foldLeft(firstStack) { (s,i) =>
+      changeStack(s, extra(i).word.inst, extra(i).pc + 4.U, take(i))
+    }
+    val watchRamExtra = WireDefault(size)
+    val watchRamStale = WireDefault(push(0) && room && !matchPc)
+    val watchRamBoth = WireDefault((take.asUInt & turn.asUInt).orR && (push.asUInt & follow.asUInt).orR)
+    Seq(watchRamExtra,watchRamStale,watchRamBoth).foreach(x => dontTouch(x))
+    assert(!take(0) || (firstNext === extra.head.pc && room && push(0)))
+    Some((extra, size, Mux(take(0), VecInit(extra)((size-1.U)(1,0)).next, firstNext), advanced))
+  } else None
   if (c.pattern) {
     speculate := Mux(redirect, 0.U, speculate) | union(predictions.toSeq)
   }
-  val ingress = PopCount(push)
-  val last = (ingress-1.U)(1,0)
-  val finalWord = VecInit(packet)(last)
-  val nextFetch = finalWord.next
-  val fetchedStack = lanes.foldLeft(predictStack) { (s, i) =>
-    changeStack(s, packet(i).word.inst, packet(i).pc + 4.U, push(i))
-  }
+  val ingress = extension.map(t => firstCount +& t._2).getOrElse(firstCount)
+  val nextFetch = extension.map(_._3).getOrElse(firstNext)
+  val fetchedStack = extension.map(_._4).getOrElse(firstStack)
   when(ingress.orR) { fetch := nextFetch; stack := fetchedStack }
   events.predictedTaken := (push.asUInt & follow.asUInt).orR.asUInt
 
@@ -262,7 +330,11 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val incoming = lanes.map { i =>
     val old = queue(qHead+i.U)
     if (c.refillDispatch) {
-      val fresh = VecInit(packet)((i.U(3.W) - queued)(1,0))
+      val offset = (i.U(3.W) - queued)(1,0)
+      val main = VecInit(packet)(offset)
+      val fresh = extension.map { t =>
+        Mux(offset < firstCount, main, VecInit(t._1)((offset - firstCount)(1,0)))
+      }.getOrElse(main)
       Mux(i.U < queued, old, fresh)
     } else old
   }

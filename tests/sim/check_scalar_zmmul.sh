@@ -17,7 +17,7 @@ for op in mul mulh mulhu mulhsu; do test -s "$suite/M/src/$op-01.S/dut/test.elf"
 export ZMMUL=1
 for name in "$@"; do
   case "$name" in
-    ''|*[!a-z0-9]*|d7mul|mul4|mulflow|muladd|flow64|pair64|surge64|spark64|ribbon64|weft64|dash64|step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|arc64|bay64|cove64|quay64|span64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|pulse64|launch64|carry64)
+    ''|*[!a-z0-9]*|d7mul|mul4|mulflow|muladd|flow64|pair64|surge64|spark64|ribbon64|weft64|dash64|step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|arc64|bay64|cove64|quay64|braid64|span64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|pulse64|launch64|carry64)
       echo "Unsupported or already has products: $name" >&2; exit 2;;
   esac
   out="tests/output/scalar-zmmul/$name"

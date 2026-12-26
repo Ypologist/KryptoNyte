@@ -31,6 +31,8 @@ class Turn64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, 
 
 class Span64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true))
 
+class Braid64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, secondBlock = true))
+
 class Quay64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, prefixRank = true))
 
 class Cove64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, striped = true, parallelRank = true))
@@ -96,6 +98,13 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           for (lane <- 0 until 4) {
             io.fetch(lane).inst.poke(program.lift(first + lane).getOrElse(stop).U)
             io.fetch(lane).error.poke(false.B)
+          }
+          dut.fetch2.foreach { port =>
+            val next = pcIndex(n(dut.fetch2Pc.get))
+            for (lane <- 0 until 4) {
+              port(lane).inst.poke(program.lift(next + lane).getOrElse(stop).U)
+              port(lane).error.poke(false.B)
+            }
           }
           val req = high(io.mem.valid)
           val mask = n(io.mem.mask)

@@ -224,6 +224,14 @@ int main(int argc, char** argv) try {
   std::array<uint64_t, 10> blocks{};
   for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
     FETCH(0);
+#ifdef D7_SCOUT_FETCH
+    // Each port reads four consecutive words. Both addresses depend
+    // only on registered state and are available before this eval().
+#define EXTRA(i) cpu.fetch2_##i##_inst = read32(cpu.fetch2Pc + 4*i); \
+                 cpu.fetch2_##i##_error = false
+    EXTRA(0); EXTRA(1); EXTRA(2); EXTRA(3);
+#undef EXTRA
+#endif
 #if ISSUE_WIDTH > 1
     FETCH(1);
 #endif
