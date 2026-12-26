@@ -2,7 +2,7 @@
 # boot.sh SIM FW_JUMP.BIN IMAGE DIRECTORY-WITH-DTB-AND-INITRD LOG-DIR
 set -euo pipefail
 mkdir -p "$5"
-"$1" --boot "$2" "$3" "$4/machine.dtb" --initrd "$4/initrd" --harts 2 \
+"$1" "${@:6}" --boot "$2" "$3" "$4/machine.dtb" --initrd "$4/initrd" --harts 2 \
   --cycles 1500000000 --progress 5000000 --traps 80 --tick 4 \
   --on '# ' $'echo SUMMIT_SHELL_$((6*7))_OK\n' --until SUMMIT_SHELL_42_OK \
   >"$5/uart" 2>"$5/harts"

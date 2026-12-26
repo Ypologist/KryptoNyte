@@ -40,7 +40,8 @@ case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: 
                   l2: Cache = Cache(2097152, 8, 8, 1, 32),
                   iTlb: Int = 16, dTlb: Int = 16, history: Int = 256, checkpoints: Int = 16, blocks: Int = 4, fastFp: Boolean = false,
                   stages: Stages = Stages.direct, protectedMemory: Boolean = false,
-                  packing: Option[Packing] = None) {
+                  packing: Option[Packing] = None,
+                  lookaside: Option[Lookaside] = None) {
   require(threads == 1 || threads == 2)
   require(Seq(rob, prf, iq, lsq).forall(n => n > 0 && n % threads == 0))
   require(Seq(iTlb, dTlb, history).forall(isPow2(_)) && checkpoints > 0 && blocks > 0)
@@ -69,6 +70,9 @@ object Summit {
   }
   val crest4 = packed(4,64,16)
   val crest8 = packed(8,128,32)
+  val terrace8 = crest8.copy(lookaside=Some(Lookaside()))
+  val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
+  val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))
   // Same aggregate window and ports, two architectural namespaces.
   val crestTwin = crest8.copy(threads=2,prf=2*(64+64),
     packing=Some(Packing(stores=16,shared=true)))
