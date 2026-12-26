@@ -35,7 +35,8 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
       val delayBase = Seq(addi(3, 1, 0), addi(3, 3, 0))
       val consumer = addi(5, 4, 1)
       final case class Seen(early: Seq[Long], reads: Seq[Long], stores: Seq[Long],
-                            retired: Seq[Long], writes: Map[Long, Long])
+                            retired: Seq[Long], writes: Map[Long, Long],
+                            ports: Seq[(Int, Int, Long)])
       def run(tail: Seq[Long], allow: Boolean = true, refuse: Boolean = false,
               deny: Boolean = false, fault: Boolean = false, storeFault: Boolean = false,
               exception: Int = -1, cause: Int = 3, tval: Long = 0L,
@@ -58,6 +59,7 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
         dut.reset.poke(false.B)
         val early, reads, stores, retired = ArrayBuffer.empty[Long]
         val writes = scala.collection.mutable.Map.empty[Long, Long]
+        val ports = ArrayBuffer.empty[(Int, Int, Long)]
         var memory = 0x11223344L
         var ticks = 0
         var blocked = 0
@@ -74,6 +76,7 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
             if (high(port.valid)) {
               assert(allow && addr >= base && addr < base+0x400000)
               early += addr
+              ports += ((ticks, 1, addr))
             }
             port.data.poke((if (addr == ram) memory else 0x55667788L).U)
           }
@@ -85,6 +88,7 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
           if (spec) {
             assert(allow && !req && mask == 0 && address >= base && address < base+0x400000)
             early += address
+            ports += ((ticks, 0, address))
           }
           val waitPort = req && blocked < 5
           if (waitPort) blocked += 1
@@ -115,7 +119,7 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
         io.trap.cause.expect(cause.U)
         io.trap.tval.expect((if (cause == 3) base + 4*at else tval).U)
         assert(retired.distinct == retired && retired.forall(_ < base + 4*at))
-        Seen(early.toVector, reads.toVector, stores.toVector, retired.toVector, writes.toMap)
+        Seen(early.toVector, reads.toVector, stores.toVector, retired.toVector, writes.toMap, ports.toVector)
       }
 
       val simple = delayBase ++ Seq(ld(), consumer)
@@ -130,19 +134,39 @@ abstract class PrivateChecks(config: Window) extends AnyFlatSpec {
       assert(denied.early == Seq(ram) && denied.reads == Seq(ram) && denied.stores.isEmpty)
       assert(!denied.writes.contains(4) && !denied.writes.contains(5))
       if (config.loadPorts == 2) {
-        // Different words and destinations on the two independent ports.
-        // A refusal or error on port one retries only that load at the head.
-        val pair = Seq(ld(rs=1), ld(260,2,1) + (3 << 7), addi(8,7,1))
+        def loads(rs: Int) = Seq(ld(rs = rs), ld(260,2,rs) + (3 << 7), addi(8,7,1))
+        if (config.spareRead) {
+          // The older dependency train staggers these two grants. Both
+          // singleton requests must follow port one, including its veto.
+          val staggered = run(loads(1))
+          assert(staggered.ports.map(p => (p._2, p._3)) == Seq((1, ram), (1, ram+4)))
+          assert(staggered.ports(1)._1 == staggered.ports.head._1 + 1)
+          assert(staggered.reads.isEmpty && staggered.writes(4) == 0x11223344L &&
+            staggered.writes(8) == 0x55667789L)
+          for (retry <- Seq(run(loads(1), refuseSecond = true), run(loads(1), denySecond = true))) {
+            assert(retry.ports == staggered.ports && retry.reads == Seq(ram, ram+4))
+            assert(retry.retired == staggered.retired && retry.writes == staggered.writes)
+          }
+        }
+        // Align both grants behind a common producer for steering cores.
+        // Verify simultaneous port use before perturbing just port one.
+        val waitBase = if (config.spareRead)
+          Seq(addi(3,1,0)) ++ Seq.fill(7)(addi(3,3,0)) else Seq.empty[Long]
+        val pair = waitBase ++ loads(if (config.spareRead) 3 else 1)
         val both = run(pair)
         assert(both.reads.isEmpty && both.early.sorted == Seq(ram,ram+4))
         assert(both.writes(4) == 0x11223344L && both.writes(8) == 0x55667789L)
+        if (config.spareRead) {
+          assert(both.ports.map(_._1).distinct.size == 1)
+          assert(both.ports.map(p => (p._2, p._3)).toSet == Set((0, ram), (1, ram+4)))
+        }
         for (retry <- Seq(run(pair, refuseSecond = true), run(pair, denySecond = true))) {
           assert(retry.reads == Seq(ram+4) && retry.retired == both.retired)
           assert(retry.writes == both.writes)
         }
         val trap = run(pair :+ sw(8), denySecond = true, fault = true,
-          exception = 1, cause = 5, tval = ram+4)
-        assert(trap.writes(4) == both.writes(4) && trap.retired.length == prefix.size + 1)
+          exception = waitBase.size + 1, cause = 5, tval = ram+4)
+        assert(trap.writes(4) == both.writes(4) && trap.retired.length == prefix.size + waitBase.size + 1)
         assert(!trap.writes.contains(7) && !trap.writes.contains(8) && trap.stores.isEmpty)
       }
       val ioLoad = run(Seq(ld(0, 2, 0)))
