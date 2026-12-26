@@ -31,6 +31,8 @@ class Turn64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, 
 
 class Span64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true))
 
+class Knot64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, secondBlock = true, cascade = true))
+
 class Braid64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, secondBlock = true))
 
 class Quay64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, prefixRank = true))
@@ -68,7 +70,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
 
       final case class Run(retired: Vector[(Int, Int, Long)], stores: Vector[(Long, Long, Long)],
                            issued: Vector[Int], cycles: Int, repairs: Int, probes: Int, orderedReads: Int,
-                           linked: Vector[(Int, Int)])
+                           linked: Vector[(Int, Int)], grants: Vector[Set[Int]])
       def run(program: Vector[Long], faultStore: Int = -1, stallStore: Int = -1,
               byteWindow: Boolean = false, maxCycles: Int = 900,
               probe: Boolean = false, deny: Boolean = false, readFault: Boolean = false): Run = {
@@ -87,6 +89,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         val stores = ArrayBuffer.empty[(Long, Long, Long)]
         val issued = ArrayBuffer.empty[Int]
         val linked = ArrayBuffer.empty[(Int, Int)]
+        val grants = ArrayBuffer.empty[Set[Int]]
         var storeCount = 0
         var stallCount = 0
         var cycles = 0
@@ -124,6 +127,8 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           val issueMask = n(dut.events.issueMask).toInt
           if ((issueMask & 9) == 9)
             linked += ((pcIndex(n(dut.events.issuePc(0))), pcIndex(n(dut.events.issuePc(3)))))
+          grants += (0 until 4).filter(lane => (issueMask & (1 << lane)) != 0)
+            .map(lane => pcIndex(n(dut.events.issuePc(lane)))).toSet
           for (lane <- 0 until 4 if (issueMask & (1 << lane)) != 0)
             issued += pcIndex(n(dut.events.issuePc(lane)))
           for (lane <- 0 until 4 if high(io.retire(lane).valid)) {
@@ -134,7 +139,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           cycles += 1
         }
         assert(cycles < maxCycles, s"did not halt within $maxCycles cycles")
-        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs, probes, orderedReads, linked.toVector)
+        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs, probes, orderedReads, linked.toVector, grants.toVector)
       }
 
       // A blocked first store remains stable, then the second store faults.
@@ -169,6 +174,59 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       // takes the precise load fault before the following store.
       val base4 = 0x80000237L // lui x4,0x80000
       val load5 = 0x00022283L // lw x5,0(x4)
+      if (config.cascade) {
+        def coGranted(r: Run, pcs: Int*): Boolean = r.grants.exists(g => pcs.forall(g.contains))
+        def add(rd: Int, rs1: Int, rs2: Int): Long =
+          u32((rs2.toLong << 20) | (rs1.toLong << 15) | (rd.toLong << 7) | 0x33L)
+        def lw(rd: Int, off: Int, rs1: Int = 4): Long = {
+          val x = off.toLong & 0xfffL
+          u32((x << 20) | (rs1.toLong << 15) | (2L << 12) | (rd.toLong << 7) | 0x03L)
+        }
+
+        // Two results from one grant feed both inputs of a later ALU instruction.
+        // The intervening instruction is unrelated; the consumer must use both
+        // bypassed results. The following instruction adds 5, producing 47.
+        val bothOperands = run(Vector(
+          addi(1, 0, 40), addi(2, 0, 2), addi(8, 0, 99),
+          add(3, 1, 2), // PC 3 is nonadjacent to both producers.
+          addi(4, 3, 5), sw(4, 84), stop))
+        assert(coGranted(bothOperands, 0, 1, 3), s"ALU producers did not share a grant: ${bothOperands.grants}")
+        assert(bothOperands.retired.find(_._1 == 4).exists(_._3 == 47L))
+        assert(bothOperands.stores == Vector((84L, 15L, 47L)))
+
+        // A single producer feeds one operand of a nonadjacent consumer while other
+        // instructions occupy the intervening positions.
+        val oneOperand = run(Vector(
+          addi(1, 0, 40), addi(8, 0, 99), addi(9, 0, 98),
+          addi(2, 1, 7), addi(3, 2, 1), sw(3, 88), stop))
+        assert(coGranted(oneOperand, 0, 3), s"producer/consumer did not share a grant: ${oneOperand.grants}")
+        assert(oneOperand.stores == Vector((88L, 15L, 48L)))
+
+        // A dependent branch is eligible beside its producer when a slot is free.
+        // The taken target store proves that the branch saw the forwarded value;
+        // the fall-through store must be annulled.
+        val branchBypass = run(Vector(
+          addi(1, 0, 7), addi(8, 0, 99), beq(1, 1, 12),
+          sw(8, 92), addi(2, 0, 1), sw(1, 96), stop))
+        assert(coGranted(branchBypass, 0, 2), s"branch did not share producer grant: ${branchBypass.grants}")
+        assert(branchBypass.stores == Vector((96L, 15L, 7L)))
+
+        // A dependent load address shares a grant with its base producer. The returned
+        // memory value (41) must then reach the store data path.
+        val loadBypass = run(Vector(
+          base4, lw(5, 0), addi(6, 5, 1), sw(6, 100), stop))
+        assert(coGranted(loadBypass, 0, 1), s"load did not share producer grant: ${loadBypass.grants}")
+        assert(loadBypass.stores == Vector((100L, 15L, 42L)))
+
+        // A denied private read is provisional only. Its consumer chain must replay
+        // using the ordered read value (41), with no stale 99-derived store data.
+        val replayLoad = run(Vector(
+          base4, load5, addi(6, 5, 1), addi(7, 6, 2), sw(7, 104), stop),
+          probe = true, deny = true)
+        assert(replayLoad.probes > 0 && replayLoad.orderedReads == 1)
+        assert(replayLoad.retired.filter(r => r._1 >= 2).map(_._3) == Vector(42L, 44L, 0L))
+        assert(replayLoad.stores == Vector((104L, 15L, 44L)))
+      }
       if (config.linkLogic) {
         def imm(rd: Int, rs: Int, fn: Int, x: Int): Long =
           addi(rd,rs,x) | (fn.toLong << 12)
@@ -182,7 +240,9 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         val operations = Vector(addi(1,0,-7), imm(2,1,4,6), imm(2,2,5,1),
           imm(3,2,1,4), imm(4,3,5,0x404), sw(4,88), stop)
         val busy = run(operations)
-        if (!config.striped) {
+        if (config.cascade) {
+          assert(busy.grants.exists(g => g.contains(0) && g.contains(1)))
+        } else if (!config.striped) {
           assert(busy.linked.contains((1,7)) && !busy.linked.contains((1,2)))
         } else {
           // Slots 1 and 5 contend, freeing a lane for 2. Fill all four
@@ -195,17 +255,21 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         }
         val logic = run(operations ++ afterStop(4))
         assert(logic.retired == busy.retired && logic.stores == busy.stores)
-        assert(logic.linked.contains((1,2)) && logic.linked.contains((3,4)))
+        if (config.cascade) assert(logic.grants.exists(g => g.contains(2) && g.contains(3)))
+        else assert(logic.linked.contains((1,2)) && logic.linked.contains((3,4)))
         assert(logic.retired.map(_._3) ==
           Vector(0xfffffff9L,0xffffffffL,0x7fffffffL,0xfffffff0L,0xffffffffL,0L))
         assert(logic.stores == Vector((88L,15L,0xffffffffL)))
         val lap = run(Vector.fill(63)(addi(1,1,1)) ++ Vector(
           imm(5,1,4,-1),imm(5,5,1,1),sw(5,100),stop) ++ afterStop(5))
-        assert(lap.linked.contains((63,64)))
+        if (config.cascade) assert(lap.grants.exists(g => g.contains(62) && g.contains(63)) ||
+          lap.grants.exists(g => g.contains(63) && g.contains(64)))
+        else assert(lap.linked.contains((63,64)))
         assert(lap.stores == Vector((100L,15L,0xffffff80L)))
         // Producer on ordinary lane one cannot lend lane zero's value.
         val other = run(Vector(addi(1,0,77),imm(2,0,6,15),imm(3,2,4,7),sw(3,104),stop))
-        assert(!other.linked.contains((0,2)))
+        if (config.cascade) assert(other.grants.exists(g => g.contains(1) && g.contains(2)))
+        else assert(!other.linked.contains((0,2)))
         assert(other.stores == Vector((104L,15L,8L)))
         // Reject a provisional input to the first operation. Both
         // destinations must be replayed from the final ordered value.

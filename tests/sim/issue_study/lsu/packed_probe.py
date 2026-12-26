@@ -37,7 +37,12 @@ def analyze(base, core, wait, symbols, load_pcs):
         accepted = denied = excess = 0
         retries = set()
         if name == "integer":
-            check(all(b - a == 1 for a, b in zip(ticks, ticks[1:])), "integer recurrence")
+            gaps = [b - a for a, b in zip(ticks, ticks[1:])]
+            if core in ("knot64",):
+                check(set(gaps) == {0, 1} and max(counts.values()) == 2,
+                      "dependent bypass needs same-edge pairs and one-edge links")
+            else:
+                check(set(gaps) == {1}, "integer recurrence")
         else:
             for clock in counts:
                 # The four grant lanes are ordered by port arbitration priority.
