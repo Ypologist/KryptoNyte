@@ -107,6 +107,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val front = Module(new PackedSupply(p,w,grove)).io
   val transport = cfg.delivery.map(plan => IO(new DeliveryPort(plan,w,grove.get)))
   transport.foreach(_ <> front.hub.get)
+  front.pages.foreach(_ := h.pages.get)
   front.fs := h.fs
   front.frm := h.frm
   io.fetch <> front.fetch
@@ -384,7 +385,18 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   }
   val left = lanes.map(j => read(j,src(j).a))
   val right = lanes.map(j => read(j,src(j).b))
-  val addr = lanes.map(j => left(j)+Mux(req(j).store,X.immS(req(j).inst),X.immI(req(j).inst)))
+  val virtual = lanes.map(j => left(j)+Mux(req(j).store,X.immS(req(j).inst),X.immI(req(j).inst)))
+  // Translate before alias tests, bank arbitration, forwarding, store
+  // insertion and peer snooping. Zero on a miss is outside legal RAM.
+  // The rejected entry only retries when it reaches the head. The precise
+  // engine recomputes the original virtual address for its walk or trap.
+  val addr = lanes.map { j =>
+    val a = virtual(j)
+    h.pages.map { v =>
+      val physical = Mux(req(j).store,v.write.resolve(a),v.read.resolve(a))
+      Mux(v.translated,physical,a)
+    }.getOrElse(a)
+  }
   val miss = Wire(Vec(w,Bool()))
   val actual = Wire(Vec(w,UInt(64.W)))
   val outcome = grove.map(_ => Wire(Vec(w,Bool())))
@@ -475,7 +487,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val predictor = Module(new Brook(w)).io
     predictor.mode := anticipate.get
     predictor.device := io.deviceWord.get
-    predictor.clear := resetWindow || !run
+    // A learned bare page is not authority for a virtual access.
+    predictor.clear := resetWindow || !run || h.pages.map(_.translated).getOrElse(false.B)
     hint.get := predictor.hint
     for(j <- lanes) {
       val learn = predictor.retire(j)

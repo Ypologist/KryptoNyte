@@ -28,6 +28,23 @@ class Protection extends Bundle {
     (machine && off) || (full && (first(2,0).andR || (machine && !first(7))))
   }
 
+  // A successful byte/word PMP check is not a certificate for its page
+  // if *any* active range starts or ends inside the page. This conservative
+  // test also catches a small higher-priority hole between the endpoints.
+  def wholePage(addr: UInt): Bool = {
+    val page = addr(55,12)
+    def inside(boundary: UInt) = boundary(53,10) === page && boundary(9,0).orR
+    !cfg.indices.map { k =>
+      val hi = address(k)
+      val lo = if(k==0) 0.U(54.W) else address(k-1)
+      val torPartial = inside(hi) || inside(lo)
+      // NAPOT contains at least a page iff its bottom nine bits are ones.
+      val small = hi(53,10) === page && !hi(8,0).andR
+      MuxLookup(cfg(k)(4,3),false.B)(Seq(
+        1.U -> torPartial, 2.U -> (hi(53,10) === page), 3.U -> small))
+    }.reduce(_ || _)
+  }
+
   def permit(addr: UInt, size: UInt, mode: UInt, r: Bool, w: Bool, x: Bool): Bool = {
     val first = addr(55,2)
     val last = (addr + VecInit(0.U,1.U,3.U,7.U)(size))(55,2)

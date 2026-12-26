@@ -28,7 +28,7 @@ class PlatformIO(terrace: Boolean=false) extends Bundle {
 class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) extends Module {
   import X._
   val io = IO(new PlatformIO(p.lookaside.nonEmpty))
-  val window = if (lanes > 0) Some(IO(new WindowLink(lanes))) else None
+  val window = if (lanes > 0) Some(IO(new WindowLink(lanes,p.packing.exists(_.atlas)))) else None
   val invalidate = if (snoops>0) Some(IO(Input(Vec(snoops, Valid(UInt(64.W)))))) else None
   val held = window.map(_.hold).getOrElse(false.B)
   val boot :: fetch :: split :: execute :: memory :: product :: quotient :: floating :: fpCheck :: fpWrite :: Nil = Enum(10)
@@ -186,14 +186,30 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
     reserved := false.B
   }
   window.foreach { w =>
-    // The precise engine owns traps, atomics, CSRs, translated memory and MMIO.
-    // It lends the current architectural boundary to the window only in bare RAM.
-    // PMP writes and mode changes are precise instructions. A window
-    // cannot survive either transition. Recheck before lending it the PC.
+    // The precise path owns traps, atomics, CSRs, translation misses and
+    // devices. Legacy windows require a uniform bare mapping. Atlas also
+    // borrows a page after the precise path certified that access class.
+    val bare = priv.mode === 3.U || !priv.satp(63)
     val grant = priv.protection.map(_.uniformRam(priv.mode)).getOrElse(true.B)
-    when(held) { assert(grant) }
-    w.offer := boundary && grant && !interrupt && pc(63,28) === 8.U && !pc(0) &&
-      !priv.status(17) && (priv.mode === 3.U || !priv.satp(63)) && !reserved
+    val certified = w.pages.map { view =>
+      val proof = Reg(new PageViews)
+      val clear = reset.asBool || priv.invalidate || trap.valid ||
+        (retired && op === 115.U)
+      val cacheable = !bare && !priv.status(17) && inRam &&
+        priv.protection.get.wholePage(mmu.addressOut)
+      val instruction = io.fetch.valid && io.fetch.ready && !io.fetch.error
+      val access = state === memory && retired && !isA
+      proof.fetch.capture(clear,cacheable && instruction,ifPC,mmu.addressOut)
+      proof.read.capture(clear,cacheable && access && load,addr,mmu.addressOut)
+      proof.write.capture(clear,cacheable && access && store,addr,mmu.addressOut)
+      proof.translated := false.B
+      view := proof
+      view.translated := !bare
+      !bare && proof.fetch.resolve(pc).orR && pc(11,0) <= (4096-4*p.packing.get.delivery.get.scan).U
+    }.getOrElse(false.B)
+    when(held) { assert((bare && grant) || (!bare && w.pages.isDefined.B)) }
+    w.offer := boundary && !interrupt && !pc(0) && !priv.status(17) && !reserved &&
+      ((bare && grant && pc(63,28) === 8.U) || certified)
     w.interrupt := interrupt
     w.x := x
     w.f := fp
@@ -343,6 +359,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "atlas10" =>
+      () => new Confluence(Summit.atlas10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "brook10" =>
       () => new Confluence(Summit.brook10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "terrace-metered" => () => new TerraceSlice(TerracePlan(),metered=true)

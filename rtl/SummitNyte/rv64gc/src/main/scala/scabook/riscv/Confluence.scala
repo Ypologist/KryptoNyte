@@ -227,6 +227,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
                  grove: Option[GrovePlan] = None) extends Module {
   val direction = grove.map(_ => IO(Input(UInt(2.W))))
   val observed = grove.map(_ => IO(Output(Vec(2,new GroveCount(p.width.dispatch)))))
+  val translation = if(p.packing.exists(_.atlas)) Some(IO(Output(Vec(2,UInt(3.W))))) else None
+  val mapped = if(p.packing.exists(_.atlas)) Some(IO(Output(Vec(2,Bool())))) else None
   val brook = p.packing.exists(_.brook)
   val hints = if(brook) Some(IO(Output(Vec(2,new BrookHint)))) else None
   val anticipate = if(brook) Some(IO(Input(UInt(2.W)))) else None
@@ -353,6 +355,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     windows(t).direction.foreach(_ := direction.get)
     windows(t).observed.foreach(e => observed.get(t) := e)
     e.h <> ctrl.window.get
+    translation.foreach(_(t) := Cat(c.walking,c.startWalk.get,c.secondHit.get))
+    mapped.foreach(_(t) := e.h.pages.get.translated && e.h.hold)
     x.serial(t) := c.retire.valid
     e.enable := io.enable(t)
     e.deviceWord.get := io.deviceWord
