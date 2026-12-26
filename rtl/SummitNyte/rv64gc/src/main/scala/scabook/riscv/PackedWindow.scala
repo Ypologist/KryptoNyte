@@ -68,6 +68,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val shared = if(pooled) Some(IO(new ContextPort(p))) else None
   val io = IO(new WindowIO(p,measured))
   val cfg = p.packing.get
+  val anticipate = if(cfg.brook) Some(IO(Input(UInt(2.W)))) else None
+  val hint = if(cfg.brook) Some(IO(Output(new BrookHint))) else None
   require(!cfg.weave || (pooled && cfg.delivery.isDefined))
   val combine = if(cfg.weave) Some(IO(Input(Bool()))) else None
   val compound = if(cfg.weave) Some(IO(Output(new WeaveCount(p.width.dispatch)))) else None
@@ -467,6 +469,28 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     forwarded(j) := hit && forward
     error(j) := (ldOps(j) && (!legalMem(j) || (grant && failure))) || (stOps(j) && aReady(idx(j)) && !legalMem(j))
     raw(j) := Mux(forward,data,Mux1H(probe(j).asBools,io.data.map(_.read)))
+  }
+  if(cfg.brook) {
+    require(pooled && p.l1d.line == 64)
+    val predictor = Module(new Brook(w)).io
+    predictor.mode := anticipate.get
+    predictor.device := io.deviceWord.get
+    predictor.clear := resetWindow || !run
+    hint.get := predictor.hint
+    for(j <- lanes) {
+      val learn = predictor.retire(j)
+      learn.valid := popLoads(j) && d(j).rd.orR
+      learn.bits.pc := d(j).pc
+      learn.bits.address := savedAddress(at(j))
+      learn.bits.size := d(j).func(1,0)
+      learn.bits.value := value(before(j).dst)
+      val returning = predictor.response(j)
+      returning.valid := keep(j) && transfer(j) && !error(j) && req(j).rd.orR
+      returning.bits.pc := req(j).pc
+      returning.bits.address := addr(j)
+      returning.bits.size := req(j).func(1,0)
+      returning.bits.value := extend(raw(j),req(j).func)
+    }
   }
   val usedPorts = union(probe)
   for(j <- lanes) {

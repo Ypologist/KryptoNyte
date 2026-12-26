@@ -94,7 +94,16 @@ class TerraceArray(p: TerracePlan, sets: Int, ways: Int, clear: Bool, index: UIn
   live.foreach(x => when(flush) { x := 0.U })
 }
 
-class TerraceSlice(val p: TerracePlan) extends Module {
+class TerraceSlice(val p: TerracePlan, metered: Boolean = false) extends Module {
+  // Observational ports only. Provide exact fill/victim identity for
+  // attribution independently of tag hits on a replayed demand.
+  val changeD = if(metered) Some(IO(Output(new Bundle {
+    val fill = Bool()
+    val arriving = UInt(p.keyBits.W)
+    val replaced = Bool()
+    val leaving = UInt(p.keyBits.W)
+    val dirty = Bool()
+  }))) else None
   private val kb = p.keyBits
   private val lb = p.line*8
   class Request extends Bundle {
@@ -147,6 +156,14 @@ class TerraceSlice(val p: TerracePlan) extends Module {
     new TerraceArray(p,sets,count,clearing,cursor,io.random,rng,ro)
   val ins = Seq.fill(p.cores)(way(p.si,p.iWays,true))
   val dat = Seq.fill(p.cores)(way(p.sd,p.dWays))
+  changeD.foreach { m =>
+    require(p.cores==1)
+    m.fill := dat.head.fill
+    m.arriving := dat.head.incoming.key
+    m.replaced := dat.head.displaced
+    m.leaving := dat.head.victim.key
+    m.dirty := dat.head.victim.dirty
+  }
   val mid = Seq.fill(p.cores)(way(p.s2,p.l2Ways))
   val last = way(p.sl,p.sharedWays)
   def select[T <: Data](xs: Seq[T], c: Bool): T =
