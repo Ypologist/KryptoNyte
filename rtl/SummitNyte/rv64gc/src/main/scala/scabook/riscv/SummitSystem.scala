@@ -6,6 +6,7 @@ import chisel3.util._
 class ParallelIO(w: Int, p: Summit) extends Bundle {
   val enable = Input(Bool())
   val fetch = new FetchBlock(w)
+  val deviceWord = if(p.packing.nonEmpty) Some(Input(UInt(61.W))) else None
   val extra = if(p.packing.exists(_.second)) Some(new FetchBlock(w)) else None
   val data = Vec(w,new MemoryPort)
   val commits = Output(Vec(w,new Retirement))
@@ -24,6 +25,7 @@ class SummitSystem(p: Summit) extends Module {
   engine.h <> control.window.get
   engine.enable := wide.enable
   wide.fetch <> engine.fetch
+  engine.deviceWord.foreach(_ := wide.deviceWord.get)
   wide.extra.foreach(_ <> engine.extra.get)
   wide.data <> engine.data
   wide.stats := engine.stats

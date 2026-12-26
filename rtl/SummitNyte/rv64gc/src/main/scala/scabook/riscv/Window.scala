@@ -105,6 +105,7 @@ class WindowIO(p: Summit) extends Bundle {
   private val w = p.width.dispatch / p.threads
   val h = Flipped(new WindowLink(w))
   val fetch = new FetchBlock(w)
+  val deviceWord = if(p.packing.nonEmpty) Some(Input(UInt(61.W))) else None
   val extra = if(p.packing.exists(_.second)) Some(new FetchBlock(w)) else None
   val data = Vec(w,new MemoryPort)
   val preview = Output(Vec(w,new Probe))

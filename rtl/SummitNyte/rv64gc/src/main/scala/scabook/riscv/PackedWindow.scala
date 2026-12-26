@@ -140,7 +140,9 @@ class PackedWindow(p: Summit) extends Module {
     val high = mask & afterHead
     PriorityEncoderOH(Mux(high.orR,high,mask))
   }
-  def legal(a: UInt, size: UInt) = a(63,28) === 8.U &&
+  // The host may place a device register inside the RAM aperture.
+  // Serialize every access to that doubleword on the precise path.
+  def legal(a: UInt, size: UInt) = a(63,28) === 8.U && a(63,3) =/= io.deviceWord.get &&
     !(a(2,0) & VecInit(0.U,1.U,3.U,7.U)(size)).orR
   def extend(raw: UInt, f: UInt): UInt = MuxLookup(f,raw)(Seq(
     0.U -> X.sx(raw(7,0)), 1.U -> X.sx(raw(15,0)), 2.U -> X.word(raw),
