@@ -149,6 +149,24 @@ struct Directions {
         stats.repaired+=d.observed_##h##_repaired; } } while(0)
 #endif
 
+#ifdef WEAVE
+struct Combined {
+    Word allocated=0,issued=0,retired=0,timed=0,stores=0,addresses=0,data=0,together=0,links=0;
+    void print(unsigned h,unsigned mode) const {
+        check(allocated>=issued && issued>=retired && timed<=retired &&
+              (mode || allocated==0) && addresses+data==stores+together,"pair accounting");
+        fprintf(stderr,"weave h=%u enabled=%u allocated=%lu issued=%lu retired=%lu timed=%lu "
+                "stores=%lu addresses=%lu data=%lu together=%lu links=%lu\n",
+                h,mode,allocated,issued,retired,timed,stores,addresses,data,together,links);
+    }
+};
+#define ADD_WEAVE(h,f) pairs[h].f+=d.compound_##h##_##f
+#define PAIR_EDGE(h) do { ADD_WEAVE(h,allocated); ADD_WEAVE(h,issued); ADD_WEAVE(h,stores); \
+    ADD_WEAVE(h,addresses); ADD_WEAVE(h,data); ADD_WEAVE(h,together); ADD_WEAVE(h,links); \
+    pairs[h].retired+=pop(d.compound_##h##_retired); \
+    pairs[h].timed+=pop(selected & d.compound_##h##_retired); } while(0)
+#endif
+
 int main(int argc,char** argv) try {
     Platform soc;
     Reference ref;
@@ -229,6 +247,12 @@ int main(int argc,char** argv) try {
     const char *grove=std::getenv("SUMMIT_GROVE");
     check(!grove || (grove[0]>='0' && grove[0]<='2' && !grove[1]),"SUMMIT_GROVE must be 0..2");
     d.direction=grove?grove[0]-'0':0;
+#endif
+#ifdef WEAVE
+    Combined pairs[2];
+    const char* weave=std::getenv("SUMMIT_WEAVE");
+    check(!weave || ((weave[0]=='0' || weave[0]=='1') && !weave[1]),"SUMMIT_WEAVE must be 0 or 1");
+    d.combine=weave?weave[0]-'0':0;
 #endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
@@ -386,6 +410,10 @@ int main(int argc,char** argv) try {
                                  r.inst,r.fp?'f':'x',r.rd,r.data,r.flags);
             }
 #ifdef GROVE
+#ifdef WEAVE
+            if(h==0) { PAIR_EDGE(0); }
+            else { PAIR_EDGE(1); }
+#endif
             for(unsigned slice=0;slice<=unsigned(timed);slice++) {
                 auto& stats=dirs[h][slice];
                 unsigned mask=slice?selected:(1u<<W)-1;
@@ -455,6 +483,9 @@ int main(int argc,char** argv) try {
             "sq=%lu peakReady=%lu branches=%lu peak=%lu\n",
             h,p.full,p.empty,p.lsq,p.miss,p.ready,p.iq,p.st,p.maxReady,p.checkpoints,p.peak);
     }
+#endif
+#ifdef WEAVE
+    for(unsigned h=0;h<harts;h++)pairs[h].print(h,d.combine);
 #endif
     d.final();return exitval==1?0:1;
 } catch(const std::exception& e) {
