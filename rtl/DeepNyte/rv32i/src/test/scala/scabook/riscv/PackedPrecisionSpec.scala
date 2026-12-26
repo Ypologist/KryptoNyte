@@ -39,7 +39,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       val mul = 0x02108333L // mul x6,x1,x1
 
       final case class Run(retired: Vector[(Int, Int, Long)], stores: Vector[(Long, Long, Long)],
-                           issued: Vector[Int], cycles: Int)
+                           issued: Vector[Int], cycles: Int, repairs: Int)
       def run(program: Vector[Long], faultStore: Int = -1, stallStore: Int = -1,
               byteWindow: Boolean = false, maxCycles: Int = 900): Run = {
         dut.reset.poke(true.B)
@@ -59,6 +59,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         var storeCount = 0
         var stallCount = 0
         var cycles = 0
+        var repairs = 0
         while (!high(io.halted) && cycles < maxCycles) {
           val first = pcIndex(n(io.fetchPc))
           for (lane <- 0 until 4) {
@@ -77,6 +78,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
             storeCount += 1
           }
           if (stall) stallCount += 1
+          if (high(dut.events.redirect)) repairs += 1
           val issueMask = n(dut.events.issueMask).toInt
           for (lane <- 0 until 4 if (issueMask & (1 << lane)) != 0)
             issued += pcIndex(n(dut.events.issuePc(lane)))
@@ -88,7 +90,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           cycles += 1
         }
         assert(cycles < maxCycles, s"did not halt within $maxCycles cycles")
-        Run(retired.toVector, stores.toVector, issued.toVector, cycles)
+        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs)
       }
 
       // A blocked first store remains stable, then the second store faults.
@@ -144,6 +146,16 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       io.trap.pc.expect((base + 8).U)
       io.trap.cause.expect(6.U)
       io.trap.tval.expect(3.U)
+
+      // One hot branch changes from always taken to always not taken.
+      // Keeping a saturated counter stuck high still gets the ISA right.
+      // Require adaptation in addition to the exact loop and result count.
+      val train = run(Vector(addi(1, 0, 9), addi(4, 0, 96),
+        addi(1, 1, -1), beq(1, 0, 8) | 0x5000L, addi(2, 2, 1),
+        addi(3, 3, 1), beq(3, 4, -16) | 0x4000L, stop), maxCycles = 2200)
+      assert(train.retired.count(_._1 == 3) == 96)
+      assert(train.retired.filter(_._1 == 4).map(_._3) == (1L to 87L))
+      assert(train.repairs > 0 && train.repairs < 32, s"training redirects ${train.repairs}")
 
       // Byte-window store at address +1 checks unaligned lane selection; an
       // illegal instruction then traps exactly and suppresses younger work.
