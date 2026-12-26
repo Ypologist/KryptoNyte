@@ -798,8 +798,11 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val t = RegNext(Mux1H(offer, ex.map(_.dst)))
     val ticket = RegNext(Mux1H(offer, ex.map(_.ticket)))
     val r = RegNext(Mux1H(offer, outcomes))
-    val reservation = RegNext(offer.orR, false.B)
-    val valid = reservation && !kill(k)
+    // Name the unqualified reservation only in the early-compare
+    // experiment. Preserve the earlier generated controls byte for byte.
+    val reservation = if (c.prefixRank) RegNext(offer.orR, false.B) else false.B
+    val valid = if (c.prefixRank) reservation && !kill(k)
+      else RegNext(offer.orR, false.B) && !kill(k)
     val addr = Mux(io.byteWindow, r.data, r.data & "hfffffffc".U)
     val eligible = valid && permitPrivate.get && addr >= "h80000000".U && addr <= "h803ffffc".U
     val older = ticket =/= sqHead
