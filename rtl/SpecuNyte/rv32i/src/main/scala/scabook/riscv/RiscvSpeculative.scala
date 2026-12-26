@@ -30,11 +30,13 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   leadInteger: Boolean = false, splitPermission: Boolean = false,
                   resumeSuffix: Boolean = false, warmDirection: Boolean = false,
                   registerPreview: Boolean = false, splice: Boolean = false,
-                  serviceTurn: Boolean = false, targetFetch: Boolean = false) {
+                  serviceTurn: Boolean = false, targetFetch: Boolean = false,
+                  spareRead: Boolean = false) {
   require(!splice || (registerPreview && turnover && splitPermission && !solo && (!resumeSuffix || serviceTurn)))
   // The cumulative checkpoint pipeline includes every Spark64 execution
   // path. Other checkpoint configurations retain their original contract.
   val rejoin = checkpoint && registerPreview
+  require(!spareRead || (targetFetch && serviceTurn && loadPorts == 2))
   require(!targetFetch || (rejoin && splice && routes == 0 && !observeBlocks && !probeLoads))
   require(!serviceTurn || (rejoin && splice && resumeSuffix))
   require(!rejoin || (stagedCut && splitPermission && (!leadInteger || splice) && warmDirection))
@@ -2062,10 +2064,29 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val group = lanes.filter(_ % loadPorts == port).map(1 << _).sum
     val candidates = if (loadPorts == 1) ramLoad.get.asUInt else ramLoad.get.asUInt & group.U(width.W)
     if (paceLoads) assert(PopCount(candidates) <= 1.U)
-    RegNext(PriorityEncoderOH(candidates), 0.U(width.W))
+    // RR knows both grants. Send an unpaired even load down the
+    // read-only pipeline rather than waiting for the demand-port mux in
+    // EX2. With two grants the original parity assignment still applies.
+    val pick = if (spareRead) {
+      val other = ramLoad.get.asUInt & (~group & 15).U(width.W)
+      if (port == 0) Mux(other.orR, candidates, 0.U)
+      else Mux(candidates.orR, candidates, other)
+    } else PriorityEncoderOH(candidates)
+    RegNext(pick, 0.U(width.W))
   }
   val ramWinner = ramLoad.map(_ => readWinner(0))
   val secondWinner = load2.map(_ => readWinner(1))
+  // Carry the physical assignment to EX2 for the provisional consumer.
+  // A denied beat invalidates only consumers of that response.
+  val movedRead = if (spareRead) Some(RegNext((secondWinner.get & 5.U).orR, false.B)) else None
+  movedRead.foreach { moved =>
+    dontTouch(moved)
+    assert(!(ramWinner.get & secondWinner.get).orR)
+    assert(PopCount(lanes.map(i => ramWinner.get(i))) <= 1.U &&
+      PopCount(lanes.map(i => secondWinner.get(i))) <= 1.U)
+    val primaryBusy = RegNext(ramWinner.get.orR, false.B)
+    when(moved) { assert(!primaryBusy) }
+  }
   val ramAddress = ramLoad.map(_ => Wire(lanesOf(UInt(32.W))))
   val ramEx = ramLoad.map(_ => Wire(lanesOf(new Scheduled(p))))
   val ramValid = ramLoad.map(_ => Wire(lanesOf(Bool())))
@@ -2104,8 +2125,15 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val savedWb = if (relay) results.map(r => RegNext(r.data)) else Seq.empty
   // Data from EX2 and the producer identity reach the consumer on
   // the same edge. A failed response invalidates that consumer in RR.
-  def fromLoad(tag: UInt, port: Int): Bool = tag.orR &&
-    lanes.filter(_ % loadPorts == port).map(j => previewRR.get(j) === tag).reduce(_ || _)
+  def fromLoad(tag: UInt, port: Int): Bool = {
+    def matches(group: Int) =
+      lanes.filter(_ % loadPorts == group).map(j => previewRR.get(j) === tag).reduce(_ || _)
+    if (spareRead) {
+      val moved = movedRead.get
+      tag.orR && (if (port == 0) matches(0) && !moved
+        else Mux(moved, matches(0), matches(1)))
+    } else tag.orR && matches(port)
+  }
   def operand(tag: UInt, reading: Bool): UInt = {
     val file = RegEnable(prf(tag), reading)
     locally {

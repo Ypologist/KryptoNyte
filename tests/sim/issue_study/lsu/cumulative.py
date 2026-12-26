@@ -11,7 +11,7 @@ base = Path(sys.argv[1])
 nm = os.environ.get('RISCV_TOOLCHAIN_PREFIX', 'riscv64-unknown-elf-') + 'nm'
 symbols = {r[2]:int(r[0], 16) for r in map(str.split, subprocess.check_output(
     [nm, base.with_suffix('.elf')], text=True).splitlines()) if len(r)==3}
-wide = {"carry64", "launch64", "pulse64", "surge64", "spark64", "bridge64", "reach64", "chain64", "weave64", "splice64", "rejoin64", "crest64", "glide64", "trim64", "sprint64", "prism64", "jet64", "stride64"}
+wide = {"carry64", "launch64", "pulse64", "surge64", "spark64", "shelter64", "bridge64", "reach64", "chain64", "weave64", "splice64", "rejoin64", "crest64", "glide64", "trim64", "sprint64", "prism64", "jet64", "stride64"}
 dual = wide | {"ptwin", "pslice", "pburst", "pfinish"}
 rows = []
 for cpu in sys.argv[2:]:
@@ -59,13 +59,17 @@ for cpu in sys.argv[2:]:
                     if gaps != Counter({gap: 127}):
                         raise ValueError(f'{cpu} unexpected RAW intervals {gaps}')
                 elif cpu in dual:
-                    ports = {(tick, lanes[pc] % 2) for pc, tick in zip(pcs, launch)}
+                    def physical(pc, tick):
+                        # The EX2 beat records the RR routing decision. An
+                        # odd lane never moves. No load may share its port.
+                        return lanes[pc] % 2 or int(beats[tick + 3].get("moved", 0))
+                    ports = {(tick, physical(pc, tick)) for pc, tick in zip(pcs, launch)}
                     if len(ports) != len(pcs):
                         raise ValueError(f'{roi} multiple grants to one physical port')
                     if mixed:
                         retries = set()
                         for pc, tick, end in zip(pcs, launch, retire):
-                            port = lanes[pc] % 2
+                            port = physical(pc, tick)
                             beat = beats[tick + 3]
                             flags = int(beat[("primary", "secondary")[port]])
                             if not flags & 16:

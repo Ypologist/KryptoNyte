@@ -87,3 +87,18 @@ class Bridge64SettingsSpec extends AnyFlatSpec {
 
 class Bridge64RecoverySpec extends RecoveryChecks(DeepWindow.bridge64)
 class Bridge64PrecisionSpec extends AcrossChecks(DeepWindow.bridge64)
+
+class Shelter64Spec extends WindowChecks(DeepWindow.shelter64)
+class Shelter64CapacitySpec extends WindowCapacityChecks(DeepWindow.shelter64)
+class Shelter64ProductSpec extends ProductPrecisionChecks(DeepWindow.shelter64)
+class Shelter64RowSpec extends ProductRowPrecisionChecks(DeepWindow.shelter64)
+class Shelter64PrivateSpec extends PrivateChecks(DeepWindow.shelter64)
+
+class Shelter64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from bridge64" in {
+    assert(DeepWindow.shelter64 == DeepWindow.bridge64.copy(spareRead = true))
+  }
+}
+
+class Shelter64RecoverySpec extends RecoveryChecks(DeepWindow.shelter64)
+class Shelter64PrecisionSpec extends AcrossChecks(DeepWindow.shelter64)
