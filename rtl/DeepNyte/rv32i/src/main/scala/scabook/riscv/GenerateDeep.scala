@@ -117,6 +117,7 @@ object GenerateDeep extends App {
     case List("weft64") => Some(PackedConfig(pace = true))
     case List("dash64") => Some(PackedConfig(pace = true, loadGap = 2))
     case List("step64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true))
+    case List("pool64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, pooled = true))
     case _ => None
   }
   require(!mul || packed.isEmpty, "Packed cores already implement Zmmul")

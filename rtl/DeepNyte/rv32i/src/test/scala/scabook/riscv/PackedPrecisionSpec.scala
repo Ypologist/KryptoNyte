@@ -15,6 +15,8 @@ class Dash64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, 
 
 class Step64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true))
 
+class Pool64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, pooled = true))
+
 abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
   it should "retire compactly and preserve precise order across redirects, faults and wrap" in {
     simulate(new PackedDeep(config)) { dut =>

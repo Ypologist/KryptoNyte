@@ -238,18 +238,44 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val storeMask = bits(slots.map(i => entries(i).store))
   val candidates = pending & ((aReady & bReady) |
     (storeMask & ((aReady & ~haveA) | (bReady & ~haveB))))
+  // Concatenate the two portions of the circular window in age order.
+  // Each subtree exports up to four local one-hot selections and a unary
+  // occupancy. A parent appends exactly the left-over prefix of the second
+  // child. This avoids four serial, full-window priority encoders.
+  private def rank(m: UInt): (Seq[UInt], Seq[Bool]) = {
+    val width = m.getWidth
+    if (width == 1) (Seq(m), Seq(m(0)))
+    else {
+      val half = width / 2
+      val (lo, a) = rank(m(half-1,0))
+      val (hi, b) = rank(m(width-1,half))
+      val lowCount = (0 to a.size).map(j =>
+        (if (j == 0) true.B else a(j-1)) && (if (j == a.size) true.B else !a(j)))
+      val joined = (0 until math.min(4,width)).map { r =>
+        val positions = (0 to math.min(a.size,r)).filter(j => r-j < b.size)
+        val right = Mux1H(positions.map(j => lowCount(j) -> hi(r-j)))
+        val active = positions.map(j => lowCount(j) && b(r-j)).reduce(_ || _)
+        (Cat(right, lo.lift(r).getOrElse(0.U(half.W))), a.lift(r).getOrElse(false.B) || active)
+      }
+      joined.unzip
+    }
+  }
   val proposed = if (c.pooled) {
-    lanes.scanLeft((candidates, 0.U(n.W))) { case ((left, _), _) =>
-      val sel = first(left, head)
-      (left & ~sel, sel)
-    }.tail.map(_._2)
+    val bottom = UIntToOH(head, n) - 1.U
+    rank(Cat(candidates & bottom, candidates & ~bottom))._1.map(g =>
+      g(2*n-1,n) | g(n-1,0))
   } else lanes.map { i =>
     val bank = slots.filter(_ % 4 == i).map(j => BigInt(1) << j).sum.U(n.W)
     first(candidates & bank, head)
   }
   // An excess read deliberately remains ready in the issue window. Do
   // not turn it into an ordered operation just because two ports are busy.
-  val grants = if (!c.pace) proposed else {
+  val grants = if (!c.pace) proposed else if (c.pooled) {
+    val isLoad = bits(slots.map(j => entries(j).inst(6,0) === RiscvOpcodes.LOAD))
+    val requesting = proposed.map(g => (g & isLoad).orR)
+    lanes.map(i => if (i < 2) proposed(i) else
+      Mux(requesting(i) && PopCount(requesting.take(i)) >= 2.U, 0.U(n.W), proposed(i)))
+  } else {
     val key = proposed.map(g => OHToUInt(g))
     val load = lanes.map(i => proposed(i).orR && entries(key(i)).inst(6,0) === RiscvOpcodes.LOAD)
     lanes.map { i =>
@@ -261,7 +287,8 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val finished = chosen & aReady & bReady
   val issue = lanes.map(i => grants(i).orR && !redirect && !halted)
   val selection = grants.map(g => OHToUInt(g))
-  val selected = selection.map(k => entries(k))
+  val selected = if (c.pooled) grants.map(g => Mux1H(g, entries))
+    else selection.map(k => entries(k))
   val ex = selected.map(x => RegNext(x))
   val pos = selection.map(k => RegNext(k))
   val exValid = issue.map(g => RegNext(g, false.B))
