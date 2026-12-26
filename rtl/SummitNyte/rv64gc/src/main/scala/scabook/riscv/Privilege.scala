@@ -86,7 +86,9 @@ class Privilege(protectedMemory: Boolean = false) extends Module {
   val misa = "h800000000014112d".U(64.W) // RV64 ACDFIMSU
   val readable = WireDefault(false.B)
   val old = WireDefault(0.U(64.W))
-  val value = MuxLookup(f(1,0),source)(Seq(2.U -> (old | source),3.U -> (old & ~source)))
+  def csrResult(base: UInt): UInt =
+    MuxLookup(f(1,0),source)(Seq(2.U -> (base | source),3.U -> (base & ~source)))
+  val value = csrResult(old)
   val update = io.commit && isCsr && write
   def entry(addr: Int, get: UInt)(put: UInt => Unit): Unit = {
     when(idx === addr.U) {
@@ -154,7 +156,10 @@ class Privilege(protectedMemory: Boolean = false) extends Module {
   entry(0x341,mepc)(v => mepc := aligned(v))
   rw(0x342,mcause)
   rw(0x343,mtval)
-  entry(0x344,mip)(v => mipSoft := v & "h222".U)
+  // Privileged ISA, Machine Interrupt Registers (SEIP). The CSR read for
+  // rd sees software OR the controller. Only software participates in the
+  // read-modify-write, or an unrelated timer update can latch a UART IRQ.
+  entry(0x344,mip)(_ => mipSoft := csrResult(mipSoft) & "h222".U)
   rw(0xb00,cycle)
   rw(0xb02,instret)
   view(0xc00,cycle)
