@@ -75,9 +75,9 @@ python3 -B "$v/confluence.py" "$s" "$OUT/owners"
 python3 -B "$v/twin.py" "$OUT/fp" "$s"
 ~~~
 
-The ten memory/case combinations exercise both wait settings and all four
+The twelve memory/case combinations exercise both wait settings and all four
 policies. The tests compare Spike streams and assert actual early use, stale
-value rejection, equal-data wrong-address rejection, partial aliases, denied
+value rejection, equal-data wrong-address rejection, partial aliases, a trained load fault with a live destination, denied
 accesses and dependent stores. Reuse the remaining Confluence protection,
 interrupt, precise fault, cache, litmus, flat and nested signature commands
 with the simulator and policy above. Reserve direct memory for the named

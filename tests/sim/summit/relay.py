@@ -275,6 +275,66 @@ words: .dword 0,0
 '''
 
 
+# Train at one load PC, then change its address to the denied word. A
+# correct prediction of zero cannot override the load access fault.
+PROGRAMS["trained_fault"] = r'''
+.option norvc
+.option norelax
+.section .text.init,"ax"
+.globl _start,tohost,fromhost
+_start:
+    la t0, handler
+    csrw mtvec, t0
+    la s0, words
+    li s1, 0
+    li s2, 32
+    li s3, 0x80010000
+    sub s3,s3,s0
+    li s5, 48
+1:  divu t0,s1,s2
+    mul t0,t0,s3
+    add t0,s0,t0
+    li s6, 0x721
+guarded:
+    ld s6,0(t0)
+    add t1,s0,s6
+    sd s1,8(t1)
+    addi s1,s1,1
+    bltu s1,s5,1b
+fail:
+    li a0,3
+    j out
+handler:
+    csrr t0,mcause
+    li t1,5
+    bne t0,t1,fail
+    csrr t0,mtval
+    li t1,0x80010000
+    bne t0,t1,fail
+    csrr t0,mepc
+    la t1,guarded
+    bne t0,t1,fail
+    bne s1,s2,fail
+    li t2,0x721
+    bne s6,t2,fail
+    ld t0,8(s0)
+    li t1,31
+    bne t0,t1,fail
+    li a0,1
+out:
+    la t0,tohost
+    sd a0,0(t0)
+2:  j 2b
+.section .tohost,"aw"
+.balign 8
+tohost: .dword 0
+fromhost: .dword 0
+.section .data,"aw"
+.balign 64
+words: .dword 0,0
+'''
+
+
 def check(ok, why):
     if not ok:
         raise ValueError(why)
@@ -285,9 +345,12 @@ def main():
     parser.add_argument('sim',type=Path)
     parser.add_argument('out',type=Path)
     parser.add_argument('--direct', action='store_true')
+    parser.add_argument('--case', choices=tuple(PROGRAMS))
     args = parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
     for name,program in PROGRAMS.items():
+        if args.case and args.case != name:
+            continue
         asm,elf,ref = [args.out/(name+suffix) for suffix in ('.S','.elf','.spike')]
         asm.write_text(program)
         run('clang','--target=riscv64-unknown-elf','-march=rv64gc','-mabi=lp64d',
@@ -301,7 +364,7 @@ def main():
                 cmd = [args.sim,'--elf',elf,'--wait',str(wait),'--trace',trace,'--cycles','200000']
                 if args.direct:
                     cmd += ['--direct']
-                if name=='fault_suppression':
+                if name in ('fault_suppression','trained_fault'):
                     cmd += ['--deny-word','0x80010000']
                 env = dict(os.environ,SUMMIT_RELAY=str(mode))
                 for key in ('SUMMIT_DIRECT','SUMMIT_REREAD'):
@@ -322,6 +385,10 @@ def main():
                     check(v['okV'] and v['wrongV'] and v['consumers'],(tag,v))
                 if name=='false_link' and mode&2:
                     check(v['okR'] and v['wrongR'] and v['alias'] and v['consumers'],(tag,v))
+                if name=='trained_fault':
+                    check('cause=5 tval=80010000' in data and 'traps=1,0' in data,tag)
+                    if mode&1:
+                        check(v['okV'] and v['consumers'] and v['discarded'],(tag,v))
                 print(tag,count,'matched',line,flush=True)
 
 
