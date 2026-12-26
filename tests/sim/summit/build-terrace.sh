@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Each Verilated slice and the hart run on the same simulated clock. Compile
+# the repeated slice once. The driver only routes requests and external RAM.
+set -euo pipefail
+sim=$(cd "$(dirname "$0")" && pwd)
+cd "$sim/../../../rtl/SummitNyte/rv64gc"
+core=${1:-terrace8}; bank=${2:-terrace}
+flags="-DTERRACE -std=c++17"
+case "$core" in
+ terrace4|terrace8) top=SummitSystem;flags+=" -DPARALLEL -DPACKED -DPAIRED -DSUMMIT_LANES=${core#terrace}" ;;
+ terrace-hart) top=SummitHart ;;
+ *) exit 2 ;;
+esac
+case "$bank" in
+ terrace|terrace-small|terrace-narrow) flags+=" -DTERRACE_CORES=1" ;;
+ terrace-pair) flags+=" -DTERRACE_CORES=2" ;;
+ *) exit 2 ;;
+esac
+python3 prepare.py
+if [[ ${ELABORATE:-1} != 0 ]];then
+ sbt "runMain scabook.riscv.GenerateSummit $bank" "runMain scabook.riscv.GenerateSummit $core"
+fi
+gen="$PWD/generated"
+cache="$PWD/build/$bank"; build="$PWD/build/$core"
+mkdir -p "$cache" "$build"
+function lint_top() {
+ args=(--assert --top-module "$1" -I. -Iverification -Iverification/assert "$1.sv"
+      "verification/assert/layers-$1-Verification-Assert.sv")
+ verilator --lint-only "${args[@]}"
+}
+cd "$gen/$bank"
+lint_top TerraceSlice
+verilator --cc --build -j "${JOBS:-4}" -O3 -MAKEFLAGS "OPT_FAST=-O2" --Mdir "$cache" "${args[@]}"
+cd "$gen/$core"
+lint_top "$top"
+# A distinct directory isolates the platform flags for each cache geometry.
+build="$build/$bank"
+mkdir -p "$build"
+verilator --cc --exe -j "${JOBS:-4}" -O3 -CFLAGS "$flags -I$cache" \
+  --output-split 8000 --Mdir "$build" "${args[@]}" "$sim/main.cpp" "$cache/VTerraceSlice__ALL.a"
+make -C "$build" -f "V$top.mk" -j "${JOBS:-4}" OPT_FAST=-O2 "V${top}__ALL.a"
+make -C "$build" -f "V$top.mk" -j "${JOBS:-4}" OPT_FAST=-O2 "V$top"
