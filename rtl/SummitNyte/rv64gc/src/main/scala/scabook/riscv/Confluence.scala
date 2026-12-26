@@ -48,6 +48,11 @@ class ContextPort(p: Summit) extends Bundle {
   // The issue-side bypass sees only registered arithmetic results, free
   // of any dependency on the redirect produced by this clock's winners.
   val preview = if(shoal) Some(Input(Vec(p.pipes.floating,Valid(new ReturnWord(rb,inlet))))) else None
+  // A return reservation and ROB identity survive until the addend
+  // arrives at the second registered FMA boundary.
+  val lateRead = if(p.packing.exists(_.lateAcc))
+    Some(Input(Vec(p.pipes.floating,Valid(UInt(rb.W))))) else None
+  val addend = lateRead.map(_ => Output(Vec(p.pipes.floating,UInt(128.W))))
   val flush = Output(Bool())
   val frm = Output(UInt(3.W))
   val result = Input(Vec(p.packing.get.products+p.pipes.complex+p.pipes.floating,Valid(new ReturnWord(rb,inlet))))
@@ -265,7 +270,17 @@ class SharedExecution(p: Summit) extends Module {
       q.frm := a.frm
       q.shape := ext.shape
       q.tag := a.tag
-      val short = Module(new InletShort(rb+1)).io
+      val short = Module(new InletShort(rb+1,p.packing.exists(_.lateAcc))).io
+      short.addend.foreach { x =>
+        val launched = ShiftRegister(valid && booking(2),2,false.B,true.B)
+        val dest = ShiftRegister(a.tag,2)
+        for(t <- 0 until 2) {
+          val sample = ctx(t).lateRead.get(k)
+          sample.bits := dest(rb-1,0)
+          sample.valid := launched && dest(rb)===t.U && !history(t)(0) && !flush(t)
+        }
+        x := Mux(dest(rb),ctx(1).addend.get(k),ctx(0).addend.get(k))
+      }
       short.op.valid := valid && booking(2,0).orR
       short.op.bits := q
       val normal = short.out.toSeq.zip(Shoal.short)
@@ -360,6 +375,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val events = relay.map(_ => IO(Output(Vec(2,new RelayEvents))))
   val w = p.width.dispatch
   val harts = 0 until 2
+  val advanceAcc = if(p.packing.exists(_.lateAcc)) Some(IO(Input(Bool()))) else None
+  val fastAcc = advanceAcc.map(_ => IO(Output(Vec(2,UInt(w.W)))))
   val packedReadback = if(p.packing.exists(_.inlet)) Some(IO(Output(Vec(2,Vec(w,UInt(128.W)))))) else None
   val packedIssue = if(p.packing.exists(_.inlet)) Some(IO(Output(Vec(2,UInt(w.W))))) else None
   val lanes = 0 until w
@@ -457,6 +474,10 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     val e = engines(t)
     val ctx = windows(t).shared.get
     ctx <> x.ctx(t)
+    advanceAcc.foreach { enable =>
+      windows(t).advanceAcc.get := enable
+      fastAcc.get(t) := windows(t).fastAcc.get
+    }
     packedIssue.foreach(_(t) := VecInit(ctx.slot.map(a => a.kind(4) && Inlet.arithmetic(a.inst))).asUInt)
     windows(t).policy.foreach(_ := policy.get)
     windows(t).events.foreach(e => events.get(t) := e)
