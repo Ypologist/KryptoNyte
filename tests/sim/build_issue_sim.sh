@@ -81,6 +81,12 @@ obj="$sim/build/$name${suffix}_obj"
 mkdir -p "$obj"
 if [[ $flags == *-DD7_PACKED* ]]; then
   printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "*watchRam*"' > "$obj/ram.vlt"
+  if [[ $flags == *-DD7_LOAD_RETRY* ]]; then
+    # Keep the actual validation veto observable even when the predictor
+    # changes which internal nets Verilator would normally inline.
+    printf '%s\n' 'public_flat -module "RiscvSpeculative" -var "retry"' \
+      'public_flat -module "RiscvSpeculative" -var "exValid_*"' >> "$obj/ram.vlt"
+  fi
   opt+=("$obj/ram.vlt")
 fi
 if [[ $name == tandem || $name == tagwatch || $name == scout || $name == coupled ]]; then
