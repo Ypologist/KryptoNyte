@@ -11,6 +11,7 @@ case "$core" in
  terrace4|terrace8) top=SummitSystem;flags+=" -DPARALLEL -DPACKED -DPAIRED -DSUMMIT_LANES=${core#terrace}" ;;
  terrace-hart) top=SummitHart ;;
  confluence) top=Confluence; driver=confluence.cpp; [[ "$bank" = terrace ]] || exit 2 ;;
+ relay) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY"; [[ "$bank" = terrace ]] || exit 2 ;;
  *) exit 2 ;;
 esac
 case "$bank" in

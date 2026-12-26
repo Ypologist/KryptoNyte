@@ -66,6 +66,25 @@ struct Counts {
     }
 };
 
+#ifdef RELAY
+// The prediction switch is sampled before reset and held for the run.
+// Discarded includes predictions squashed or unresolved at simulation end.
+struct Predictions {
+    Word value=0,rename=0,verifiedV=0,verifiedR=0,wrongV=0,wrongR=0,wrongAddr=0,consumers=0;
+    void print(unsigned h, unsigned mode) const {
+        check(value>=verifiedV+wrongV && rename>=verifiedR+wrongR && wrongR>=wrongAddr,
+              "prediction accounting");
+        fprintf(stderr,"relay h=%u policy=%u vp=%lu mr=%lu okV=%lu okR=%lu wrongV=%lu wrongR=%lu "
+                "alias=%lu consumers=%lu discarded=%lu\n",h,mode,value,rename,verifiedV,verifiedR,
+                wrongV,wrongR,wrongAddr,consumers,value+rename-verifiedV-verifiedR-wrongV-wrongR);
+    }
+};
+#define ADD_STAT(h,f) pred[h].f+=d.events_##h##_##f
+#define RECORD(h) do { ADD_STAT(h,value); ADD_STAT(h,rename); ADD_STAT(h,verifiedV); \
+    ADD_STAT(h,verifiedR); ADD_STAT(h,wrongV); ADD_STAT(h,wrongR); \
+    ADD_STAT(h,wrongAddr); ADD_STAT(h,consumers); } while(0)
+#endif
+
 int main(int argc,char** argv) try {
     Platform soc;
     Reference ref;
@@ -122,6 +141,12 @@ int main(int argc,char** argv) try {
     };
     d.io_enable=(1<<harts)-1;
     d.io_recheck=recheck;
+#ifdef RELAY
+    Predictions pred[2];
+    const char *setting=std::getenv("SUMMIT_RELAY");
+    check(!setting || (setting[0]>='0' && setting[0]<='3' && !setting[1]),"SUMMIT_RELAY must be 0..3");
+    d.policy=setting?setting[0]-'0':0;
+#endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
     while(cycle<limit && !exitval) {
@@ -205,6 +230,10 @@ int main(int argc,char** argv) try {
               pop(st[0].br)+pop(st[1].br)<=4,"issue classes");
         mixed+=together;all+=issue==8;fpMixed+=st[0].fp && st[1].fp;fpFull+=fp==6;
         ++issued[issue];
+#ifdef RELAY
+        RECORD(0);
+        if(harts==2) { RECORD(1); }
+#endif
         for(unsigned h=0;h<harts;h++) {
             unsigned n=0;
             auto& s=st[h];
@@ -275,6 +304,9 @@ int main(int argc,char** argv) try {
         for(unsigned j=0;j<=8;j++)fprintf(stderr," %lu",h[j]);
         fputc('\n',stderr);
     }
+#ifdef RELAY
+    for(unsigned h=0;h<harts;h++)pred[h].print(h,d.policy);
+#endif
     d.final();return exitval==1?0:1;
 } catch(const std::exception& e) {
     fprintf(stderr,"error %s\n",e.what());return 2;
