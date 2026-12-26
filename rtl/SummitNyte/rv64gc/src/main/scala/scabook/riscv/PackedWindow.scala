@@ -112,7 +112,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   transport.foreach(_ <> front.hub.get)
   front.pages.foreach(_ := h.pages.get)
   front.fs := h.fs
-  front.vEnabled.foreach(_ := h.vectors.get.enabled)
+  front.vEnabled.foreach(_ := h.vectors.get.enabled || single)
   front.frm := h.frm
   io.fetch <> front.fetch
   io.extra.foreach(_ <> front.extra.get)
@@ -697,23 +697,24 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val newSlots = lanes.map(j => plus(tail,j.U))
   val dest = newSlots.map(free(_))
   val available = n.U-used
-  val supply = Mux(single,(!busy).asUInt,front.available)
+  val singleInput = if(cfg.inlet) Some(IO(Output(Valid(new Arrival(grove.get))))) else None
+  singleInput.foreach { q =>
+    q.valid := single && run && !busy
+    q.bits.pc := h.pc
+    q.bits.raw := h.vectors.get.single.bits
+    q.bits.target := h.pc + 4.U
+    q.bits.path := 0.U.asTypeOf(q.bits.path)
+    when(q.valid) {
+      assert(front.available===1.U && front.out(0).inst===q.bits.raw)
+    }
+    when(single) { assert(!busy || used===1.U) }
+  }
+  val supply = front.available
   shared.foreach { ctx =>
     val can = Mux(supply < available,supply,available)
     ctx.wantPush := Mux(run && !flush,Mux(can < limit.U,can,limit.U),0.U)
   }
-  val ins = h.vectors.map { v =>
-    val result = WireDefault(front.out)
-    when(single) {
-      val one = result(0)
-      one.pc := h.pc
-      one.raw := v.single.bits
-      one.inst := v.single.bits
-      one.prediction := h.pc + 4.U
-      assert(!busy || used===1.U)
-    }
-    result
-  }.getOrElse(front.out)
+  val ins = front.out
   val pushStores = lanes.map(j => alloc(j) && ins(j).store)
   val pushLoads = lanes.map(j => alloc(j) && ins(j).load)
   val loads = PopCount(live & load)
