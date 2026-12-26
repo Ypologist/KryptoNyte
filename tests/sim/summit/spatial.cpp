@@ -107,6 +107,9 @@ int main(int argc,char** argv) try {
     Word request[BANKS+1]={},stable[BANKS+1]={},done[2]={},visible=0;
     unsigned maxOutstanding=0,peakL=0,peakS=0;
     d.io_enable=(1<<harts)-1;
+#ifdef PACKED
+    d.io_deviceWord=soc.tohost>>3;
+#endif
     d.io_resetPc_0=0x1000;
 #if THREADS==2
     d.io_resetPc_1=0x1000;

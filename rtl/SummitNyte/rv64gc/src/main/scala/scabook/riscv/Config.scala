@@ -69,6 +69,9 @@ object Summit {
   }
   val crest4 = packed(4,64,16)
   val crest8 = packed(8,128,32)
+  // Same aggregate window and ports, two architectural namespaces.
+  val crestTwin = crest8.copy(threads=2,prf=2*(64+64),
+    packing=Some(Packing(stores=16,shared=true)))
   def twoReads(base: Summit): Summit = base.copy(l1d=base.l1d.copy(ports=2))
   val fourBanks = eight.copy(l1d=eight.l1d.copy(banks=4),l2=eight.l2.copy(banks=4))
   val oneRecord = eight.copy(l2=eight.l2.copy(mshrs=8))

@@ -324,6 +324,9 @@ class PackedWindow(p: Summit) extends Module {
   val error = Wire(Vec(w,Bool()))
   val raw = Wire(Vec(w,UInt(64.W)))
   val forwarded = Wire(Vec(w,Bool()))
+  // In a shared address space every load must validate at the head,
+  // including forwarded ones. These rereads consume actual read ports.
+  val reservedReads = count(lanes.map(j => reserve(j) && d(j).load))
   var ports = ~portMask
   for(j <- lanes) {
     val op = req(j)
@@ -332,7 +335,9 @@ class PackedWindow(p: Summit) extends Module {
     val collisions = (0 until j).map(i => probe(i).orR && bank(addr(i)) === bank(addr(j)))
     val writer = any(lanes.map(k => reserve(k) && bank(addresses(k)) === bank(addr(j))))
     conflict(j) := hit && !forward && (writer || count(collisions) >= p.l1d.ports.U || !ports.orR)
-    probe(j) := Mux(hit && !forward && !conflict(j),PriorityEncoderOH(ports),0.U)
+    val budget = if(cfg.shared)
+      (reservedReads +& count((0 until j).map(i => probe(i).orR))) < nl.U else true.B
+    probe(j) := Mux(hit && !forward && !conflict(j) && budget,PriorityEncoderOH(ports),0.U)
     ports = ports & ~probe(j)
     val grant = (probe(j) & bits(io.data.map(_.ready))).orR
     val failure = (probe(j) & bits(io.data.map(_.error))).orR
