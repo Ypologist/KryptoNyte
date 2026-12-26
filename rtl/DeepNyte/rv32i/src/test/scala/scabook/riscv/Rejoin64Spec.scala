@@ -27,3 +27,18 @@ class Splice64SettingsSpec extends AnyFlatSpec {
     assert(DeepWindow.splice64 == DeepWindow.spark64.copy(splice = true))
   }
 }
+
+class Weave64Spec extends WindowChecks(DeepWindow.weave64)
+class Weave64CapacitySpec extends WindowCapacityChecks(DeepWindow.weave64)
+class Weave64ProductSpec extends ProductPrecisionChecks(DeepWindow.weave64)
+class Weave64RowSpec extends ProductRowPrecisionChecks(DeepWindow.weave64)
+class Weave64PrivateSpec extends PrivateChecks(DeepWindow.weave64)
+
+class Weave64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from rejoin64" in {
+    assert(DeepWindow.weave64 == DeepWindow.rejoin64.copy(splice = true))
+  }
+}
+
+class Weave64RecoverySpec extends RecoveryChecks(DeepWindow.weave64)
+class Weave64PrecisionSpec extends AcrossChecks(DeepWindow.weave64)
