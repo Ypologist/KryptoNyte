@@ -7,6 +7,13 @@ rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
 flags="-DISSUE_WIDTH=$width"
 opt=()
 case "$width" in
+  weft64|dash64|step64|pool64|line64|ribbon64)
+    opt=(-MAKEFLAGS "OPT_FAST=-O3")
+    top=RiscvSpeculative
+    name=$width
+    flags="-DISSUE_WIDTH=4 -DSPECULATIVE -DD7_PACKED -DD7_LSU -DD7_TWO_LOADS"
+    rtl="$sim/../../rtl/DeepNyte/rv32i/generated/$name"
+    ;;
   pair32|quad32|quad64)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
@@ -71,6 +78,10 @@ if [[ ${ZMMUL:-0} == 1 ]]; then
 fi
 obj="$sim/build/$name${suffix}_obj"
 mkdir -p "$obj"
+if [[ $flags == *-DD7_PACKED* ]]; then
+  printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "*watchRam*"' > "$obj/ram.vlt"
+  opt+=("$obj/ram.vlt")
+fi
 if [[ $name == tandem || $name == tagwatch || $name == scout || $name == coupled ]]; then
   taps=(watchFront watchPush watchWrite watchPop watchReady)
   if [[ $name == scout || $name == coupled ]]; then

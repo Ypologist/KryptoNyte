@@ -112,11 +112,22 @@ object DeepWindow {
 object GenerateDeep extends App {
   val mul = args.lastOption.contains("zmmul")
   val names = if (mul) args.dropRight(1) else args
-  val config = DeepSelection(names)
+  val packed = names.toList match {
+    case List("ribbon64") => Some(PackedConfig())
+    case List("weft64") => Some(PackedConfig(pace = true))
+    case List("dash64") => Some(PackedConfig(pace = true, loadGap = 2))
+    case List("step64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true))
+    case List("pool64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, pooled = true))
+    case List("line64") => Some(PackedConfig(pace = true, loadGap = 3, continueStore = true, registerCut = true, stageWrites = true))
+    case _ => None
+  }
+  require(!mul || packed.isEmpty, "Packed cores already implement Zmmul")
+  def generate(): RawModule = packed.map(c => new PackedDeep(c)).getOrElse(
+    new RiscvSpeculative(DeepSelection(names).copy(zmmul = mul)))
   val out = if (mul) "generated/zmmul/" + names.headOption.getOrElse("deep")
     else names.headOption.map(n => s"generated/$n").getOrElse("generated")
   _root_.circt.stage.ChiselStage.emitSystemVerilogFile(
-    new RiscvSpeculative(config.copy(zmmul = mul)), args = Array("--target-dir", out),
+    generate(), args = Array("--target-dir", out),
     firtoolOpts = Array("--disable-all-randomization", "--strip-debug-info",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays"))
 }

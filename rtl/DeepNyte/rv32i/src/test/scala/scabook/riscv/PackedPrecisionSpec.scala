@@ -1,0 +1,179 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.simulator.EphemeralSimulator._
+import org.scalatest.flatspec.AnyFlatSpec
+import scala.collection.mutable.ArrayBuffer
+
+/** Acceptance checks for the packed, four-wide DeepNyte retirement path. */
+class Ribbon64PrecisionSpec extends PackedPrecisionSpec(PackedConfig())
+
+class Weft64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true))
+
+class Dash64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2))
+
+class Step64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true))
+
+class Pool64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, pooled = true))
+
+class Line64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 3, continueStore = true, registerCut = true, stageWrites = true))
+
+abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
+  it should "retire compactly and preserve precise order across redirects, faults and wrap" in {
+    simulate(new PackedDeep(config)) { dut =>
+      val io = dut.io
+      val base = 0x80000000L
+      val stop = 0x00100073L
+      def u32(x: Long): Long = x & 0xffffffffL
+      def n(x: UInt): Long = x.peek().litValue.toLong & 0xffffffffL
+      def high(x: Bool): Boolean = x.peek().litToBoolean
+      def pcIndex(pc: Long): Int = ((pc - base) / 4).toInt
+      def addi(rd: Int, rs: Int, imm: Int): Long =
+        u32(((imm.toLong & 0xfffL) << 20) | (rs.toLong << 15) | (rd.toLong << 7) | 0x13L)
+      def sw(rs2: Int, off: Int, rs1: Int = 0, funct3: Int = 2): Long = {
+        val x = off.toLong & 0xfffL
+        u32(((x >> 5) << 25) | (rs2.toLong << 20) | (rs1.toLong << 15) |
+          (funct3.toLong << 12) | ((x & 31L) << 7) | 0x23L)
+      }
+      def beq(rs1: Int, rs2: Int, off: Int): Long = {
+        val x = off.toLong & 0x1fffL
+        u32((((x >> 12) & 1L) << 31) | (((x >> 5) & 0x3fL) << 25) |
+          (rs2.toLong << 20) | (rs1.toLong << 15) | (((x >> 1) & 0xfL) << 8) |
+          (((x >> 11) & 1L) << 7) | 0x63L)
+      }
+      val mul = 0x02108333L // mul x6,x1,x1
+
+      final case class Run(retired: Vector[(Int, Int, Long)], stores: Vector[(Long, Long, Long)],
+                           issued: Vector[Int], cycles: Int, repairs: Int)
+      def run(program: Vector[Long], faultStore: Int = -1, stallStore: Int = -1,
+              byteWindow: Boolean = false, maxCycles: Int = 900): Run = {
+        dut.reset.poke(true.B)
+        dut.permitPrivate.get.poke(false.B)
+        dut.load2.get.ready.poke(false.B)
+        dut.load2.get.error.poke(false.B)
+        dut.load2.get.data.poke(0.U)
+        io.byteWindow.poke(byteWindow.B)
+        io.mem.ready.poke(false.B)
+        io.mem.error.poke(false.B)
+        io.mem.rdata.poke(0.U)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        val retired = ArrayBuffer.empty[(Int, Int, Long)]
+        val stores = ArrayBuffer.empty[(Long, Long, Long)]
+        val issued = ArrayBuffer.empty[Int]
+        var storeCount = 0
+        var stallCount = 0
+        var cycles = 0
+        var repairs = 0
+        while (!high(io.halted) && cycles < maxCycles) {
+          val first = pcIndex(n(io.fetchPc))
+          for (lane <- 0 until 4) {
+            io.fetch(lane).inst.poke(program.lift(first + lane).getOrElse(stop).U)
+            io.fetch(lane).error.poke(false.B)
+          }
+          val req = high(io.mem.valid)
+          val mask = n(io.mem.mask)
+          val fault = req && mask != 0 && storeCount == faultStore
+          val stall = req && mask != 0 && storeCount == stallStore && stallCount < 9
+          io.mem.ready.poke((req && !stall).B)
+          io.mem.error.poke(fault.B)
+          io.mem.rdata.poke(0.U)
+          if (req && mask != 0 && !stall) {
+            stores += ((n(io.mem.addr), mask, n(io.mem.wdata)))
+            storeCount += 1
+          }
+          if (stall) stallCount += 1
+          if (high(dut.events.redirect)) repairs += 1
+          val issueMask = n(dut.events.issueMask).toInt
+          for (lane <- 0 until 4 if (issueMask & (1 << lane)) != 0)
+            issued += pcIndex(n(dut.events.issuePc(lane)))
+          for (lane <- 0 until 4 if high(io.retire(lane).valid)) {
+            val r = io.retire(lane)
+            retired += ((pcIndex(n(r.pc)), n(r.rd).toInt, if (n(r.rd) == 0) 0L else n(r.data)))
+          }
+          dut.clock.step()
+          cycles += 1
+        }
+        assert(cycles < maxCycles, s"did not halt within $maxCycles cycles")
+        Run(retired.toVector, stores.toVector, issued.toVector, cycles, repairs)
+      }
+
+      // A blocked first store remains stable, then the second store faults.
+      // The younger arithmetic result must not retire after the trap.
+      val storeProgram = Vector(addi(1, 0, 11), addi(2, 0, 22), sw(1, 16),
+        sw(2, 20), addi(3, 0, 33), stop)
+      val failedStore = run(storeProgram, faultStore = 1, stallStore = 0)
+      assert(failedStore.stores == Vector((16L, 15L, 11L), (20L, 15L, 22L)))
+      assert(failedStore.retired == Vector((0, 1, 11L), (1, 2, 22L), (2, 0, 0L)))
+      io.trap.pc.expect((base + 12).U)
+      io.trap.cause.expect(7.U)
+      io.trap.tval.expect(20.U)
+
+      // The branch skips a younger store and multiply. Older independent
+      // producers and a WAW chain retire in order; the target store observes the increment of x5=42.
+      val redirectProgram = Vector(
+        addi(1, 0, 3), addi(2, 0, 5), mul,
+        addi(5, 0, 40), addi(5, 5, 2), beq(6, 6, 20),
+        sw(5, 24), mul, addi(6, 0, 99), sw(5, 28),
+        addi(6, 5, 1), sw(6, 32), stop)
+      val redirected = run(redirectProgram)
+      assert(redirected.issued.contains(7) || redirected.issued.contains(8),
+        s"expected wrong-path work to be presented: ${redirected.issued}")
+      assert(redirected.retired == Vector(
+        (0, 1, 3L), (1, 2, 5L), (2, 6, 9L), (3, 5, 40L),
+        (4, 5, 42L), (5, 0, 0L), (10, 6, 43L), (11, 0, 0L)))
+      assert(redirected.stores == Vector((32L, 15L, 43L)),
+        s"wrong-path store escaped or target value was stale: ${redirected.stores}")
+
+      // Exercise compact issue/retirement over more than 128 instruction
+      // positions without tying assertions to a physical row or lane pattern.
+      val body = Vector.fill(140)(addi(7, 7, 1))
+      val wrapped = run(body :+ stop, maxCycles = 1800)
+      assert(wrapped.retired.size == 140, s"retired ${wrapped.retired.size} instructions")
+      assert(wrapped.retired.map(_._1) == (0 until 140).toVector)
+      assert(wrapped.retired.take(140).forall(r => r._2 == 7 && r._3 == r._1 + 1L))
+      io.trap.pc.expect((base + 560).U)
+      io.trap.cause.expect(3.U)
+
+      // Each JAL skips a wrong-path store. The dispatch and retirement
+      // streams are contiguous even when the PC crosses a predicted target.
+      // More than two laps of both rings mix writers, nonwriters and stores.
+      val packed = Vector.fill(70)(Vector(addi(7, 7, 1), 0x0080006fL, sw(7, 40),
+        addi(0, 0, 0), sw(7, 44))).flatten
+      val laps = run(packed :+ stop, stallStore = 0, maxCycles = 2000)
+      assert(laps.retired.map(_._1) == (0 until packed.length).filter(_ % 5 != 2))
+      assert(laps.stores == (1 to 70).map(i => (44L, 15L, i.toLong)))
+      io.trap.pc.expect((base + packed.size*4).U)
+      io.trap.cause.expect(3.U)
+      val misaligned = run(Vector(addi(1, 0, 17), sw(1, 48), sw(1, 3), sw(1, 52), stop))
+      assert(misaligned.stores == Vector((48L, 15L, 17L)))
+      assert(misaligned.retired.map(_._1) == Vector(0,1))
+      io.trap.pc.expect((base + 8).U)
+      io.trap.cause.expect(6.U)
+      io.trap.tval.expect(3.U)
+
+      // One hot branch changes from always taken to always not taken.
+      // Keeping a saturated counter stuck high still gets the ISA right.
+      // Require adaptation in addition to the exact loop and result count.
+      val train = run(Vector(addi(1, 0, 9), addi(4, 0, 96),
+        addi(1, 1, -1), beq(1, 0, 8) | 0x5000L, addi(2, 2, 1),
+        addi(3, 3, 1), beq(3, 4, -16) | 0x4000L, stop), maxCycles = 2200)
+      assert(train.retired.count(_._1 == 3) == 96)
+      assert(train.retired.filter(_._1 == 4).map(_._3) == (1L to 87L))
+      assert(train.repairs > 0 && train.repairs < 32, s"training redirects ${train.repairs}")
+
+      // Byte-window store at address +1 checks unaligned lane selection; an
+      // illegal instruction then traps exactly and suppresses younger work.
+      val illegal = 0xffffffffL
+      val byteProgram = Vector(addi(1, 0, 0x5a), sw(1, 1, funct3 = 0),
+        illegal, addi(2, 0, 77), stop)
+      val byteTrap = run(byteProgram, byteWindow = true)
+      assert(byteTrap.stores == Vector((1L, 1L, 0x5aL)))
+      assert(byteTrap.retired == Vector((0, 1, 0x5aL), (1, 0, 0L)))
+      io.trap.pc.expect((base + 8).U)
+      io.trap.cause.expect(2.U)
+      io.trap.tval.expect(illegal.U)
+    }
+  }
+}
