@@ -103,6 +103,32 @@ struct Removed {
     ADD_FOLD(h,moves); ADD_FOLD(h,literals); ADD_FOLD(h,keptMoves); ADD_FOLD(h,keptLiterals); } while(0)
 #endif
 
+#ifdef GROVE
+// Branch masks use retirement slots. Slice each with the exact event
+// interval, including partial timer-start and timer-stop groups.
+struct Directions {
+    Word branches=0,taken=0,wrong=0,localWrong=0,tageWrong=0,scWrong=0;
+    Word fixed=0,harmed=0,provider=0,alternate=0,trained=0,repaired=0;
+    void print(unsigned h,unsigned mode,bool timed) const {
+        check(branches>=taken && branches>=wrong && branches>=provider &&
+              provider>=alternate && tageWrong+harmed==scWrong+fixed &&
+              fixed<=tageWrong && harmed<=scWrong,"direction counts");
+        fprintf(stderr,"grove h=%u policy=%u timed=%u branches=%lu taken=%lu wrong=%lu "
+                "localWrong=%lu tageWrong=%lu scWrong=%lu fixed=%lu harmed=%lu "
+                "provider=%lu alternate=%lu trained=%lu repaired=%lu\n",h,mode,timed,
+                branches,taken,wrong,localWrong,tageWrong,scWrong,fixed,harmed,
+                provider,alternate,trained,repaired);
+    }
+};
+#define GROVE_SLOT(h,f) stats.f+=pop(d.observed_##h##_##f & mask)
+#define GROVE_EDGE(h) do { GROVE_SLOT(h,branches); GROVE_SLOT(h,taken); \
+    GROVE_SLOT(h,wrong); GROVE_SLOT(h,localWrong); GROVE_SLOT(h,tageWrong); \
+    GROVE_SLOT(h,scWrong); GROVE_SLOT(h,fixed); GROVE_SLOT(h,harmed); \
+    GROVE_SLOT(h,provider); GROVE_SLOT(h,alternate); \
+    if(!slice) { stats.trained+=d.observed_##h##_trained; \
+        stats.repaired+=d.observed_##h##_repaired; } } while(0)
+#endif
+
 int main(int argc,char** argv) try {
     Platform soc;
     Reference ref;
@@ -170,6 +196,12 @@ int main(int argc,char** argv) try {
     const char *fold=std::getenv("SUMMIT_FOLD");
     check(!fold || (fold[0]>='0' && fold[0]<='3' && !fold[1]),"SUMMIT_FOLD must be 0..3");
     d.erase=fold?fold[0]-'0':0;
+#endif
+#ifdef GROVE
+    Directions dirs[2][2];
+    const char *grove=std::getenv("SUMMIT_GROVE");
+    check(!grove || (grove[0]>='0' && grove[0]<='2' && !grove[1]),"SUMMIT_GROVE must be 0..2");
+    d.direction=grove?grove[0]-'0':0;
 #endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
@@ -264,6 +296,9 @@ int main(int argc,char** argv) try {
 #endif
         for(unsigned h=0;h<harts;h++) {
             unsigned n=0;
+#ifdef GROVE
+            unsigned selected=0;
+#endif
             auto& s=st[h];
             for(unsigned j=0;j<8;j++) {
                 auto& a=ports[h][j];auto& b=a.pin;
@@ -293,11 +328,25 @@ int main(int argc,char** argv) try {
                 check(j==n && !(s.trap && r.pc==s.pc),"retirement prefix");
                 n++;
                 if((r.inst&0x707f)==0x100f)fence=1;
+#ifdef GROVE
+                const auto previous=roi[h].count;
+#endif
                 roi[h].event(cycle,h,r.mode,r.pc);
+#ifdef GROVE
+                if(roi[h].count!=previous)selected|=1u<<j;
+#endif
                 ref.consume(r.mode,r.pc,r.inst,r.fp,r.rd,r.data);
                 if(trace)fprintf(trace,"%lu %u %u %016lx %08x %c%u %016lx %02x\n",cycle,h,r.mode,r.pc,
                                  r.inst,r.fp?'f':'x',r.rd,r.data,r.flags);
             }
+#ifdef GROVE
+            for(unsigned slice=0;slice<=unsigned(timed);slice++) {
+                auto& stats=dirs[h][slice];
+                unsigned mask=slice?selected:255;
+                if(h==0) { GROVE_EDGE(0); }
+                else { GROVE_EDGE(1); }
+            }
+#endif
             if(replayLog && !h && s.precise)fprintf(stderr,"step h0 cycle=%lu\n",cycle);
             if(s.trap && c[h].traps++<traplog)
                 fprintf(stderr,"trap h%u cycle=%lu pc=%lx cause=%lx tval=%lx\n",h,cycle,s.pc,s.cause,s.tval);
@@ -337,6 +386,12 @@ int main(int argc,char** argv) try {
 #endif
 #ifdef FOLD
     for(unsigned h=0;h<harts;h++)folded[h].print(h,d.erase);
+#endif
+#ifdef GROVE
+    for(unsigned h=0;h<harts;h++) {
+        dirs[h][0].print(h,d.direction,false);
+        if(timed)dirs[h][1].print(h,d.direction,true);
+    }
 #endif
     d.final();return exitval==1?0:1;
 } catch(const std::exception& e) {
