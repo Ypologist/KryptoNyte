@@ -117,6 +117,74 @@ products:
 """
 
 
+# Keep the sibling runnable but dependent on the divider for longer than
+# the ALU payload. Use both port directions on the very same two-hart top.
+def lending(hart):
+    branch = 'beqz' if hart==0 else 'bnez'
+    return f"""
+    {branch} a0,fast
+    li t1,987
+    li t2,1
+    .rept 48
+    divu t1,t1,t2
+    .endr
+    li t2,987
+    bne t1,t2,fail
+    j finish
+fast:
+{BURST}"""
+
+
+# Conditional outcomes depend on multiply results. Wrong-path arithmetic
+# would accumulate invalid FP flags, change a register or publish a store.
+# Meanwhile the peer streams good FMA and product results across ROB wraps.
+CANCEL = """
+    li t0,0x6000
+    csrs mstatus,t0
+    li t0,2
+    fcvt.d.l f0,t0
+    li t0,3
+    fcvt.d.l f1,t0
+    fmv.d.x f2,zero
+    li t0,0x7ff0000000000000
+    fmv.d.x f6,t0
+    csrw fflags,zero
+    la s2,alias_word
+    li s3,0
+    li s4,7
+    li s5,5
+    bnez a0,peer
+    .rept 128
+    mul s6,s4,s5
+    bnez s6,1f
+    fmadd.d f7,f6,f2,f0
+    divu s3,s5,s4
+    mul s3,s5,s4
+    sd s6,0(s2)
+1:  addi s3,s3,1
+    .endr
+    li t0,128
+    bne s3,t0,fail
+    ld t0,0(s2)
+    bnez t0,fail
+    j flags
+peer:
+    .rept 512
+    fmadd.d f3,f0,f1,f2
+    mul s6,s4,s5
+    add s3,s3,s6
+    .endr
+    li t0,17920
+    bne s3,t0,fail
+    fcvt.l.d t0,f3
+    li t1,6
+    bne t0,t1,fail
+flags:
+    csrr t0,fflags
+    bnez t0,fail
+"""
+
+
 def program(work, n):
     # Spike and RTL run the same ELF. Compare only up to the barrier,
     # then verify the two independent publication words and status.
@@ -210,6 +278,8 @@ def streams(sim, root, name, work, n):
     run('spike', f'-p{n}', '-m256', '--isa=rv64gc', '--priv=msu', '--log-commits', f'--log={ref}', elf)
     expect = intervals(golden(ref), elf, n)
     for label, delay, options in [('direct',0,['--direct']), ('terrace',5,[])]:
+        if name.startswith('lend') and delay:
+            continue
         log, trace = execute(sim, elf, name+'-'+label, n, delay, *options)
         actual = intervals(((int(h), int(pc,16), mode, int(i,16), dest, int(v,16))
                             for _, h, mode, pc, i, dest, v, _ in trace), elf, n)
@@ -228,6 +298,13 @@ def streams(sim, root, name, work, n):
         if not delay and name=='mixed':
             grants = [int(x) for x in re.findall(r'mixedAbove4=(\d+)',log)]
             check(len(grants)==2 and min(grants)>0, f'no asymmetric sharing {grants}')
+        if name.startswith('lend'):
+            for kind in ('issue','retire'):
+                key = kind+name[-1]
+                bins = list(map(int,re.search('^'+key+r' (.*)$',log,re.M)[1].split()))
+                check(len(bins)==9 and bins[8]>1000, f'{key}: {bins}')
+        if name=='cancel':
+            check(int(re.search(r'^hart=0 .* redirects=(\d+)',log,re.M)[1]) >= 32, total)
         print(name, label, 'matched', *map(len,actual), total)
 
 
@@ -259,7 +336,7 @@ if __name__=='__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('sim', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--case', choices=['all','burst','mixed','races'], default='all')
+    parser.add_argument('--case', choices=['all','burst','mixed','races','cancel','lend'], default='all')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.case in ('all','burst'):
@@ -267,5 +344,10 @@ if __name__=='__main__':
             streams(args.sim, args.out, 'burst'+str(which), BURST, which)
     if args.case in ('all','mixed'):
         streams(args.sim, args.out, 'mixed', MIX, 2)
+    if args.case in ('all','lend'):
+        for which in (0,1):
+            streams(args.sim, args.out, 'lend'+str(which), lending(which), 2)
+    if args.case in ('all','cancel'):
+        streams(args.sim, args.out, 'cancel', CANCEL, 2)
     if args.case in ('all','races'):
         races(args.sim, args.out)
