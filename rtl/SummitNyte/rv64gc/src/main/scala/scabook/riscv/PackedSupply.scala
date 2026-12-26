@@ -33,11 +33,12 @@ object Links {
 // Two parallel instruction blocks, one variable-length decode stream.
 // A stale successor can waste the extra read, never inject an instruction.
 // Unlike a row FIFO an accepted transfer leaves no hole at rename.
-class PackedSupply(p: Summit, w: Int) extends Module {
+class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends Module {
   val cfg = p.packing.get
   val depth = 4*w
   val ib = log2Ceil(depth)
   val io = IO(new Bundle {
+    val predictorBus = grove.map(new GroveControl(_,w))
     val fetch = new FetchBlock(w)
     val extra = if (cfg.second) Some(new FetchBlock(w)) else None
     val fs = Input(Bool())
@@ -56,6 +57,10 @@ class PackedSupply(p: Summit, w: Int) extends Module {
   })
   require(isPow2(w) && p.width.fetch / p.threads >= w)
   val fifo = Mem(depth,new Decoded)
+  val predictor = grove.map(new Grove(_))
+  val speculative = grove.map(c => RegInit(0.U(c.width.W)))
+  val queue = grove.map(c => Mem(depth,new GrovePath(c)))
+  val incomingPath = collection.mutable.ArrayBuffer.empty[GrovePath]
   val head = RegInit(0.U(ib.W))
   val tail = RegInit(0.U(ib.W))
   val count = RegInit(0.U((ib+1).W))
@@ -79,6 +84,14 @@ class PackedSupply(p: Summit, w: Int) extends Module {
   val trained = RegInit(0.U((4*h).W))
   def read(a: UInt) = Mux(learned(a),history(a),0.U(10.W))
   def score(k: UInt) = Mux(trained(k),table(k),Mux(k(0),2.U,1.U))
+  grove.foreach { c =>
+    val old = io.predictorBus.get.committed
+    val dirs = io.train.map(t => t.valid && !t.bits.jalr)
+    val which = PriorityEncoderOH(VecInit(dirs).asUInt)
+    val oldest = Mux1H(which,io.train.map(_.bits))
+    val key = index(oldest.pc)
+    predictor.get.update(which.orR,oldest.pc,old,score(counter(key,read(key)))(1),oldest.taken)
+  }
   val targets = Mem(h,UInt(128.W))
   val tagged = RegInit(0.U(h.W))
   def union(s: Seq[UInt]) = s.reduce(_ | _)
@@ -106,6 +119,11 @@ class PackedSupply(p: Summit, w: Int) extends Module {
   io.fetch.address := pc
   val first = io.fetch.valid && io.fetch.ready
   val updates = collection.mutable.ArrayBuffer.empty[UInt]
+  // Visible instructions before candidate i in a block cannot have taken
+  // a branch. Shift zeros for each earlier conditional, then append the
+  // final taken bit only at a block boundary. No direction-to-direction
+  // cascade between the lanes of one block.
+  var path = speculative.map(x => x: UInt)
   def packet(port: FetchBlock, base: UInt, live: Bool, offset: UInt, initial: Links) = {
     val half = port.bits.asTypeOf(Vec(2*w,UInt(16.W)))
     val bb = log2Ceil(2*w)
@@ -115,6 +133,9 @@ class PackedSupply(p: Summit, w: Int) extends Module {
     var next = base
     var links = initial
     val mask = Wire(Vec(w,Bool()))
+    val conditionals = Wire(Vec(w,Bool()))
+    val changes = Wire(Vec(w,Bool()))
+    val initialHistory = path
     for(i <- 0 until w) {
       val d = Wire(new Decoded)
       val low = half(at)
@@ -130,15 +151,30 @@ class PackedSupply(p: Summit, w: Int) extends Module {
       val ret = Links.pop(d) && !Links.push(d) && links.valid(0)
       val btb = targets(a)
       val hit = jr && tagged(a) && btb(127,64) === d.pc
-      val taken = j || (cond && score(counter(a,hist))(1)) || ret || hit
+      val local = score(counter(a,hist))(1)
+      val pick = grove.map { c =>
+        val shift = if(i==0) 0.U else PopCount(conditionals.take(i))
+        val before = (initialHistory.get << shift)(c.width-1,0)
+        val g = predictor.get
+        val prediction = new g.Lookup(d.pc,before,local)
+        val mode = io.predictorBus.get.mode
+        incomingPath += prediction.path
+        Mux(mode === 2.U,prediction.corrected,Mux(mode === 1.U,prediction.guess,local))
+      }
+      val taken = j || (cond && pick.getOrElse(local)) || ret || hit
       val target = Mux(jr,Mux(ret,links.words(0)+X.immI(d.inst),btb(63,0)) & ~1.U(64.W),
         d.pc + Mux(j,X.immJ(d.inst),X.immB(d.inst)))
       d.prediction := Mux(taken,target,X.next(d.pc,d.raw))
       val legal = d.supported || (io.fs && d.fpLegal(io.frm))
       mask(i) := open && legal
+      conditionals(i) := mask(i) && cond
+      changes(i) := conditionals(i) && d.prediction =/= X.next(d.pc,d.raw)
       val position = offset.pad(ib) + i.U
       incoming += ((position,d,mask(i)))
-      when(mask(i)) { fifo(tail + position) := d }
+      when(mask(i)) {
+        fifo(tail + position) := d
+        queue.foreach(q => q(tail + position) := incomingPath.last)
+      }
       when(mask(i) && cond) { tentative(a) := Cat(hist(8,0),taken) }
       updates += Mux(mask(i) && cond,UIntToOH(a,h),0.U(h.W))
       pause = pause || (open && !legal)
@@ -146,6 +182,10 @@ class PackedSupply(p: Summit, w: Int) extends Module {
       links = Links.step(links,d,mask(i))
       open = mask(i) && !taken
       at = at + Mux(long,2.U,1.U)
+    }
+    path = grove.map { c =>
+      val shifted = (initialHistory.get << PopCount(conditionals))(c.width-1,0)
+      shifted | changes.asUInt.orR
     }
     (PopCount(mask),next,links,pause)
   }
@@ -186,13 +226,22 @@ class PackedSupply(p: Summit, w: Int) extends Module {
     if (cfg.fallThrough) {
       val choice = incoming.map { case (at,_,valid) => valid && at === i.U-count }.toSeq
       io.out(i) := Mux(i.U < count,old,Mux1H(choice,incoming.map(_._2).toSeq))
-    } else io.out(i) := old
+      io.predictorBus.foreach(x =>
+        x.out(i) := Mux(i.U < count,queue.get(head+i.U),Mux1H(choice,incomingPath.toSeq)))
+    } else {
+      io.out(i) := old
+      io.predictorBus.foreach(x => x.out(i) := queue.get(head+i.U))
+    }
   }
   head := head+io.take
   tail := tail+pushed
   count := count+pushed-io.take
   predicted := predicted | union(updates.toSeq)
-  when(first) { pc := next; stack := after }
+  when(first) {
+    pc := next
+    stack := after
+    speculative.foreach(_ := path.get)
+  }
   when(stop) { active := false.B }
   when(kill) {
     head := 0.U; tail := 0.U; count := 0.U
@@ -200,5 +249,6 @@ class PackedSupply(p: Summit, w: Int) extends Module {
     active := io.start.valid && !io.cancel
     pc := io.start.bits
     stack := io.stack
+    speculative.foreach(_ := io.predictorBus.get.restart)
   }
 }

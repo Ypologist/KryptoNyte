@@ -54,7 +54,10 @@ class StoreFile(depth: Int, base: UInt) {
 // retirement may cross any number of predicted fall-through boundaries.
 // The precise hart is the sole owner of architecturally visible state.
 class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false,
-                   relay: Option[RelayPlan] = None, fold: Boolean = false) extends Module {
+                   relay: Option[RelayPlan] = None, fold: Boolean = false,
+                   grove: Option[GrovePlan] = None) extends Module {
+  val direction = grove.map(_ => IO(Input(UInt(2.W))))
+  val observed = grove.map(_ => IO(Output(new GroveCount)))
   require(!fold || pooled)
   val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
   val removed = if(fold) Some(IO(Output(new FoldStats))) else None
@@ -95,7 +98,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val start = h.offer && !active && !precise && io.enable
   val abort = active && (h.interrupt || !io.enable)
   val run = active && !abort
-  val front = Module(new PackedSupply(p,w)).io
+  val front = Module(new PackedSupply(p,w,grove)).io
   front.fs := h.fs
   front.frm := h.frm
   io.fetch <> front.fetch
@@ -703,6 +706,48 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   front.start.bits := Mux(start,h.pc,target)
   front.stack := Mux(start,committed,stacks(cut))
   front.cancel := stop
+  grove.foreach { c =>
+    val port = front.predictorBus.get
+    port.mode := direction.get
+    val snapshots = Mem(n,new GrovePath(c))
+    val committedHistory = RegInit(0.U(c.width.W))
+    port.committed := committedHistory
+    var history = committedHistory
+    val current = at.map(k => snapshots(k))
+    val dirs = lanes.map(j => pop(j) && d(j).op === 99.U)
+    val actualDir = lanes.map(j => front.train(j).bits.taken)
+    val observedTaken = lanes.map(j => d(j).prediction =/= X.next(d(j).pc,d(j).raw))
+    for(j <- lanes) {
+      when(alloc(j) && ins(j).control) { snapshots(newSlots(j)) := port.out(j) }
+      // Every retiring conditional must have seen the committed prefix.
+      // This checks FIFO fall-through, same-edge updates and recovery.
+      when(dirs(j)) {
+        assert(current(j).before === history)
+        assert(front.train(j).valid && !front.train(j).bits.jalr)
+      }
+      history = Mux(dirs(j),Cat(history(c.width-2,0),actualDir(j)),history)
+    }
+    committedHistory := history
+    val saved = snapshots(cut).before
+    val b = inst(cut)
+    val actualTaken = target =/= X.next(b.pc,b.raw)
+    val repaired = Mux(b.op === 99.U,Cat(saved(c.width-2,0),actualTaken),saved)
+    port.restart := Mux(start,committedHistory,repaired)
+    val stats = observed.get
+    def events(f: Int => Bool) = bits(lanes.map(j => dirs(j) && f(j)))
+    stats.branches := bits(dirs)
+    stats.taken := events(j => actualDir(j))
+    stats.wrong := events(j => observedTaken(j) =/= actualDir(j))
+    stats.localWrong := events(j => current(j).base =/= actualDir(j))
+    stats.tageWrong := events(j => current(j).tage =/= actualDir(j))
+    stats.scWrong := events(j => current(j).corrected =/= actualDir(j))
+    stats.fixed := events(j => current(j).tage =/= actualDir(j) && current(j).corrected === actualDir(j))
+    stats.harmed := events(j => current(j).tage === actualDir(j) && current(j).corrected =/= actualDir(j))
+    stats.provider := events(j => current(j).provider.orR)
+    stats.alternate := events(j => current(j).alternate)
+    stats.trained := dirs.reduce(_ || _)
+    stats.repaired := ahead
+  }
   head := plus(head,consumed)
   tail := plus(tail,pushed)
   used := used + pushed - consumed
