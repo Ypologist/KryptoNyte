@@ -53,10 +53,17 @@ def profile(folder, variant, metadata, count):
     return fields
 
 
-def kernel(folder, trace, raw):
+def kernel(folder, trace, raw, *, adjacent=False):
+    """Use the same caller-exclusive, return-inclusive interval on all cores.
+
+    A cross-row commit may place the first kernel instruction beside its
+    call or the first caller instruction beside the return. Split the
+    instruction count by PC and slot without adding a fractional clock.
+    """
     names = symbols(folder / "code.elf")
     start = names["fir"][0]
     first, stop, back, last = None, None, None, 0
+    shared_entry = shared_return = False
     n = calls = branches = products = 0
     lo, size = names.get("__mulsi3", (0, 0))
     with trace.open() as f:
@@ -68,13 +75,16 @@ def kernel(folder, trace, raw):
                 if pc == start:
                     require(back and int(cyc) >= last, line)
                     first = last  # Exclude the caller's retirement edge.
-                    require(int(cyc) > first, "ambiguous entry edge")
+                    shared_entry = int(cyc) == first
+                    require(not shared_entry or (adjacent and int(lane) > 0), "ambiguous entry edge")
                 else:
                     last = int(cyc)
                     back = int(value, 16) if rd == "1" else None
                     continue
             if pc == back:
-                require(int(cyc) > last, "ambiguous return edge")
+                shared_return = int(cyc) == last
+                require(int(cyc) > last or (shared_return and adjacent and int(lane) > 0),
+                        "ambiguous return edge")
                 stop = last
                 break
             last = int(cyc)
@@ -89,7 +99,8 @@ def kernel(folder, trace, raw):
     xs = [3 + 5 * (i % 11) for i in range(1027)]
     expected = [2*xs[i+3] - xs[i+2] + 3*xs[i+1] - 2*xs[i] for i in range(1024)]
     require(values == [(y + 4*i, 15, v & 0xffffffff) for i, v in enumerate(expected)], "FIR stores")
-    return dict(kernel_start_exclusive=first, kernel_end=stop, kernel_cycles=stop-first,
+    extra = dict(shared_entry=int(shared_entry), shared_return=int(shared_return)) if adjacent else {}
+    return dict(**extra, kernel_start_exclusive=first, kernel_end=stop, kernel_cycles=stop-first,
                 kernel_retired=n, kernel_mulsi=calls, kernel_branches=branches,
                 kernel_mul=products, verified_outputs=len(values))
 
