@@ -1,5 +1,7 @@
 # DeepNyte RV32I
 
+For [packed instruction credits, pooled issue and validated read bypass](../../../tests/sim/issue_study/lsu/PACKED64.md), start from Pivot64.
+
 For [checkpoint recovery, adjacent retirement and read-port routing](../../../tests/sim/issue_study/lsu/REJOIN64.md), start from [Spark64](../../../tests/sim/issue_study/lsu/STRIDE64.md).
 For 16 ROB rows with the four product lanes, RAS, short integer bypass and
 two load ports, see [Pulse64 and its matched controls](../../../tests/sim/issue_study/lsu/CARRY64.md).
