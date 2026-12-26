@@ -3,12 +3,13 @@ package scabook.riscv
 import chisel3._
 import chisel3.util._
 
-class ParallelIO(w: Int) extends Bundle {
+class ParallelIO(w: Int, p: Summit) extends Bundle {
   val enable = Input(Bool())
   val fetch = new FetchBlock(w)
+  val extra = if(p.packing.exists(_.second)) Some(new FetchBlock(w)) else None
   val data = Vec(w,new MemoryPort)
   val commits = Output(Vec(w,new Retirement))
-  val stats = Output(new WindowStats(w))
+  val stats = Output(new WindowStats(w,p.packing.nonEmpty))
 }
 
 // The precise control supplies the sole architectural register file and
@@ -16,17 +17,18 @@ class ParallelIO(w: Int) extends Bundle {
 class SummitSystem(p: Summit) extends Module {
   val w = p.width.dispatch / p.threads
   val io = IO(new PlatformIO)
-  val wide = IO(new ParallelIO(w))
+  val wide = IO(new ParallelIO(w,p))
   val control = Module(new SummitHart(p,w))
-  val engine = Module(new Window(p))
+  val engine = if(p.packing.nonEmpty) Module(new PackedWindow(p)).io else Module(new Window(p)).io
   control.io <> io
-  engine.io.h <> control.window.get
-  engine.io.enable := wide.enable
-  wide.fetch <> engine.io.fetch
-  wide.data <> engine.io.data
-  wide.stats := engine.io.stats
-  wide.commits := engine.io.h.commit
-  val fast = engine.io.h.commit.map(_.valid).reduce(_ || _)
+  engine.h <> control.window.get
+  engine.enable := wide.enable
+  wide.fetch <> engine.fetch
+  wide.extra.foreach(_ <> engine.extra.get)
+  wide.data <> engine.data
+  wide.stats := engine.stats
+  wide.commits := engine.h.commit
+  val fast = engine.h.commit.map(_.valid).reduce(_ || _)
   assert(!fast || (!io.retire.valid && !io.trap.valid && !io.mem.valid))
   assert(!wide.fetch.valid || !io.fetch.valid)
 }

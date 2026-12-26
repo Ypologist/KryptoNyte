@@ -347,6 +347,8 @@ object GenerateSummit extends App {
     case "guarded-twin" => () => new Spatial(Summit.guardedTwin)
     case "flight" => () => new SummitSystem(Summit.flight)
     case "split" => () => new SummitSystem(Summit.splitScan)
+    case "crest4" => () => new SummitSystem(Summit.crest4)
+    case "crest8" => () => new SummitSystem(Summit.crest8)
     case "paired" => () => new SummitSystem(Summit.paired)
     case "flight-hart" => () => new SummitHart(Summit.bringup.copy(fastFp=true,stages=Stages.flight))
     case "twin" => () => new Spatial(Summit.spatial.copy(fastFp=true,stages=Stages.flight))

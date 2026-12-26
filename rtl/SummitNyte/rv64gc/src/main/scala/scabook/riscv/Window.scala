@@ -62,7 +62,22 @@ class Pending(tagBits: Int) extends Bundle {
   val c = new Wake(tagBits)
 }
 
-class WindowStats(w: Int) extends Bundle {
+class PackedStats(w: Int) extends Bundle {
+  val probe = UInt(w.W)
+  val loads = UInt(w.W)
+  val forwarded = UInt(w.W)
+  val retry = UInt(w.W)
+  val links = UInt(w.W)
+  val queued = UInt(16.W)
+  val waiting = UInt(16.W)
+  val ready = UInt(16.W)
+  val head = UInt(4.W)
+  val supply = UInt(8.W)
+  val credit = UInt(8.W)
+  val stores = UInt(8.W)
+}
+class WindowStats(w: Int, packed: Boolean = false) extends Bundle {
+  val detail = if(packed) Some(new PackedStats(w)) else None
   val running = Bool()
   val dispatch = UInt(w.W)
   val issue = UInt(w.W)
@@ -90,10 +105,11 @@ class WindowIO(p: Summit) extends Bundle {
   private val w = p.width.dispatch / p.threads
   val h = Flipped(new WindowLink(w))
   val fetch = new FetchBlock(w)
+  val extra = if(p.packing.exists(_.second)) Some(new FetchBlock(w)) else None
   val data = Vec(w,new MemoryPort)
   val preview = Output(Vec(w,new Probe))
   val enable = Input(Bool())
-  val stats = Output(new WindowStats(w))
+  val stats = Output(new WindowStats(w,p.packing.nonEmpty))
 }
 
 // One spatial slice. Each source names either a prior version in the physical
