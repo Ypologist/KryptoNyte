@@ -9,6 +9,9 @@ memory configurations have separate gates in the stacked changes.
 See [Terrace](TERRACE.md) for the full-line hierarchy, four-walker test,
 fixed GU100 controls and Linux user-mode interval.
 
+[Confluence](CONFLUENCE.md) shares eight execution slots dynamically
+between two hardware threads and retains Crest Twin as a fixed-split control.
+
 ## Build from the repository root
 
 ```sh
