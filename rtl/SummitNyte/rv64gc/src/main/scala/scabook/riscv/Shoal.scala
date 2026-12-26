@@ -12,6 +12,16 @@ import hardfloat._
 object Shoal {
   val short = Seq(2,3,4)
   val long = Seq(8,13)
+  val times = short ++ long
+  // One-hot completion class attached at rename. Only legal instructions
+  // enter the window. All destinations still use the ordinary FP map.
+  def classes(d: Decoded): UInt = {
+    val fn = d.inst(31,27)
+    val basic = d.op === 83.U
+    val q = basic && (fn === 3.U || d.root)
+    VecInit(Seq(basic && fn <= 1.U, basic && fn === 2.U, d.fusion,
+      q && !d.inst(25), q && d.inst(25))).asUInt
+  }
   def qnan(e: Int, s: Int): UInt =
     ((((BigInt(1)<<e)-1)<<(s-1)) | (BigInt(1)<<(s-2))).U((e+s).W)
   def finish(e: Int,s: Int,raw: RawFloat,invalid: Bool,infinite: Bool,rm: UInt): UInt = {
