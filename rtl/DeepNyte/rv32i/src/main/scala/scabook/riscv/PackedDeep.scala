@@ -393,9 +393,12 @@ class PackedDeep(val c: PackedConfig) extends Module {
   }
   val outcomes = execution.map(_._2)
   val nextPC = outcomes.map(r => Mux(r.taken, r.target, r.pc + 4.U))
+  // A rejected offer in Loom cancels selection only. Flight has
+  // already granted the consumer and must cancel its execution too.
+  val undoExecute = if (c.aheadRead) retry else false.B
   val misses = lanes.map { i =>
     val valid = if (c.registerCut) exValid(i) && !kill(pos(i)) else exValid(i)
-    valid && !retry && execution(i)._1.control && outcomes(i).cause === Cause.none &&
+    valid && !undoExecute && execution(i)._1.control && outcomes(i).cause === Cause.none &&
       nextPC(i) =/= ex(i).fetch.next
   }
   val oldest = lanes.map(i => misses(i) && lanes.filter(_ != i).map(j =>
@@ -405,7 +408,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   redirect := (if (c.registerCut) RegNext(steerNow, false.B) else steerNow)
   cut := (if (c.registerCut) RegNext(selectedCut) else selectedCut)
   target := Mux1H(oldest, nextPC)
-  val accept = lanes.map(i => exValid(i) && !kill(pos(i)) && !retry)
+  val accept = lanes.map(i => exValid(i) && !kill(pos(i)) && !undoExecute)
   val complete = collection.mutable.ArrayBuffer.empty[UInt]
   val late = collection.mutable.ArrayBuffer.empty[UInt]
   val active = lanes.map(i => accept(i) && fields(i).andR)
