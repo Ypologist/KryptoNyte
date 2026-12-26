@@ -10,7 +10,8 @@ import chisel3.util._
   */
 case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         loadGap: Int = 5, continueStore: Boolean = false,
-                        stores: Int = 8, pace: Boolean = false) {
+                        stores: Int = 8, pace: Boolean = false,
+                        registerCut: Boolean = false, stageWrites: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
@@ -86,11 +87,38 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val prf = Mem(c.phys, word())
   val ready = RegInit(Fill(c.phys, true.B))
   val initialized = RegInit(0.U(c.phys.W))
-  def read(t: UInt): UInt = Mux(initialized(t) && t.orR, prf(t), 0.U)
+  // A staged writer has exactly one owner per physical name. Its
+  // registered data are visible to both the next ALU and retirement
+  // while the multi-port PRF accepts the previous cycle's outputs.
+  class WritePort extends Bundle {
+    val valid = Bool()
+    val dest = tag()
+    val data = word()
+  }
+  val staged = if (c.stageWrites) Some(RegInit(0.U.asTypeOf(Vec(11, new WritePort)))) else None
+  def read(t: UInt): UInt = {
+    val file = Mux(initialized(t) && t.orR, prf(t), 0.U)
+    staged.map { ports =>
+      val hits = ports.map(w => w.valid && w.dest === t)
+      Mux(hits.reduce(_ || _), Mux1H(hits, ports.map(_.data)), file)
+    }.getOrElse(file)
+  }
   val writeReady = collection.mutable.ArrayBuffer.empty[UInt]
   def wake(t: UInt, fire: Bool): Unit =
     writeReady += Mux(fire, UIntToOH(t, c.phys), 0.U(c.phys.W))
-  def write(t: UInt, data: UInt, fire: Bool): Unit = when(fire) { prf(t) := data }
+  private var portNumber = 0
+  def write(t: UInt, data: UInt, fire: Bool): Unit = {
+    staged match {
+      case Some(out) =>
+        val w = out(portNumber)
+        w.valid := fire
+        w.dest := t
+        w.data := data
+        when(w.valid) { prf(w.dest) := w.data }
+      case None => when(fire) { prf(t) := data }
+    }
+    portNumber += 1
+  }
 
   // Every instruction takes one name, including non-writers. A non-writer
   // returns that same name. This makes rollback of the free ring identical
@@ -107,6 +135,8 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val redirect = Wire(Bool())
   val cut = Wire(idx())
   val target = Wire(word())
+  val steerNow = Wire(Bool())
+  val refill = if (c.registerCut) redirect else false.B
   val kill = bits(slots.map(i => redirect && age(i.U(c.index.W)) > age(cut)))
   val stack = RegInit(0.U.asTypeOf(new ReturnState(8)))
   val dispatchedStack = RegInit(0.U.asTypeOf(new ReturnState(8)))
@@ -137,6 +167,10 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val qHead = RegInit(0.U(4.W))
   val qTail = RegInit(0.U(4.W))
   val count = RegInit(0.U(5.W))
+  // A registered cut still steers the PC on the resolving edge. On
+  // the following edge invalidate the old queue, but admit exactly the
+  // corrected packet using the checkpoint's stack, not the rejected path.
+  val predictStack = if (c.registerCut) Mux(refill, stacks(cut), stack) else stack
   val push = Wire(Vec(4, Bool()))
   val follow = Wire(Vec(4, Bool()))
   val packet = lanes.map { i =>
@@ -150,11 +184,11 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val immB = Cat(Fill(20,w(31)), w(7), w(30,25), w(11,8), false.B)
     f.pc := pc
     f.word := io.fetch(i)
-    f.ras := ReturnHint.canonical(w) && stack.valid(0)
+    f.ras := ReturnHint.canonical(w) && predictStack.valid(0)
     follow(i) := jal || (cond && table(addr)(history(addr))(1)) || f.ras
-    f.next := Mux(f.ras, Cat(stack.words(0), 0.U(2.W)),
+    f.next := Mux(f.ras, Cat(predictStack.words(0), 0.U(2.W)),
       Mux(follow(i), pc + Mux(jal, immJ, immB), pc + 4.U))
-    push(i) := (if (i == 0) !halted && !redirect && count <= 12.U
+    push(i) := (if (i == 0) !halted && (refill || (!redirect && count <= 12.U))
       else push(i-1) && !follow(i-1))
     when(push(i)) { queue(qTail+i.U) := f }
     f
@@ -163,7 +197,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val last = (ingress-1.U)(1,0)
   val finalWord = VecInit(packet)(last)
   val nextFetch = finalWord.next
-  val fetchedStack = lanes.foldLeft(stack) { (s, i) =>
+  val fetchedStack = lanes.foldLeft(predictStack) { (s, i) =>
     changeStack(s, packet(i).word.inst, packet(i).pc + 4.U, push(i))
   }
   when(ingress.orR) { fetch := nextFetch; stack := fetchedStack }
@@ -217,14 +251,19 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val restoreTicket = entries(cut).ticket
   sq.rewind(restoreTicket, redirect)
   when(redirect) {
-    fetch := target
-    stack := stacks(cut)
+    if (!c.registerCut) { stack := stacks(cut) }
     dispatchedStack := stacks(cut)
     rename := maps(cut)
     tail := cut + 1.U
     sqTail := restoreTicket
-    qTail := 0.U; qHead := 0.U; count := 0.U
+    if (c.registerCut) {
+      qHead := qTail
+      count := ingress
+    } else {
+      qTail := 0.U; qHead := 0.U; count := 0.U
+    }
   }
+  when(steerNow) { fetch := target }
 
   // Grant in age order within each bank. In the pooled experiment any
   // ready slot can take any path. First grant of a split store collects
@@ -308,13 +347,16 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val outcomes = execution.map(_._2)
   val nextPC = outcomes.map(r => Mux(r.taken, r.target, r.pc + 4.U))
   val misses = lanes.map { i =>
-    exValid(i) && execution(i)._1.control && outcomes(i).cause === Cause.none &&
+    val valid = if (c.registerCut) exValid(i) && !kill(pos(i)) else exValid(i)
+    valid && execution(i)._1.control && outcomes(i).cause === Cause.none &&
       nextPC(i) =/= ex(i).fetch.next
   }
   val oldest = lanes.map(i => misses(i) && lanes.filter(_ != i).map(j =>
     !misses(j) || age(pos(i)) < age(pos(j))).reduce(_ && _))
-  redirect := misses.reduce(_ || _)
-  cut := Mux1H(oldest, pos)
+  steerNow := misses.reduce(_ || _)
+  val selectedCut = Mux1H(oldest, pos)
+  redirect := (if (c.registerCut) RegNext(steerNow, false.B) else steerNow)
+  cut := (if (c.registerCut) RegNext(selectedCut) else selectedCut)
   target := Mux1H(oldest, nextPC)
   val accept = lanes.map(i => exValid(i) && !kill(pos(i)))
   val complete = collection.mutable.ArrayBuffer.empty[UInt]
@@ -357,7 +399,10 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val commitIndex = lanes.map(i => head + i.U)
   val commits = commitIndex.map(k => entries(k))
   val records = commitIndex.map(k => result(k))
-  val arrived = lanes.map(i => !halted && i.U < used && done(commitIndex(i)))
+  val arrived = lanes.map { i =>
+    val valid = !halted && i.U < used && done(commitIndex(i))
+    if (c.registerCut) valid && !kill(commitIndex(i)) else valid
+  }
   val binding = lanes.map(i => records(i).memory && !saved(commitIndex(i)))
   val need = lanes.map { i =>
     val clear = (0 until i).map(j => arrived(j) && !binding(j) &&
@@ -485,6 +530,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val twin_watchRamSecond = WireDefault(states(1))
   dontTouch(rapid_watchRamState)
   dontTouch(twin_watchRamSecond)
+  require(portNumber == 11)
   val marking = union(writeReady.toSeq)
   ready := (ready | marking) & ~addTags
   initialized := (initialized | marking) & ~addTags

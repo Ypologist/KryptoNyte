@@ -7,7 +7,7 @@ rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
 flags="-DISSUE_WIDTH=$width"
 opt=()
 case "$width" in
-  weft64|dash64|step64|pool64|ribbon64)
+  weft64|dash64|step64|pool64|line64|ribbon64)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
