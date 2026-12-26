@@ -73,7 +73,8 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
                            linked: Vector[(Int, Int)], grants: Vector[Set[Int]])
       def run(program: Vector[Long], faultStore: Int = -1, stallStore: Int = -1,
               byteWindow: Boolean = false, maxCycles: Int = 900,
-              probe: Boolean = false, deny: Boolean = false, readFault: Boolean = false): Run = {
+              probe: Boolean = false, deny: Boolean = false, readFault: Boolean = false,
+              secondFault: Int = -1): Run = {
         dut.reset.poke(true.B)
         dut.permitPrivate.get.poke(probe.B)
         dut.load2.get.ready.poke(probe.B)
@@ -106,7 +107,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
             val next = pcIndex(n(dut.fetch2Pc.get))
             for (lane <- 0 until 4) {
               port(lane).inst.poke(program.lift(next + lane).getOrElse(stop).U)
-              port(lane).error.poke(false.B)
+              port(lane).error.poke((secondFault >= 0 && next + lane == secondFault).B)
             }
           }
           val req = high(io.mem.valid)
@@ -380,6 +381,22 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       assert(train.retired.count(_._1 == 3) == 96)
       assert(train.retired.filter(_._1 == 4).map(_._3) == (1L to 87L))
       assert(train.repairs > 0 && train.repairs < 32, s"training redirects ${train.repairs}")
+
+      if (config.secondBlock) {
+        // A cold sequential guess points to word four. JAL actually selects
+        // word five. A fault on the rejected word must never reach commit.
+        val stale = run(Vector(0x0140006fL, stop, stop, stop, sw(1,108),
+          addi(4,0,44), sw(4,112), stop), secondFault = 4)
+        assert(stale.repairs == 0 && stale.retired.map(_._1) == Vector(0,5,6))
+        assert(stale.stores == Vector((112L,15L,44L)))
+        io.trap.cause.expect(3.U)
+        // The identical fault on an accepted continuation must be precise.
+        val prefix = Vector.fill(4)(addi(1,1,1))
+        val fault = run(prefix ++ Vector(sw(1,108), stop), secondFault = 4)
+        assert(fault.retired.map(_._1) == Vector(0,1,2,3) && fault.stores.isEmpty)
+        io.trap.pc.expect((base+16).U)
+        io.trap.cause.expect(1.U)
+      }
 
       // Byte-window store at address +1 checks unaligned lane selection; an
       // illegal instruction then traps exactly and suppresses younger work.
