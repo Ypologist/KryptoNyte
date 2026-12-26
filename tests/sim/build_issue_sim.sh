@@ -89,7 +89,11 @@ if [[ $name == pfinish || $name == carry64 || $name == launch64 || $name == puls
   flags+=" -DD7_TWO_LOADS"
 fi
 case "$name" in
-  jet64|sprint64) flags+=" -DD7_LOAD_RETRY" ;;
+  jet64|sprint64)
+    flags+=" -DD7_LOAD_RETRY"
+    # Preserve the pre-arbitration bank masks for the PC observer.
+    printf '%s\n' 'public_flat -module "RiscvSpeculative" -var "ready_*_layerCapture"' >> "$obj/ram.vlt"
+    ;;
 esac
 if [[ $name == indexed ]]; then
   # A single internal observation, with no changes to the mapped port list.
