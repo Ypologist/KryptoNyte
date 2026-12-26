@@ -37,7 +37,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val raw = Reg(UInt(32.W))
   val x = RegInit(VecInit(Seq.fill(32)(0.U(64.W))))
   val fp = Reg(Vec(32,UInt(64.W)))
-  val priv = Module(new Privilege(p.protectedMemory)).io
+  val priv = Module(new Privilege(p.protectedMemory,p.sv48)).io
   val mmu = if (p.lookaside.nonEmpty) Module(new TerraceMmu(p,1)).io(0)
     else Module(new Sv39(p)).io
   io.secondHit.foreach(_ := mmu.secondHit.get)
@@ -346,6 +346,8 @@ object GenerateSummit extends App {
     case "confluence" => () => new Confluence(Summit.terrace8)
     case "terrace8" => () => new SummitSystem(Summit.terrace8)
     case "terrace4" => () => new SummitSystem(Summit.terrace4)
+    case "terrace48-hart" => () => new SummitHart(Summit.terrace48Hart)
+    case "terrace48-walk" => () => new TerraceMmu(Summit.terrace48Hart,4)
     case "terrace-hart" => () => new SummitHart(Summit.terraceHart)
     case "terrace-walk" => () => new TerraceMmu(Summit.terraceHart,4)
     case "terrace" => () => new TerraceSlice(TerracePlan())
