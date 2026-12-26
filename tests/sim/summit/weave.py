@@ -56,7 +56,8 @@ def body(positive, dual=False):
         # flow, and an unsupported first shift amount.
         lines += ['slli s0,s8,56', 'addi s7,s7,1', 'srli s1,s0,56',
                   'slli s2,s8,56', 'srli s3,s11,56',
-                  'slli s4,s8,57', 'srli s5,s4,57']
+                  'li s4,128', 'slli s4,s4,57', 'srli s5,s4,56',
+                  'li s4,64', 'slli s4,s4,57', 'srai s5,s4,56']
     if dual:
         lines += ['j done', 'owner:']
         # Hart 0 contributes complementary positives; hart 1 above executes
