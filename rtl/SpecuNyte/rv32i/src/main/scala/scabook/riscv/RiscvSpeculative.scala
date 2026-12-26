@@ -2082,7 +2082,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   movedRead.foreach { moved =>
     dontTouch(moved)
     assert(!(ramWinner.get & secondWinner.get).orR)
-    assert(PopCount(ramWinner.get) <= 1.U && PopCount(secondWinner.get) <= 1.U)
+    assert(PopCount(lanes.map(i => ramWinner.get(i))) <= 1.U &&
+      PopCount(lanes.map(i => secondWinner.get(i))) <= 1.U)
     val primaryBusy = RegNext(ramWinner.get.orR, false.B)
     when(moved) { assert(!primaryBusy) }
   }
