@@ -157,14 +157,23 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
           addi(rd,rs,x) | (fn.toLong << 12)
         // A chain of strictly dependent shifts, including WAW, takes
         // two real lanes. Each source and intermediate result is observed.
-        val logic = run(Vector(addi(1,0,-7), imm(2,1,4,6), imm(2,2,5,1),
-          imm(3,2,1,4), imm(4,3,5,0x404), sw(4,88), stop))
+        // The default words beyond the stop are independent traps.
+        // They can occupy lane three even though they never retire.
+        // Keep that occupied-lane control, then let the unreachable
+        // suffix depend on the last result so the spare lane exists.
+        def afterStop(rd: Int) = Vector.fill(config.entries)(addi(rd,rd,0))
+        val operations = Vector(addi(1,0,-7), imm(2,1,4,6), imm(2,2,5,1),
+          imm(3,2,1,4), imm(4,3,5,0x404), sw(4,88), stop)
+        val busy = run(operations)
+        assert(busy.linked.contains((1,7)) && !busy.linked.contains((1,2)))
+        val logic = run(operations ++ afterStop(4))
+        assert(logic.retired == busy.retired && logic.stores == busy.stores)
         assert(logic.linked.contains((1,2)) && logic.linked.contains((3,4)))
         assert(logic.retired.map(_._3) ==
           Vector(0xfffffff9L,0xffffffffL,0x7fffffffL,0xfffffff0L,0xffffffffL,0L))
         assert(logic.stores == Vector((88L,15L,0xffffffffL)))
         val lap = run(Vector.fill(63)(addi(1,1,1)) ++ Vector(
-          imm(5,1,4,-1),imm(5,5,1,1),sw(5,100),stop))
+          imm(5,1,4,-1),imm(5,5,1,1),sw(5,100),stop) ++ afterStop(5))
         assert(lap.linked.contains((63,64)))
         assert(lap.stores == Vector((100L,15L,0xffffff80L)))
         // Producer on ordinary lane one cannot lend lane zero's value.
@@ -173,7 +182,7 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
         assert(other.stores == Vector((104L,15L,8L)))
         // Reject a provisional input to the first operation. Both
         // destinations must be replayed from the final ordered value.
-        val trial = Vector(base4, load5, imm(6,5,4,3), imm(7,6,1,2), sw(7,92), stop)
+        val trial = Vector(base4, load5, imm(6,5,4,3), imm(7,6,1,2), sw(7,92), stop) ++ afterStop(7)
         val retry = run(trial, probe = true, deny = true)
         assert(retry.linked.count(_ == (2,3)) == 2)
         assert(retry.retired.map(_._1) == (0 to 4).toVector)
