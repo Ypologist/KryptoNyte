@@ -29,7 +29,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   predictLoad: Boolean = false, localDirection: Boolean = false,
                   leadInteger: Boolean = false, splitPermission: Boolean = false,
                   resumeSuffix: Boolean = false, warmDirection: Boolean = false,
-                  registerPreview: Boolean = false) {
+                  registerPreview: Boolean = false, splice: Boolean = false) {
+  require(!splice || (registerPreview && turnover && splitPermission && !solo && !resumeSuffix))
   // The cumulative checkpoint pipeline includes every Spark64 execution
   // path. Other checkpoint configurations retain their original contract.
   val rejoin = checkpoint && registerPreview
@@ -555,7 +556,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // pop. No late memory response or cleanup feeds the read address.
   val promised = if (turnover || solo) RegInit(false.B) else false.B
   val lookAhead = if (turnover || solo) promised else pop
-  val sampleRow = if (stream || solo) Mux(lookAhead, head + 1.U, head) else head
+  // The next read address follows a registered promise. A second
+  // promise is legal only if the entire following row can also leave.
+  val popTwo = if (splice) RegInit(false.B) else false.B
+  val afterPop = if (splice) Mux(popTwo, head + 2.U, head + 1.U) else head + 1.U
+  val sampleRow = if (stream || solo) Mux(lookAhead, afterPop, head) else head
   val plainRow = if (turnover || solo) Some(Wire(Bool())) else None
   val plan = if (drain) {
     val ordinary = lanes.map(i => completion(i)(sampleRow))
@@ -652,6 +657,36 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       assert(pop && !cleanup)
     }
   }
+  // Take an adjacent prefix through the same snapshot boundary. Only
+  // a plain head row can lend spare slots. Disallow a second control
+  // group, demand transaction or trap, so predictor training, external
+  // side effects and fault priority remain those of the oldest row.
+  val spliceRow = sampleRow + 1.U
+  val joined = if (splice) Some(RegInit(0.U(width.W))) else None
+  val neighbor = joined.map { mask =>
+    val extras = lanes.init.map(i => completion(i)(spliceRow))
+    val need = PopCount(lanes.map(i => live(i)(sampleRow)))
+    val present = bits(lanes.map(i => live(i)(spliceRow)))
+    val ordinary = lanes.init.map { i =>
+      val opcode = extras(i).result.inst(6,0)
+      present(i) && complete(i)(spliceRow) && !terminal.get(i)(spliceRow) &&
+        opcode =/= RiscvOpcodes.BRANCH && opcode =/= RiscvOpcodes.JAL &&
+        opcode =/= RiscvOpcodes.JALR
+    }
+    val prefix = bits(lanes.map { i =>
+      if (i == width-1) false.B else nextPromise && need < (width-i).U &&
+        ordinary.take(i+1).reduce(_ && _)
+    })
+    mask := prefix
+    popTwo := prefix.orR && prefix === present
+    val watchJoined = WireDefault(mask)
+    dontTouch(watchJoined)
+    when(mask.orR) {
+      assert(promised && pop && count >= 2.U && !cleanup)
+      assert(popTwo === (mask === bits(lanes.map(i => live(i)(head + 1.U)))))
+    }
+    extras.map(b => RegNext(b))
+  }
   val accept = Wire(lanesOf(Bool()))
   val fault = Wire(lanesOf(Bool()))
   // A resampled row excludes its accepted prefix. In stream mode a
@@ -673,7 +708,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       val same = if (stream || solo) !lookAhead else true.B
       val consumed = if (stream || solo) RegNext((accept(i) || fault(i)) && same, false.B)
                      else RegNext(accept(i) || fault(i), false.B)
-      val valid = sampled && !consumed && !discard
+      val spent = joined.map(mask => RegNext(mask(i) && !popTwo, false.B)).getOrElse(false.B)
+      val valid = sampled && !consumed && !discard && !spent
       if (stream || solo) {
         when(valid) { assert(sampledRow.get === head && live(i)(head)) }
       }
@@ -819,11 +855,42 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     dontTouch(indexedRetired)
     assert(PopCount(consumed) <= 1.U)
   }
+  // Order the younger writes *after* the normal head writes. The
+  // second read uses no additional retirement slots. Record each old
+  // name, including the intermediate version of a cross-row WAW.
+  val adjacent = neighbor.map { entries =>
+    val commits = Wire(lanesOf(new Commit))
+    commits := 0.U.asTypeOf(commits)
+    for ((entry,i) <- entries.zipWithIndex) {
+      val r = entry.result
+      val rec = commits(i)
+      rec.valid := joined.get(i)
+      rec.pc := r.pc
+      rec.inst := r.inst
+      rec.rd := r.rd
+      rec.data := entry.value
+      rec.taken := r.taken
+      when(rec.valid) {
+        assert(live(i)(head + 1.U) && complete(i)(head + 1.U))
+        assert(!r.store && (!r.load || entry.resolved.get) && !entry.miss && r.cause === Cause.none)
+        when(r.rd.orR) { nextMap(r.rd) := entry.dest }
+      }
+    }
+    commits
+  }
+  def extraNames(old: Boolean): UInt = neighbor.get.zipWithIndex.map { case (b, i) =>
+    bit(if (old) b.old else b.dest, joined.get(i) && b.result.rd.orR)
+  }.reduce(_ | _)
+  val headAccepted = PopCount(accept)
+  val guestOffset = if (splice) Some(lanes.map(i => i.U(log2Ceil(width).W) - headAccepted(log2Ceil(width)-1,0))) else None
   // Pack a partially retired row for the common Chapter 19 trace interface.
   val first = PriorityEncoder(bits(active))
   for (i <- lanes) {
     io.retire(i) := records(first + i.U)
     io.retire(i).valid := (first +& i.U) < width.U && records(first + i.U).valid
+    adjacent.foreach { extra =>
+      when(i.U >= headAccepted) { io.retire(i) := extra(guestOffset.get(i)) }
+    }
   }
   if (drain) {
     pop := lanes.map(i => accept(i) && !active.drop(i+1).foldLeft(false.B)(_ || _)).reduce(_ || _)
@@ -890,8 +957,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     if (balanced || stagedCut) !fullFlush && (!repair || prefixKeep.get(tag))
     else if (early || checkpoint) !fullFlush && (!repair || age(tag) <= age(cut)) else !fullFlush
   val keep = lanes.map(i => bits(rowsRange.map(r => retain(slot(r.U(rowBits.W), i)))))
-  val released = oldNames.reduce(_ | _)
-  val usedNext = (used | newNames.reduce(_ | _)) & ~released
+  val released = if (splice) oldNames.reduce(_ | _) | extraNames(true) else oldNames.reduce(_ | _)
+  val installed = if (splice) newNames.reduce(_ | _) | extraNames(false) else newNames.reduce(_ | _)
+  val usedNext = (used | installed) & ~released
   committed := nextMap
   used := usedNext
 
@@ -938,7 +1006,12 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // A committed writer releases exactly one old name, including
   // same-packet WAWs. Count writers instead of reducing the 64-bit map
   // on the front-end enable path. Check against both maps every cycle.
-  val returned = PopCount(lanes.map(i => accept(i) && bank(i).result.rd =/= 0.U))
+  val headWriters = lanes.map(i => accept(i) && bank(i).result.rd =/= 0.U)
+  val returned = PopCount(headWriters ++ adjacent.toSeq.flatMap(_.init.map(r => r.valid && r.rd.orR)))
+  if (splice) {
+    assert((headAccepted +& PopCount(joined.get)) <= width.U)
+    assert(PopCount(io.retire.map(_.valid)) === headAccepted +& PopCount(joined.get))
+  }
   val running = if (drain) Some(RegInit(true.B)) else None
   val shortage = if (drain) Some(Wire(Bool())) else None
   val freeCount = if (stagedCut) {
@@ -1044,7 +1117,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     else !pop && (count === rows.U || (count === (rows-1).U && push))
     val nextDispatch = Mux(advance, renameMask.orR, dispatchMask.orR && !push)
     val nextDecode = Mux(advance, fMask(0), dMask.orR)
-    val stall = (nextFull && nextDispatch && !nextPromise) || (nextDecode && shortage.get)
+    val stall = (nextFull && !popTwo && nextDispatch && !nextPromise) || (nextDecode && shortage.get)
     running.get := !halted && !stopping.get && (cleanup || !stall)
     if (checkpoint) when(repair) { running.get := true.B }
   }
@@ -1382,7 +1455,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
         assert(visibleRepair === (launch && !cleanup && !restore && oneBranch))
         // The per-lane masks use the previous head. A row that
         // popped on the sampling edge may already hold a new packet.
-        val popped = RegNext(Mux(pop, UIntToOH(head, rows), 0.U), 0.U(rows.W))
+        val poppedNow = Mux(pop, UIntToOH(head, rows), 0.U)
+        val popped = RegNext(if (splice) poppedNow | Mux(popTwo, UIntToOH(head+1.U,rows), 0.U)
+          else poppedNow, 0.U(rows.W))
         val gone = bits((0 until entries).map(k => popped(k / width)))
         prefixKeep.get := Mux1H(requests, prefixRows.get) & ~gone
         when(repair) {
@@ -1808,6 +1883,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     // searches run in parallel and a single one-hot grant reads data.
     val suffix = RegInit(UInt(rows.W), ~0.U(rows.W))
     when(pop) { suffix := Mux(suffix(rows-2), (suffix << 1)(rows-1, 0), ~0.U(rows.W)) }
+    if (splice) when(popTwo) { suffix := (~0.U(rows.W) << afterPop)(rows-1,0) }
     when(cleanup) { suffix := ~0.U(rows.W) }
     assert(suffix === (~0.U(rows.W) << head)(rows-1, 0))
     def select(mask: UInt): UInt = {
@@ -2268,7 +2344,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       atWb(i) := finishOp
     }
     val added = Mux(push && dispatchMask(i), UIntToOH(tail, rows), 0.U)
-    val removed = Mux(accept(i), UIntToOH(head, rows), 0.U)
+    val headRemoved = Mux(accept(i), UIntToOH(head, rows), 0.U)
+    val removed = if (splice) headRemoved | Mux(joined.get(i), UIntToOH(head + 1.U, rows), 0.U)
+      else headRemoved
     // Write both results to their original slots, including two writes
     // into the same completion bank. The rows are necessarily distinct.
     val finished = lanes.map { j =>
@@ -2488,8 +2566,19 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val (resolved, saved, names, value, state) = privateBeat(ramWinner.get, false)
     // Keep the trace address for EACH retiring load. A resolved load may
     // retire beside another load, a store or a simultaneous new RAM beat.
-    val watchRamState = WireDefault(Cat(state, bits(bank.map(_.resolved.get)), first))
-    val watchRamAddr = WireDefault(Cat(bank.map(_.result.data).reverse))
+    // For two-row retirement report the resolved bit and saved address
+    // in packed slot order. As before these are Verilator observations.
+    def packed(field: Completion => UInt): Seq[UInt] = {
+      val more = neighbor.get.map(field)
+      val extra = VecInit(more :+ 0.U(more.head.getWidth.W))
+      val base = VecInit(bank.map(field))
+      lanes.map(i => Mux(i.U < headAccepted, base(first + i.U), extra(guestOffset.get(i))))
+    }
+    val watchRamState = WireDefault(if (splice)
+      Cat(state, Cat(packed(_.resolved.get.asUInt).reverse), 0.U(2.W))
+      else Cat(state, bits(bank.map(_.resolved.get)), first))
+    val watchRamAddr = WireDefault(if (splice) Cat(packed(_.result.data).reverse)
+      else Cat(bank.map(_.result.data).reverse))
     dontTouch(watchRamState)
     dontTouch(watchRamAddr)
     Some((resolved, saved, names, value))
@@ -2730,8 +2819,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     else retiringLoads.reduce(_ | _))
   busy := Mux(fullFlush, 0.U, (busy & ~wake) | allocated)
   when(push) { tail := tail + 1.U }
-  when(pop) { head := head + 1.U }
+  when(pop) { head := afterPop }
   when(push =/= pop) { count := Mux(push, count + 1.U, count - 1.U) }
+  if (splice) when(popTwo) { count := count - Mux(push, 1.U, 2.U) }
   when(fullFlush) {
     head := 0.U
     tail := 0.U
@@ -2770,7 +2860,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       assert(live(lane)(row) && complete(lane)(row) && !pending(lane)(row))
       assert(!accept(lane) || row =/= head)
       tail := row + 1.U
-      count := ((row - head) +& 1.U) - pop.asUInt
+      val remaining = ((row - head) +& 1.U) - pop.asUInt
+      count := (if (splice) remaining - popTwo.asUInt else remaining)
       lastStore := storeAtCut.get
     }
     // On the next edge the killed suffix and retiring older prefix

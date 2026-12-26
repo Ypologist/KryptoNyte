@@ -15,3 +15,15 @@ class Rejoin64SettingsSpec extends AnyFlatSpec {
     assert(DeepWindow.rejoin64 == DeepWindow.spark64.copy(checkpoint = true, stagedCut = true))
   }
 }
+
+class Splice64Spec extends WindowChecks(DeepWindow.splice64)
+class Splice64CapacitySpec extends WindowCapacityChecks(DeepWindow.splice64)
+class Splice64ProductSpec extends ProductPrecisionChecks(DeepWindow.splice64)
+class Splice64RowSpec extends ProductRowPrecisionChecks(DeepWindow.splice64)
+class Splice64PrivateSpec extends PrivateChecks(DeepWindow.splice64)
+
+class Splice64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from spark64" in {
+    assert(DeepWindow.splice64 == DeepWindow.spark64.copy(splice = true))
+  }
+}
