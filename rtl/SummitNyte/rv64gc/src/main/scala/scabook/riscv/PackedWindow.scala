@@ -53,7 +53,11 @@ class StoreFile(depth: Int, base: UInt) {
 // Span/Knot-style per-instruction allocation and recovery. Decode and
 // retirement may cross any number of predicted fall-through boundaries.
 // The precise hart is the sole owner of architecturally visible state.
-class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false) extends Module {
+class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false,
+                   relay: Option[RelayPlan] = None) extends Module {
+  require(relay.isEmpty || pooled)
+  val policy = relay.map(_ => IO(Input(UInt(2.W))))
+  val events = relay.map(_ => IO(Output(new RelayEvents)))
   val shared = if(pooled) Some(IO(new ContextPort(p))) else None
   val io = IO(new WindowIO(p,measured))
   val cfg = p.packing.get
@@ -126,6 +130,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val sqBase = RegInit(0.U(qb.W))
   val sqTail = RegInit(0.U(qb.W))
   val sq = new StoreFile(depth,sqBase)
+  val prediction = relay.map(c => new Relay(c,n,depth,tb,w))
   val ahead = Wire(Bool())
   val cut = Wire(UInt(rb.W))
   val target = Wire(UInt(64.W))
@@ -194,6 +199,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   def popCredit(j: Int) = shared.map(c => j.U < c.pop).getOrElse(true.B)
   val binding = lanes.map(j => d(j).store || (ordered && d(j).load))
   val addresses = lanes.map(j => Mux(d(j).store,wb(j).address,savedAddress(at(j))))
+  var latest = prediction.map(_.prior)
   var prefix = run
   var resume = h.pc
   var stack = committed
@@ -218,8 +224,23 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val raw = value(before(j).dst)
     val mismatch = if(pooled) b.load && Mux(ordered,access && extend(port.read,b.func) =/= raw,stale(k))
       else ordered && b.load && access && extend(port.read,b.func) =/= raw
-    pop(j) := ok && !failed && !mismatch && (!binding(j) || access)
-    replay(j) := ok && (failed || mismatch)
+    val rejectedGuess = prediction.map { p =>
+      p.witness(j) := latest.get
+      p.verify(j,k,b,savedAddress(k),raw)
+    }
+    val retry = rejectedGuess.map(r => mismatch || r).getOrElse(mismatch)
+    pop(j) := ok && !failed && !retry && (!binding(j) || access)
+    replay(j) := ok && (failed || retry)
+    latest = latest.map { prior =>
+      val updated = WireDefault(prior)
+      when(popStores(j)) {
+        updated.valid := true.B
+        updated.bits.pc := b.pc
+        updated.bits.address := wb(j).address
+        updated.bits.size := wb(j).size
+      }
+      updated
+    }
     prefix = pop(j)
     val c = h.commit(j)
     c.valid := pop(j)
@@ -550,6 +571,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val loads = PopCount(live & load)
   val stores = sqTail-sqBase
   val ticket = lanes.map(j => sqTail + count(pushStores.take(j)))
+  val namesForStore = prediction.map(_ => Wire(Vec(w,UInt(tb.W))))
   var ratNext: Vec[UInt] = rat
   var stackNext: Links = dispatched
   var admit = run && !flush
@@ -563,6 +585,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val granted = shared.map(c => admit && j.U < c.push).getOrElse(admit)
     alloc(j) := granted && (j < limit).B && j.U < available && j.U < supply && space
     admit = alloc(j)
+    namesForStore.foreach(_(j) := ratNext(Cat(false.B,op.r2)))
     val nextMap = WireDefault(ratNext)
     when(alloc(j) && rd.orR) { nextMap(rd) := t }
     stackNext = Links.step(stackNext,op,alloc(j))
@@ -580,6 +603,35 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       assert(t.orR)
     }
     ratNext = nextMap
+  }
+  // An older store's data name survives at least through its retirement
+  // edge. A writer younger than the store cannot free that name sooner.
+  // Check same-bundle writes separately: a fresh name still carries its
+  // previous ready bit until the allocation edge.
+  val published = prediction.map { r =>
+    var source = r.tags(sq.low(sqTail-1.U))
+    var present = stores.orR
+    for(j <- lanes) {
+      val shadow = any((0 until j).map(i => alloc(i) && dest(i) === source.phys))
+      val named = present && ready(source.phys) && !shadow
+      val forwardedValue = extend(operand(source.phys),ins(j).func)
+      r.suggest(j,policy.get,ins(j),source,named,forwardedValue)
+      when(alloc(j)) {
+        r.guesses(newSlots(j)) := r.guess(j)
+        when(r.guess(j).valid) {
+          assert(ins(j).load && ins(j).rd.orR)
+          value(dest(j)) := r.guess(j).value
+        }
+      }
+      val candidate = Wire(new RelaySource(tb))
+      candidate.size := ins(j).func(1,0)
+      candidate.pc := ins(j).pc
+      candidate.phys := namesForStore.get(j)
+      when(pushStores(j)) { r.tags(sq.low(ticket(j))) := candidate }
+      source = Mux(pushStores(j),candidate,source)
+      present = present || pushStores(j)
+    }
+    union(lanes.map(j => one(alloc(j) && r.guess(j).valid,dest(j),regs)))
   }
   val pushed = PopCount(alloc)
   front.take := pushed
@@ -617,8 +669,38 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   bad := (bad | failed) & stay
   pending := ((pending & ~mulIssued & ~finished) | admitted) & stay
   waiting := (waiting | mulIssued) & ~finished
-  ready := (ready | wrote) & ~spent
-  written := written | wrote
+  val awake = (ready | wrote) & ~spent
+  val filled = written | wrote
+  ready := published.map(mask => awake | mask).getOrElse(awake)
+  written := published.map(mask => filled | mask).getOrElse(filled)
+  prediction.foreach { r =>
+    val pub = published.get
+    val accepted = lanes.map(j => popLoads(j) && d(j).rd.orR)
+    val actualValue = before.map(x => value(x.dst))
+    r.train(resetWindow,accepted,d,at.map(savedAddress(_)),actualValue)
+    r.prior := latest.get
+    r.tentative := (r.tentative & ~spent & ~wrote) | pub
+    when(resetWindow) { r.prior.valid := false.B; r.tentative := 0.U }
+    val stats = events.get
+    val wrong = lanes.map(j => replay(j) && !bad(at(j)) && r.reject(j))
+    def total(test: Int => Bool) = count(lanes.map(test))
+    stats.value := total(j => alloc(j) && r.guess(j).vp)
+    stats.rename := total(j => alloc(j) && r.guess(j).mr)
+    stats.verifiedV := total(j => popLoads(j) && r.check(j).vp)
+    stats.verifiedR := total(j => popLoads(j) && r.check(j).mr)
+    stats.wrongV := total(j => wrong(j) && r.check(j).vp)
+    stats.wrongR := total(j => wrong(j) && r.check(j).mr)
+    stats.wrongAddr := total(j => wrong(j) && r.badLink(j))
+    stats.consumers := total(j => issue(j) &&
+      (r.tentative(src(j).a) || r.tentative(src(j).b)))
+    when(active) {
+      assert(!(pub & wrote).orR && !(r.tentative & ~ready).orR)
+      for(j <- lanes) {
+        when(popLoads(j)) { assert(!r.reject(j)) }
+        when(wrong(j)) { assert(!pop.drop(j).reduce(_ || _)) }
+      }
+    }
+  }
   rat := ratNext
   dispatched := stackNext
   sq.address := (sq.address | union(setAddress)) & ~reserved
