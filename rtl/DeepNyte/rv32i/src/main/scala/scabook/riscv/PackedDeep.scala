@@ -12,11 +12,12 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         loadGap: Int = 5, continueStore: Boolean = false,
                         stores: Int = 8, pace: Boolean = false,
                         registerCut: Boolean = false, stageWrites: Boolean = false,
-                        localSelect: Boolean = false) {
+                        localSelect: Boolean = false, aheadRead: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
   require(!localSelect || (registerCut && stageWrites && pace && !pooled))
+  require(!aheadRead || (pace && registerCut && loadGap == 2 && !localSelect))
   val phys = entries + 32 + 16
   val tag = log2Ceil(phys)
   val index = log2Ceil(entries)
@@ -105,6 +106,13 @@ class PackedDeep(val c: PackedConfig) extends Module {
       Mux(hits.reduce(_ || _), Mux1H(hits, ports.map(_.data)), file)
     }.getOrElse(file)
   }
+  // Flight may grant a consumer while its producer is calculating
+  // an address. It must not execute until the read is locally validated.
+  val returns = if (c.aheadRead) Some(Wire(Vec(2, new WritePort))) else None
+  def operand(t: UInt): UInt = returns.map { ports =>
+    val hits = ports.map(w => w.valid && w.dest === t)
+    Mux(hits.reduce(_ || _), Mux1H(hits, ports.map(_.data)), read(t))
+  }.getOrElse(read(t))
   val writeReady = collection.mutable.ArrayBuffer.empty[UInt]
   def wake(t: UInt, fire: Bool): Unit =
     writeReady += Mux(fire, UIntToOH(t, c.phys), 0.U(c.phys.W))
@@ -374,8 +382,8 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val execution = lanes.map { i =>
     val e = ex(i)
     val op = Scalar.decode(e.fetch.pc, e.fetch.word, zmmul = true)
-    val a = read(e.a)
-    val b = read(e.b)
+    val a = operand(e.a)
+    val b = operand(e.b)
     val r = Scalar.execute(op, a, b, io.byteWindow, parallel = true)
     val mul = Module(new LaneMultiplier)
     mul.io.a := a
@@ -387,7 +395,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val nextPC = outcomes.map(r => Mux(r.taken, r.target, r.pc + 4.U))
   val misses = lanes.map { i =>
     val valid = if (c.registerCut) exValid(i) && !kill(pos(i)) else exValid(i)
-    valid && execution(i)._1.control && outcomes(i).cause === Cause.none &&
+    valid && !retry && execution(i)._1.control && outcomes(i).cause === Cause.none &&
       nextPC(i) =/= ex(i).fetch.next
   }
   val oldest = lanes.map(i => misses(i) && lanes.filter(_ != i).map(j =>
@@ -397,7 +405,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   redirect := (if (c.registerCut) RegNext(steerNow, false.B) else steerNow)
   cut := (if (c.registerCut) RegNext(selectedCut) else selectedCut)
   target := Mux1H(oldest, nextPC)
-  val accept = lanes.map(i => exValid(i) && !kill(pos(i)))
+  val accept = lanes.map(i => exValid(i) && !kill(pos(i)) && !retry)
   val complete = collection.mutable.ArrayBuffer.empty[UInt]
   val late = collection.mutable.ArrayBuffer.empty[UInt]
   val active = lanes.map(i => accept(i) && fields(i).andR)
@@ -438,9 +446,23 @@ class PackedDeep(val c: PackedConfig) extends Module {
     complete += oh(mk, mv)
     events.issuePc(i) := s.fetch.pc
   }
-  pending := ((pending & ~Mux(!allow, 0.U, finished)) & ~kill) | addMask
-  haveA := (haveA | Mux(!allow, 0.U, chosen & aReady)) & ~addMask
-  haveB := (haveB | Mux(!allow, 0.U, chosen & bReady)) & ~addMask
+  // Do not double-count an operand collected by a split store when
+  // an entire execute beat is cancelled. Restore just those grants,
+  // never a killed suffix or a completed older instruction.
+  val replay = if (c.aheadRead) {
+    val previous = RegNext(Mux(allow, chosen, 0.U(n.W)), 0.U(n.W))
+    Mux(retry, previous, 0.U(n.W))
+  } else 0.U(n.W)
+  pending := (((pending | replay) & ~Mux(!allow, 0.U, finished)) & ~kill) | addMask
+  def collect(old: UInt, source: UInt): UInt = {
+    val merged = old | Mux(allow, chosen & source, 0.U)
+    val next = if (c.aheadRead)
+      (merged & ~replay) | (RegNext(old, 0.U(n.W)) & replay)
+    else merged
+    next & ~addMask
+  }
+  haveA := collect(haveA, aReady)
+  haveB := collect(haveB, bReady)
 
   // Compact prefix retirement, even across bank 3 -> 0. The first
   // binding access has priority over private reads. Neither eligibility
@@ -572,15 +594,25 @@ class PackedDeep(val c: PackedConfig) extends Module {
     if (c.loadGap == 2) {
       val provisional = if (c.localSelect) valid else success
       forwarded += Mux(provisional, UIntToOH(t, c.phys), 0.U)
-      failed += valid && !success
+      returns.foreach { ports =>
+        ports(j).dest := t
+        ports(j).data := data
+        ports(j).valid := success
+      }
+      val consumed = lanes.map(i => exValid(i) && !kill(pos(i)) &&
+        ((fields(i)(0) && ex(i).a === t) || (fields(i)(1) && ex(i).b === t))).reduce(_ || _)
+      failed += valid && !success && (if (c.aheadRead) consumed else true.B)
     }
     write(dest, wordIn, v)
     wake(dest, v)
     late += oh(slot, v)
     complete += oh(slot, v) | oh(k, valid && !success)
   }
-  if (c.loadGap == 2) earlyWake := union(forwarded.toSeq)
-  if (c.localSelect && c.loadGap == 2) {
+  if (c.aheadRead) {
+    val nextLoad = lanes.map(i => Mux(loads(i), UIntToOH(ex(i).dst, c.phys), 0.U))
+    earlyWake := union(forwarded.toSeq ++ nextLoad)
+  } else if (c.loadGap == 2) earlyWake := union(forwarded.toSeq)
+  if ((c.localSelect || c.aheadRead) && c.loadGap == 2) {
     retry := failed.reduce(_ || _)
     assert(!retry || !bits(issue).orR)
   }
@@ -590,8 +622,15 @@ class PackedDeep(val c: PackedConfig) extends Module {
   dontTouch(twin_watchRamSecond)
   require(portNumber == 11)
   val marking = union(writeReady.toSeq)
-  ready := (ready | marking) & ~addTags
-  initialized := (initialized | marking) & ~addTags
+  val clear = if (c.aheadRead) {
+    // Only a one-clock ALU can already have announced a destination.
+    // Invalidate those provisional names before replaying their producers.
+    val revoke = lanes.map(i => Mux(retry && exValid(i) && ex(i).rd.orR,
+      UIntToOH(ex(i).dst, c.phys), 0.U))
+    addTags | union(revoke)
+  } else addTags
+  ready := (ready | marking) & ~clear
+  initialized := (initialized | marking) & ~clear
   done := (done | union(complete.toSeq)) & ~addMask & ~kill
   saved := (saved | union(late.toSeq)) & ~addMask & ~kill
 
