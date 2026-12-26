@@ -387,7 +387,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val ctr = table(p)(h)
     when(retires(i) && e.inst(6,0) === RiscvOpcodes.BRANCH) {
       history(p) := Cat(h(0), r.taken)
-      table(p)(h) := Mux(r.taken, Mux(ctr.andR, ctr, ctr + 1.U), Mux(ctr.orR, ctr, ctr - 1.U))
+      table(p)(h) := Mux(r.taken, Mux(ctr.andR, ctr, ctr + 1.U), Mux(ctr.orR, ctr - 1.U, ctr))
     }
   }
   dontTouch(rapid_watchRamAddr)
