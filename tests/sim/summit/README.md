@@ -70,6 +70,23 @@ coverage or certification is implied. ACT4 requires a corresponding
 machine description and Sail configuration. No separate differential
 testing framework is needed for this trace format.
 
+## Interrupt pending bits
+
+After building the protected hart, run from the repository root with
+an absolute output directory in `OUT`. The directed fixture raises UART
+source 10 in the supervisor PLIC context while interrupts are masked.
+
+```sh
+python3 -B tests/sim/summit/seip.py "$PWD/rtl/SummitNyte/rv64gc/build/protected/VSummitHart" "$OUT/seip"
+```
+
+For `mip`, the destination of a CSR read sees the software bit OR the
+external line. Only the software bit participates in the writeback of a
+set or clear. The test drops the UART line after updating STIP, verifies
+that SEIP drops with it, and checks explicit software assertion and
+clearing under zero and variable memory delay. See the
+[RISC-V machine interrupt rules](https://github.com/riscv/riscv-isa-manual/blob/main/src/priv/machine.adoc#L1277-L1293).
+
 ## Firmware and Linux
 
 See [the boot recipe](linux/README.md). The simulator includes a boot ROM,
