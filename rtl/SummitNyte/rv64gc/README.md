@@ -219,3 +219,11 @@ two supervisor intervals. The handler checks the older word, the saved
 PC and address and the younger word before it resumes. It then verifies
 the younger write and restores the broad grant. There are 206 matching
 retirements, three supervisor calls and exactly one store access fault.
+
+## Cumulative packed scheduling
+
+[Crest](CREST.md) carries the validated DeepNyte instruction-supply,
+rename, scheduling and recovery techniques into RV64GC. It has its own
+per-instruction scheduler. Use `crest4` and `crest8` for direct-memory
+scaling, and `crest-twin` for the separately measured, shared hierarchy.
+Use the existing `paired` preset for the older queue-head comparison.
