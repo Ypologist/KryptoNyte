@@ -79,6 +79,18 @@ def build(source, port, folder, key):
                                            revision=REV, expected=crc), indent=2)+'\n')
 
 
+def reference(folder, elf, events, hart, jobs):
+    """Forward the complete application and drain any post-HTIF park loop."""
+    spike = sp.Popen(['spike','-m256','--isa=rv64gc','--priv=msu','--log-commits',
+                      '--log=/dev/stdout',elf], stdout=sp.PIPE)
+    jobs.append(spike)
+    bound = sp.Popen([folder/'bound',str(events),hex(0x80000000+(hart<<24))],
+                     stdin=spike.stdout, stdout=sp.PIPE)
+    jobs.append(bound)
+    spike.stdout.close()
+    return bound.stdout
+
+
 def measure(sim, folder, key):
     image, _, count, begin, end = CASES[key]
     elf = folder/'code.elf'
@@ -88,23 +100,23 @@ def measure(sim, folder, key):
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         tmp = Path(tmp)
         run(tmp, 'c++', '-O2', '-std=c++17', HERE/'timer.cpp', '-o', 'timer')
+        run(tmp, 'c++', '-O2', '-std=c++17', HERE/'bound.cpp', '-o', 'bound')
         with (folder/'rtl.log').open('w') as log, (folder/'roi.txt').open('w') as roi:
             # Anonymous pipes bound memory and disk usage. The driver checks
             # Spike up to the first successful HTIF store, including setup.
             processes = []
             try:
-                spike = sp.Popen(['spike','-m256','--isa=rv64gc','--priv=msu','--log-commits',
-                                  '--log=/dev/stdout',elf], stdout=sp.PIPE)
-                processes.append(spike)
+                stream = reference(tmp,elf,count,0,processes)
                 dut = sp.Popen([sim,'--elf',elf,'--spike','/dev/stdin','--trace','/dev/stdout',
-                                '--cycles','120000000','--progress','500000'], stdin=spike.stdout, stdout=sp.PIPE, stderr=log)
+                                '--cycles','120000000','--progress','500000'], stdin=stream, stdout=sp.PIPE, stderr=log)
                 processes.append(dut)
-                spike.stdout.close()
+                stream.close()
                 meter = sp.Popen([tmp/'timer'], stdin=dut.stdout, stdout=roi)
                 processes.append(meter)
                 dut.stdout.close()
-                for process in (dut, meter, spike):
-                    require(process.wait(timeout=14400) == 0, str(process.args))
+                for process in reversed(processes):
+                    status = process.wait(timeout=21600)
+                    require(status == 0, f'{process.args} returned {status}')
             finally:
                 for process in processes:
                     if process.poll() is None:

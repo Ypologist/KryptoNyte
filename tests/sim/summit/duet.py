@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess as sp
 from elftools.elf.elffile import ELFFile
-from gu100 import CC, CASES, HERE, require, run, sha
+from gu100 import CC, CASES, HERE, reference, require, run, sha
 
 # Each address is public to both harts. The second executable is relocated
 # by 16 MiB and uses another stack. The benchmark translation units and
@@ -118,10 +118,10 @@ complete:
 def measure(sim,out,n,key):
     jobs = []
     try:
-        for i in range(n):
-            jobs.append(sp.Popen(['spike','-m256','--isa=rv64gc','--priv=msu','--log-commits',
-                '--log=/dev/stdout',out/f'job{i}/solo.elf'],stdout=sp.PIPE))
-        pipes = tuple(job.stdout.fileno() for job in jobs)
+        run(out, 'c++', '-O2', '-std=c++17', HERE/'bound.cpp', '-o', 'bound')
+        refs = [reference(out, out/f'job{i}/solo.elf', CASES[key][2], i, jobs)
+                for i in range(n)]
+        pipes = tuple(stream.fileno() for stream in refs)
         with (out/'rtl.log').open('w') as log, (out/'roi.txt').open('w') as roi:
             model = sp.Popen([sim,'--elf',out/'both.elf','--harts',str(n),'--cycles','140000000',
                               '--trace','/dev/stdout','--progress','500000'],stdout=sp.PIPE,stderr=log)
@@ -132,7 +132,8 @@ def measure(sim,out,n,key):
             for job in jobs[:-1]:
                 job.stdout.close()
             for job in reversed(jobs):
-                require(job.wait(timeout=21600)==0, str(job.args))
+                status = job.wait(timeout=21600)
+                require(status==0, f'{job.args} returned {status}')
     finally:
         for job in jobs:
             if job.poll() is None:
