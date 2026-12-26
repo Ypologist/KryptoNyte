@@ -30,11 +30,12 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   leadInteger: Boolean = false, splitPermission: Boolean = false,
                   resumeSuffix: Boolean = false, warmDirection: Boolean = false,
                   registerPreview: Boolean = false, splice: Boolean = false,
-                  serviceTurn: Boolean = false) {
+                  serviceTurn: Boolean = false, targetFetch: Boolean = false) {
   require(!splice || (registerPreview && turnover && splitPermission && !solo && (!resumeSuffix || serviceTurn)))
   // The cumulative checkpoint pipeline includes every Spark64 execution
   // path. Other checkpoint configurations retain their original contract.
   val rejoin = checkpoint && registerPreview
+  require(!targetFetch || (rejoin && splice && routes == 0 && !observeBlocks && !probeLoads))
   require(!serviceTurn || (rejoin && splice && resumeSuffix))
   require(!rejoin || (stagedCut && splitPermission && (!leadInteger || splice) && warmDirection))
   require(!warmDirection || localDirection)
@@ -523,7 +524,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   io.halted := halted
   io.trap := trap
   val pc = RegInit("h80000000".U(32.W))
-  io.fetchPc := pc
+  // Optional asynchronous instruction port. Decode can retarget the
+  // current read, including a return. Feed the *same* selected base to
+  // the address pins, counter rotation, PC tags and immediate carry sums.
+  val fetchBase = if (targetFetch) Wire(UInt(32.W)) else pc
+  io.fetchPc := fetchBase
   val head = RegInit(0.U(rowBits.W))
   val tail = RegInit(0.U(rowBits.W))
   val count = RegInit(0.U((rowBits + 1).W))
@@ -1228,9 +1233,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val target = Wire(lanesOf(UInt(32.W)))
   var sequential: Bool = true.B
   for (i <- lanes) {
-    val addr = pc + (4 * i).U
+    val addr = fetchBase + (4 * i).U
     // Predict from the registered packet. A predicted transfer discards
-    // one sequential fetch. Keep counters and the update point unchanged.
+    // one sequential fetch unless the port is retargeted. Keep counters and the update point unchanged.
     val inst = io.fetch(i).inst
     val jal = inst(6, 0) === RiscvOpcodes.JAL
     val branch = inst(6, 0) === RiscvOpcodes.BRANCH
@@ -1241,9 +1246,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       // Express the rotation as a balanced indexed read. Reducing
       // all 64 masked bits produced a serial OR chain in the mapper.
       val banks = VecInit((0 until directionSize/8).map { j =>
-        VecInit((0 until 8).map(k => counters((8*j + k + i) % directionSize)(1)))(pc(4, 2))
+        VecInit((0 until 8).map(k => counters((8*j + k + i) % directionSize)(1)))(fetchBase(4, 2))
       })
-      val prediction = banks(pc(directionHi, 5))
+      val prediction = banks(fetchBase(directionHi, 5))
       assert(prediction === counters(addr(directionHi, 2))(1))
       prediction
     } else counters(addr(7, 2))(1)
@@ -1256,8 +1261,8 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       // IF forms four partial sums. Decode resolves their byte carries
       // and selects the predicted target without a second 32-bit add.
       val bias = (4 * i).U(32.W)
-      val left = pc ^ displacement ^ bias
-      val right = (((pc & displacement) | ((pc | displacement) & bias)) << 1)(31, 0)
+      val left = fetchBase ^ displacement ^ bias
+      val right = (((fetchBase & displacement) | ((fetchBase | displacement) & bias)) << 1)(31, 0)
       val pieces = Wire(Vec(4, UInt(8.W)))
       var carry: Bool = false.B
       for (k <- 0 until 4) {
@@ -1369,7 +1374,14 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // successor. Only the authoritative packet prediction can admit B.
   val following = WireDefault(false.B)
   val retried = WireDefault(false.B)
-  def decodeNext = Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
+  if (targetFetch) {
+    fetchBase := Mux(sequential, pc, Mux1H(predict, target))
+    when(sampleFetch && !sequential) {
+      assert(PopCount(predict) === 1.U && !parked)
+    }
+  }
+  def decodeNext = if (targetFetch) fetchBase + (4 * width).U
+    else Mux(sequential, pc + (4 * width).U, Mux1H(predict, target))
   val fetchNext = WireDefault(0.U(32.W))
   val keepFetch = WireDefault(false.B)
   if (routes > 0) {
@@ -1429,7 +1441,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       pc := (if (blockStudy) fetchNext else decodeNext)
     }
     if (drain) {
-      fMask := Fill(width, link.map(_.fetchGrant).getOrElse(if (blockStudy) keepFetch else sequential))
+      fMask := Fill(width, link.map(_.fetchGrant).getOrElse(if (blockStudy) keepFetch else if (targetFetch) true.B else sequential))
       dMask := fMask & fetchMask.asUInt
     } else {
       fMask := fetchMask.asUInt
