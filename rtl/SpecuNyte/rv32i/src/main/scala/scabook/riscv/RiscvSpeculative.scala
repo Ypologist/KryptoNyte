@@ -29,8 +29,10 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   predictLoad: Boolean = false, localDirection: Boolean = false,
                   leadInteger: Boolean = false, splitPermission: Boolean = false,
                   resumeSuffix: Boolean = false, warmDirection: Boolean = false,
-                  registerPreview: Boolean = false, splice: Boolean = false) {
-  require(!splice || (registerPreview && turnover && splitPermission && !solo && !resumeSuffix))
+                  registerPreview: Boolean = false, splice: Boolean = false,
+                  serviceTurn: Boolean = false) {
+  require(!serviceTurn || (rejoin && splice && resumeSuffix))
+  require(!splice || (registerPreview && turnover && splitPermission && !solo && (!resumeSuffix || serviceTurn)))
   // The cumulative checkpoint pipeline includes every Spark64 execution
   // path. Other checkpoint configurations retain their original contract.
   val rejoin = checkpoint && registerPreview
@@ -555,7 +557,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // Only a nonempty, completed row with no terminal can promise a
   // pop. No late memory response or cleanup feeds the read address.
   val promised = if (turnover || solo) RegInit(false.B) else false.B
-  val lookAhead = if (turnover || solo) promised else pop
+  // When the terminal owns the last live slot, a *successful* ordered
+  // handshake may select the successor for the next snapshot. This is
+  // not a registered promise: neither dispatch credit nor another store
+  // is granted on that assumption. A denied or faulting beat stays put.
+  val servicePop = if (serviceTurn) Some(Wire(Bool())) else None
+  val lookAhead = if (serviceTurn) promised || servicePop.get
+    else if (turnover || solo) promised else pop
   // The next read address follows a registered promise. A second
   // promise is legal only if the entire following row can also leave.
   val popTwo = if (splice) RegInit(false.B) else false.B
@@ -698,7 +706,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   val sampleKeep = if (checkpoint) Some(Wire(lanesOf(Bool()))) else None
   val repaired = if (checkpoint) Some(RegInit(VecInit(lanes.map(_ => 0.U(rows.W))))) else None
   val active = if (drain) {
-    val discard = if (turnover || solo) RegNext((pop && !promised) || cleanup, true.B)
+    val discard = if (turnover || solo) RegNext((pop && !lookAhead) || cleanup, true.B)
                   else if (stream || solo) cleanup || RegNext(cleanup, true.B)
                   else RegNext(pop || cleanup, true.B)
     val sampledRow = if (stream || solo) Some(RegNext(sampleRow)) else None
@@ -902,6 +910,13 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       }
     }
   } else pop := count =/= 0.U && prefix
+  servicePop.foreach { advanceOnAck =>
+    advanceOnAck := pop && request.asUInt.orR
+    when(advanceOnAck) {
+      assert(!promised && !cleanup && !fault.asUInt.orR)
+      assert((request.asUInt & accept.asUInt).orR && !joined.get.orR)
+    }
+  }
   consumedTerminal.foreach { skip =>
     for (i <- lanes) {
       skip(i) := !lookAhead && !pop && request(i) && accept(i)
