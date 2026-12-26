@@ -31,6 +31,8 @@ class Turn64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, 
 
 class Span64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true))
 
+class Cove64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, striped = true, parallelRank = true))
+
 class Bay64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, striped = true))
 
 class Arc64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true))

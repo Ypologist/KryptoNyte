@@ -15,11 +15,12 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         localSelect: Boolean = false, aheadRead: Boolean = false,
                         pattern: Boolean = false, refillDispatch: Boolean = false,
                         linkLogic: Boolean = false, registeredRead: Boolean = false,
-                        striped: Boolean = false) {
+                        striped: Boolean = false, parallelRank: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
   require(!localSelect || (registerCut && stageWrites && pace && !pooled))
+  require(!parallelRank || striped)
   require(!striped || (registeredRead && linkLogic && entries == 64))
   require(!registeredRead || (aheadRead && stageWrites))
   require(!linkLogic || (aheadRead && pooled))
@@ -355,8 +356,14 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val poison = WireDefault(0.U(c.phys.W))
   val retry = WireDefault(false.B)
   val available = ready | earlyWake
-  val aReady = bits(slots.map(i => available(entries(i).a)))
-  val bReady = bits(slots.map(i => available(entries(i).b)))
+  // Compare two request and two response tags at each resident source.
+  // This avoids routing the provisional offers through a global ready RAM.
+  val hints = if (c.parallelRank) Some(Wire(Vec(4, Valid(tag())))) else None
+  def sourceReady(t: UInt) = hints.map { hs =>
+    ready(t) || hs.map(h => h.valid && h.bits === t).reduce(_ || _)
+  }.getOrElse(available(t))
+  val aReady = bits(slots.map(i => sourceReady(entries(i).a)))
+  val bReady = bits(slots.map(i => sourceReady(entries(i).b)))
   val storeMask = bits(slots.map(i => entries(i).store))
   val candidates = pending & ((aReady & bReady) |
     (storeMask & ((aReady & ~haveA) | (bReady & ~haveB))))
@@ -384,7 +391,9 @@ class PackedDeep(val c: PackedConfig) extends Module {
       joined.unzip
     }
   }
-  val upper = ~(UIntToOH(head, n) - 1.U)
+  val upper = if (c.parallelRank) bits(slots.map(i => head <= i.U))
+    else ~(UIntToOH(head, n) - 1.U)
+  val localWinners = if (c.parallelRank) Some(Wire(mask())) else None
   // One independent local priority encoder per quarter of the window.
   // Compare only the four winners. A bank cannot supply a second normal
   // candidate even if another bank is empty. Lane zero still receives
@@ -397,13 +406,42 @@ class PackedDeep(val c: PackedConfig) extends Module {
       val take = Mux(high.orR, PriorityEncoderOH(high), PriorityEncoderOH(hits))
       bits(slots.map(j => if (bank.contains(j)) take(j/4) else false.B))
     }
-    // Distinct positions have distinct circular ages. The four by four
-    // comparisons run in parallel, without a full-window sorting tree.
-    val ages = wins.map(w => age(OHToUInt(w)))
-    val present = wins.map(_.orR)
-    val places = lanes.map(i => PopCount(lanes.filter(_ != i).map(j =>
-      present(j) && ages(j) < ages(i))))
-    lanes.map(r => union(lanes.map(i => Mux(places(i) === r.U, wins(i), 0.U(n.W)))))
+    if (c.parallelRank) {
+      // A bank beats slot k iff it has ANY eligible slot before k.
+      // Rank and load quota need not wait for encoded winner ages.
+      // Use constant slices on each side of the circular boundary.
+      val halves = banks.map { bank =>
+        val hi = bits(slots.map(j => if (bank.contains(j)) candidates(j) && upper(j) else false.B))
+        val lo = bits(slots.map(j => if (bank.contains(j)) candidates(j) && !upper(j) else false.B))
+        (hi, lo)
+      }
+      val winners = union(wins)
+      localWinners.get := winners
+      val loads = bits(slots.map(j => entries(j).inst(6,0) === RiscvOpcodes.LOAD))
+      val loadBank = bits(wins.map(w => (w & loads).orR))
+      val older = slots.map { k =>
+        def prefix(x: UInt) = if (k == 0) false.B else x(k-1,0).orR
+        bits(lanes.map { i =>
+          val (hi, lo) = halves(i)
+          if (k % 4 == i) false.B
+          else Mux(upper(k), prefix(hi), hi.orR || prefix(lo))
+        })
+      }
+      val place = older.map(PopCount(_))
+      val allowLoad = older.map(m => PopCount(m & loadBank) < 2.U)
+      lanes.map(r => bits(slots.map { k =>
+        val accept = if (r < 2) true.B else !loads(k) || allowLoad(k)
+        winners(k) && place(k) === r.U && accept
+      }))
+    } else {
+      // Distinct positions have distinct circular ages. The four by four
+      // comparisons run in parallel, without a full-window sorting tree.
+      val ages = wins.map(w => age(OHToUInt(w)))
+      val present = wins.map(_.orR)
+      val places = lanes.map(i => PopCount(lanes.filter(_ != i).map(j =>
+        present(j) && ages(j) < ages(i))))
+      lanes.map(r => union(lanes.map(i => Mux(places(i) === r.U, wins(i), 0.U(n.W)))))
+    }
   } else if (c.pooled) {
     val bottom = UIntToOH(head, n) - 1.U
     rank(Cat(candidates & bottom, candidates & ~bottom))._1.map(g =>
@@ -419,7 +457,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   }
   // An excess read deliberately remains ready in the issue window. Do
   // not turn it into an ordered operation just because two ports are busy.
-  val scheduled = if (!c.pace) proposed else if (c.pooled) {
+  val scheduled = if (!c.pace || c.parallelRank) proposed else if (c.pooled) {
     val isLoad = bits(slots.map(j => entries(j).inst(6,0) === RiscvOpcodes.LOAD))
     val requesting = proposed.map(g => (g & isLoad).orR)
     lanes.map(i => if (i < 2) proposed(i) else
@@ -500,8 +538,8 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val ex = selected.map(x => RegNext(x))
   val pos = selection.map(k => RegNext(k))
   val exValid = issue.map(g => RegNext(g, false.B))
-  val fields = if (c.localSelect) capture.map(g =>
-    RegNext(Cat((g & bReady).orR, (g & aReady).orR)))
+  val fields = if (c.localSelect || c.parallelRank) capture.map(g =>
+    RegNext(Cat((g & bReady).orR, (g & linkedA).orR)))
     else selection.map(k => RegNext(Cat(bReady(k), linkedA(k))))
   val fromZero = if (c.linkLogic) Some(Wire(word())) else None
   val useZero = if (c.linkLogic) RegNext(allow && companion.orR, false.B) else false.B
@@ -518,11 +556,14 @@ class PackedDeep(val c: PackedConfig) extends Module {
   // Derive the integer wake directly from the granted resident entries.
   // This removes the selected-name gather followed by a binary decoder.
   if (c.striped) {
+    // Only loads can lose a grant to the port quota. No load receives
+    // this fast integer wake, so start it before rank and quota resolve.
+    val wakeMask = localWinners.map(_ | companion).getOrElse(chosen)
     val bySlot = slots.map { j =>
       val e = entries(j)
       val fast = e.rd.orR && !ScalarProduct.accepts(e.inst) &&
         e.inst(6,0) =/= RiscvOpcodes.LOAD
-      Mux(chosen(j) && fast, UIntToOH(e.dst, c.phys), 0.U(c.phys.W))
+      Mux(wakeMask(j) && fast, UIntToOH(e.dst, c.phys), 0.U(c.phys.W))
     }
     writeReady += Mux(allow, union(bySlot), 0.U(c.phys.W))
   }
@@ -758,6 +799,12 @@ class PackedDeep(val c: PackedConfig) extends Module {
     }
     if (c.loadGap == 2) {
       if (c.registeredRead) forwarded += Mux(valid, UIntToOH(t, c.phys), 0.U)
+      hints.foreach { hs =>
+        hs(j).valid := valid
+        hs(j).bits := t
+        hs(j+2).valid := hit
+        hs(j+2).bits := tag
+      }
       val provisional = if (c.localSelect) response else hit
       forwarded += Mux(provisional, UIntToOH(tag, c.phys), 0.U)
       returns.foreach { ports =>
