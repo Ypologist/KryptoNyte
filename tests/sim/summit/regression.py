@@ -93,10 +93,16 @@ if __name__ == "__main__":
     parser.add_argument("--sim", type=Path, default=PROJECT / "build/hart/VSummitHart")
     parser.add_argument("--out", type=Path, default=PROJECT / "build/gate")
     parser.add_argument("--act", type=Path, help="directory of paired .elf and .signature files")
+    parser.add_argument("--pmp", action="store_true",
+                        help="use guard.py's explicit supervisor grant and protection checks")
     parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     directed(args, "rv64_directed")
-    directed(args, "sv39")
+    if args.pmp:
+        import sys
+        run(sys.executable, Path(__file__).with_name("guard.py"), args.out / "guard", args.sim)
+    else:
+        directed(args, "sv39")
     if args.act:
         signatures(args)

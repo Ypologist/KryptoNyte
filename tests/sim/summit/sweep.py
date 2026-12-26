@@ -13,6 +13,7 @@ p.add_argument('src', type=Path)
 p.add_argument('out', type=Path)
 p.add_argument('-j', type=int, default=3)
 p.add_argument('--limit', type=int, default=2000000)
+p.add_argument('--timeout', type=int, default=90, help='per-case wall time in seconds, independent of the cycle limit')
 p.add_argument('--resume', action='store_true')
 opt = p.parse_args()
 
@@ -46,7 +47,7 @@ def gate(arg):
         with log.open('w') as fd:
             rc = run([opt.sim, '--elf', elf,
                       '--cycles', str(opt.limit), '--wait', str(delay), '--signature', out],
-                     timeout=90, stdout=fd, stderr=fd)
+                     timeout=opt.timeout, stdout=fd, stderr=fd)
         if rc.returncode:
             return path, delay, 'SIM'
         if out.read_bytes() != ref.read_bytes():

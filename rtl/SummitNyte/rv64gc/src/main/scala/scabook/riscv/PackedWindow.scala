@@ -1,0 +1,611 @@
+// Licensed under the Solderpad Hardware License v 2.1
+package scabook.riscv
+
+import chisel3._
+import chisel3.util._
+
+class Names(t: Int, q: Int) extends Bundle {
+  val a = UInt(t.W)
+  val b = UInt(t.W)
+  val c = UInt(t.W)
+  val dst = UInt(t.W)
+  val old = UInt(t.W)
+  val ticket = UInt(q.W)
+}
+class StoreWord extends Bundle {
+  val address = UInt(64.W)
+  val data = UInt(64.W)
+  val size = UInt(2.W)
+}
+
+// A ticket covers exactly the older unretired stores. Unknown older addresses
+// block a load. A subword can use a wider store. For a partially covered load
+// wait for the overlap to drain instead of guessing the missing bytes.
+class StoreFile(depth: Int, base: UInt) {
+  val bits = log2Ceil(depth)
+  val cells = Reg(Vec(depth,new StoreWord))
+  val address = RegInit(0.U(depth.W))
+  val data = RegInit(0.U(depth.W))
+  def low(ticket: UInt) = ticket(bits-1,0)
+  def bytes(size: UInt) = VecInit(1.U,3.U,15.U,255.U)(size)
+  def mask(a: UInt, size: UInt) = (bytes(size) << a(2,0))(7,0)
+  def check(ticket: UInt, addr: UInt, size: UInt): (Bool,Bool,UInt) = {
+    val count = ticket - base
+    val need = mask(addr,size)
+    val compare = cells.zipWithIndex.map { case (s,i) =>
+      val older = (i.U(bits.W)-low(base)) < count
+      val clash = s.address(63,3) === addr(63,3) && (mask(s.address,s.size) & need).orR
+      (older && !address(i),older && address(i) && clash)
+    }
+    val unknown = compare.map(_._1).reduce(_ || _)
+    val matchSet = VecInit(compare.map(_._2)).asUInt
+    val wrapped = matchSet & (UIntToOH(low(base),depth)-1.U)
+    val latest = Mux(wrapped.orR,wrapped,matchSet)
+    val k = ~PriorityEncoder(Reverse(latest))
+    val s = cells(k)
+    val covered = (mask(s.address,s.size) & need) === need
+    val forward = matchSet.orR && covered && data(k)
+    val shifted = s.data >> Cat(addr(2,0)-s.address(2,0),0.U(3.W))
+    (!unknown && (!matchSet.orR || forward),forward,shifted)
+  }
+}
+
+// Span/Knot-style per-instruction allocation and recovery. Decode and
+// retirement may cross any number of predicted fall-through boundaries.
+// The precise hart is the sole owner of architecturally visible state.
+class PackedWindow(p: Summit) extends Module {
+  val io = IO(new WindowIO(p))
+  val cfg = p.packing.get
+  val ways = p.threads
+  val w = p.width.dispatch / ways
+  val n = p.perHart
+  val slots = 0 until n
+  val lanes = 0 until w
+  val regs = p.prf / ways
+  val rb = log2Ceil(n)
+  val tb = log2Ceil(regs)
+  val depth = cfg.stores
+  val qb = log2Ceil(depth)+1
+  val maxLoads = p.lsq / ways - depth
+  val limit = Seq(p.width.decode,p.width.rename,p.width.dispatch).min / ways
+  val iw = p.width.issue / ways
+  val cw = p.width.retire / ways
+  val dividers = p.pipes.complex / ways
+  val mul = cfg.products / ways
+  require(dividers > 0 && mul >= dividers)
+  val nfp = p.pipes.floating / ways
+  val nb = p.pipes.branch / ways
+  val nl = p.pipes.loads / ways
+  val ns = p.pipes.stores.min(p.pipes.addresses) / ways
+  require((w==4 || w==8) && n>=2*w && regs==n+64 && p.fastFp && p.protectedMemory)
+  require(Seq(limit,iw,cw,nl,mul,nb,ns,nfp).forall(i => i>0 && i<=w))
+  require(iw <= (p.pipes.simple+p.pipes.complex)/ways && maxLoads>=w && depth>=w)
+  require(p.iq / ways >= n && p.checkpoints / ways >= n)
+  val h = io.h
+  val active = RegInit(false.B)
+  val precise = RegInit(false.B)
+  val start = h.offer && !active && !precise && io.enable
+  val abort = active && (h.interrupt || !io.enable)
+  val run = active && !abort
+  val front = Module(new PackedSupply(p,w)).io
+  front.fs := h.fs
+  front.frm := h.frm
+  io.fetch <> front.fetch
+  io.extra.foreach(_ <> front.extra.get)
+
+  def bits(s: Seq[Bool]) = VecInit(s).asUInt
+  def union(s: Seq[UInt]) = s.reduce(_ | _)
+  def any(s: Seq[Bool]) = s.foldLeft(false.B)(_ || _)
+  def count(s: Seq[Bool]): UInt = if(s.isEmpty) 0.U else PopCount(s)
+  def one(v: Bool, idx: UInt, size: Int = n) = Mux(v,UIntToOH(idx,size),0.U(size.W))
+  def plus(a: UInt,b: UInt) = Ring.add(a,b,n)
+  def name(d: Decoded) = Cat(d.floating,d.rd)
+  val head = RegInit(0.U(rb.W))
+  val tail = RegInit(0.U(rb.W))
+  val used = RegInit(0.U(log2Ceil(n+1).W))
+  val pending = RegInit(0.U(n.W))
+  val done = RegInit(0.U(n.W))
+  val waiting = RegInit(0.U(n.W)) // M/F grants awaiting writeback
+  val names = Reg(Vec(n,new Names(tb,qb)))
+  val inst = Mem(n,new Decoded)
+  val next = Mem(n,UInt(64.W))
+  val flags = Mem(n,UInt(5.W))
+  val bad = RegInit(0.U(n.W))
+  val classes = Reg(Vec(n,UInt(6.W)))
+  val maps = Mem(n,Vec(64,UInt(tb.W)))
+  val stacks = Mem(n,new Links)
+  val committed = RegInit(0.U.asTypeOf(new Links))
+  val dispatched = Reg(new Links)
+  val free = Reg(Vec(n,UInt(tb.W)))
+  val rat = Reg(Vec(64,UInt(tb.W)))
+  val value = Mem(regs,UInt(64.W))
+  val written = RegInit(0.U(regs.W))
+  val ready = RegInit(0.U(regs.W))
+  val first64 = ((BigInt(1)<<64)-1).U(regs.W)
+  val sqBase = RegInit(0.U(qb.W))
+  val sqTail = RegInit(0.U(qb.W))
+  val sq = new StoreFile(depth,sqBase)
+  val ahead = Wire(Bool())
+  val cut = Wire(UInt(rb.W))
+  val target = Wire(UInt(64.W))
+  val stop = Wire(Bool())
+  val resetWindow = start || stop
+  val flush = resetWindow || ahead
+  val busy = used.orR
+  def operand(a: UInt) = Mux(written(a),value(a),Mux(a(5),h.f(a(4,0)),h.x(a(4,0))))
+  def distance(i: UInt) = Ring.distance(head,i,n)
+  def older(a: UInt,b: UInt) = (a < head) === (b < head) && a < b || (a >= head && b < head)
+  val afterHead = ~((UIntToOH(head,n))-1.U)
+  def oldest(mask: UInt): UInt = {
+    val high = mask & afterHead
+    PriorityEncoderOH(Mux(high.orR,high,mask))
+  }
+  // The host may place a device register inside the RAM aperture.
+  // Serialize every access to that doubleword on the precise path.
+  def legal(a: UInt, size: UInt) = a(63,28) === 8.U && a(63,3) =/= io.deviceWord.get &&
+    !(a(2,0) & VecInit(0.U,1.U,3.U,7.U)(size)).orR
+  def extend(raw: UInt, f: UInt): UInt = MuxLookup(f,raw)(Seq(
+    0.U -> X.sx(raw(7,0)), 1.U -> X.sx(raw(15,0)), 2.U -> X.word(raw),
+    4.U -> raw(7,0), 5.U -> raw(15,0), 6.U -> raw(31,0)))
+  val live = bits(slots.map(i => distance(i.U(rb.W)) < used))
+  val load = bits(classes.map(_(0)))
+  val store = bits(classes.map(_(1)))
+  val branch = bits(classes.map(_(2)))
+  val complex = bits(classes.map(_(3)))
+  val fp = bits(classes.map(_(4)))
+  val divide = bits(classes.map(_(5)))
+  val m = Seq.fill(dividers)(Module(new ComplexPipe(rb)).io)
+  val extraM = Seq.fill(mul-dividers)(Module(new ProductLane(rb)).io)
+  val f = Seq.fill(nfp)(Module(new FmaPipe(rb)).io)
+
+  // Retire a contiguous prefix. A faulting access, including a failed
+  // speculative read, returns to the precise decoder at its original PC.
+  val at = lanes.map(j => plus(head,j.U))
+  val d = at.map(inst(_))
+  val before = at.map(names(_))
+  val pop = Wire(Vec(w,Bool()))
+  val replay = Wire(Vec(w,Bool()))
+  val bind = Wire(Vec(w,Bool()))
+  val wb = before.map(r => sq.cells(sq.low(r.ticket)))
+  val popStores = lanes.map(j => pop(j) && d(j).store)
+  val popLoads = lanes.map(j => pop(j) && d(j).load)
+  def bank(addr: UInt) = addr(log2Ceil(p.l1d.banks)+2,3)
+  val ordered = cfg.shared.B
+  val savedAddress = Mem(n,UInt(64.W))
+  val binding = lanes.map(j => d(j).store || (ordered && d(j).load))
+  val addresses = lanes.map(j => Mux(d(j).store,wb(j).address,savedAddress(at(j))))
+  var prefix = run
+  var resume = h.pc
+  var stack = committed
+  for(j <- lanes) {
+    val b = d(j)
+    val k = at(j)
+    val port = io.data(j)
+    val doneHere = j.U < used && done(k) && (j < cw).B
+    val isStore = b.store
+    val ok = prefix && doneHere
+    val safe = !bad(k)
+    val conflict = any((0 until j).map(i => bind(i) &&
+      (bank(addresses(i)) === bank(addresses(j)) || (d(i).store && b.load))))
+    val room = !conflict && Mux(isStore,count(popStores.take(j)) < ns.U,count(popLoads.take(j)) < nl.U)
+    bind(j) := ok && binding(j) && safe && room
+    val access = bind(j) && port.ready
+    val failed = !safe || (access && port.error)
+    val raw = value(before(j).dst)
+    val mismatch = ordered && b.load && access && extend(port.read,b.func) =/= raw
+    pop(j) := ok && !failed && !mismatch && (!binding(j) || access)
+    replay(j) := ok && (failed || mismatch)
+    prefix = pop(j)
+    val c = h.commit(j)
+    c.valid := pop(j)
+    c.rd := b.rd
+    c.fp := b.floating
+    c.pc := b.pc
+    c.insn := b.raw
+    c.mode := h.mode
+    c.data := Mux(name(b).orR,raw,0.U)
+    c.flags := Mux(b.floating,flags(k),0.U)
+    val pc = next(k)
+    val train = front.train(j)
+    train.valid := pop(j) && b.control && b.op =/= 111.U
+    train.bits.pc := b.pc
+    train.bits.next := pc
+    train.bits.taken := pc =/= X.next(b.pc,b.raw)
+    train.bits.jalr := b.op === 103.U
+    when(pop(j)) {
+      assert(b.pc === resume)
+      free(k) := before(j).old
+    }
+    resume = Mux(pop(j),pc,resume)
+    stack = Links.step(stack,b,pop(j))
+  }
+  committed := stack
+  val consumed = PopCount(pop)
+  h.resume := resume
+  h.hold := active || start
+  stop := abort || replay.asUInt.orR || (run && front.empty && !busy)
+  when(stop && !abort) { precise := true.B }
+  when(!io.enable || !h.offer || h.interrupt) { precise := false.B }
+  when(start) { active := true.B }
+  when(stop) { active := false.B }
+
+  // One pool, oldest eligible first. Stores can present address and data
+  // separately. M and FP pipes are assigned by grant rank, not ROB index.
+  val aReady = bits(names.map(x => ready(x.a)))
+  val bReady = bits(names.map(x => ready(x.b)))
+  val cReady = bits(names.map(x => ready(x.c)))
+  val hasA = bits(names.map(x => sq.address(sq.low(x.ticket))))
+  val hasB = bits(names.map(x => sq.data(sq.low(x.ticket))))
+  val normal = aReady & bReady & cReady & ~store
+  val pieces = store & ((aReady & ~hasA) | (bReady & ~hasB))
+  val candidates = pending & (normal | pieces)
+  val freeDiv = bits(m.map(x => !x.dividing))
+  val divCount = PopCount(freeDiv)
+  val selected = Wire(Vec(w,UInt(n.W)))
+  val linked = Wire(Vec(w,Bool()))
+  val issue = Wire(Vec(w,Bool()))
+  val idx = selected.map(OHToUInt(_))
+  val req = idx.map(inst(_))
+  val src = idx.map(names(_))
+  val mulOps = lanes.map(j => (selected(j) & complex).orR)
+  val divOps = lanes.map(j => (selected(j) & divide).orR)
+  val fpOps = lanes.map(j => (selected(j) & fp).orR)
+  val brOps = lanes.map(j => (selected(j) & branch).orR)
+  val ldOps = lanes.map(j => (selected(j) & load).orR)
+  val stOps = lanes.map(j => (selected(j) & store).orR)
+  val half = iw/2
+  val bypass = Wire(UInt(n.W))
+  val sources = (0 until half).map(j => selected(j).orR &&
+    !(mulOps(j) || fpOps(j) || ldOps(j) || stOps(j)) && name(req(j)).orR)
+  def linkedTo(t: UInt): Bool = any((0 until half).map(j => sources(j) && t === src(j).dst))
+  if(cfg.chain) {
+    bypass := pending & ~(store | complex | fp | normal) & bits(slots.map { r =>
+      (aReady(r) || linkedTo(names(r).a)) && (bReady(r) || linkedTo(names(r).b))
+    })
+  } else bypass := 0.U
+  var remaining = pending
+  for(j <- lanes) {
+    def open(group: Seq[Bool], cap: Int) = if (j<cap) true.B else count(group.take(j)) < cap.U
+    val ports = Seq((load,open(ldOps,nl)),(store,open(stOps,ns)),(branch,open(brOps,nb)),
+      (complex,open(mulOps,mul)),(fp,open(fpOps,nfp)),(divide,count(divOps.take(j)) < divCount))
+    val blocked = union(ports.map { case (mask,ok) => Mux(ok,0.U(n.W),mask) })
+    val ordinary = remaining & candidates & ~blocked
+    val extra = if(j>=half && cfg.chain) remaining & bypass & ~blocked else 0.U(n.W)
+    val grant = oldest(Mux(ordinary.orR,ordinary,extra))
+    selected(j) := Mux(run && (j<iw).B,grant,0.U)
+    linked(j) := !ordinary.orR && selected(j).orR
+    issue(j) := selected(j).orR
+    remaining = remaining & ~selected(j)
+  }
+  val alu = lanes.map(_ => Module(new IntegerLane).io)
+  def read(j: Int,t: UInt): UInt = {
+    val v = operand(t)
+    if(j < half || !cfg.chain) v else {
+      val hits = (0 until half).map(k => sources(k) && src(k).dst === t)
+      Mux(linked(j) && any(hits),Mux1H(hits,alu.take(half).map(_.value)),v)
+    }
+  }
+  val left = lanes.map(j => read(j,src(j).a))
+  val right = lanes.map(j => read(j,src(j).b))
+  val addr = lanes.map(j => left(j)+Mux(req(j).store,X.immS(req(j).inst),X.immI(req(j).inst)))
+  val miss = Wire(Vec(w,Bool()))
+  val actual = Wire(Vec(w,UInt(64.W)))
+  for(j <- lanes) {
+    val a = alu(j)
+    val op = req(j)
+    a.i := op.inst
+    a.a := left(j)
+    a.b := right(j)
+    a.pc := op.pc
+    a.fall := X.next(op.pc,op.raw)
+    actual(j) := Mux(op.control,a.target,a.fall)
+    miss(j) := brOps(j) && actual(j) =/= op.prediction
+    when(issue(j)) { next(idx(j)) := actual(j) }
+  }
+  val rejected = union(lanes.map(j => Mux(miss(j),selected(j),0.U)))
+  val redirect = oldest(rejected)
+  cut := OHToUInt(redirect)
+  target := Mux1H(lanes.map(j => (redirect & selected(j)).orR),actual)
+  ahead := rejected.orR && !stop
+  val squashed = bits(slots.map(i => ahead && older(cut,i.U(rb.W))))
+  val keep = lanes.map(j => issue(j) && !stop && !(selected(j) & squashed).orR)
+
+  // The same ports carry committed writes and side-effect-free probes.
+  // Reserve the complete retirement prefix before assigning spare ports.
+  // No combinational dependence on a memory response in preview/arbitration.
+  val reserve = lanes.map(j => run && j.U < used && (j < cw).B && binding(j) &&
+    (0 to j).map(i => done(at(i)) && !bad(at(i))).reduce(_ && _))
+  val portMask = bits(reserve)
+  val aliases = lanes.map(j => sq.check(src(j).ticket,addr(j),req(j).func(1,0)))
+  val legalMem = lanes.map(j => legal(addr(j),req(j).func(1,0)))
+  val probe = Wire(Vec(w,UInt(w.W)))
+  val conflict = Wire(Vec(w,Bool()))
+  val transfer = Wire(Vec(w,Bool()))
+  val error = Wire(Vec(w,Bool()))
+  val raw = Wire(Vec(w,UInt(64.W)))
+  val forwarded = Wire(Vec(w,Bool()))
+  // In a shared address space every load must validate at the head,
+  // including forwarded ones. These rereads consume actual read ports.
+  val reservedReads = count(lanes.map(j => reserve(j) && d(j).load))
+  var ports = ~portMask
+  for(j <- lanes) {
+    val op = req(j)
+    val (ok,forward,data) = aliases(j)
+    val hit = ldOps(j) && legalMem(j) && ok
+    val collisions = (0 until j).map(i => probe(i).orR && bank(addr(i)) === bank(addr(j)))
+    val writer = any(lanes.map(k => reserve(k) && bank(addresses(k)) === bank(addr(j))))
+    conflict(j) := hit && !forward && (writer || count(collisions) >= p.l1d.ports.U || !ports.orR)
+    val budget = if(cfg.shared)
+      (reservedReads +& count((0 until j).map(i => probe(i).orR))) < nl.U else true.B
+    probe(j) := Mux(hit && !forward && !conflict(j) && budget,PriorityEncoderOH(ports),0.U)
+    ports = ports & ~probe(j)
+    val grant = (probe(j) & bits(io.data.map(_.ready))).orR
+    val failure = (probe(j) & bits(io.data.map(_.error))).orR
+    transfer(j) := hit && (forward || grant)
+    forwarded(j) := hit && forward
+    error(j) := (ldOps(j) && (!legalMem(j) || (grant && failure))) || (stOps(j) && aReady(idx(j)) && !legalMem(j))
+    raw(j) := Mux(forward,data,Mux1H(probe(j).asBools,io.data.map(_.read)))
+  }
+  val usedPorts = union(probe)
+  for(j <- lanes) {
+    val port = io.data(j)
+    val early = usedPorts(j)
+    val choice = probe.map(_(j))
+    val request = io.preview(j)
+    request.valid := reserve(j) || early
+    request.addr := Mux(early,Mux1H(choice,addr),addresses(j))
+    request.store := reserve(j) && d(j).store
+    request.size := Mux(early,Mux1H(choice,req.map(_.func(1,0))),d(j).func(1,0))
+    request.data := wb(j).data
+    port.valid := bind(j) || early
+    port.address := request.addr
+    port.write := bind(j) && d(j).store
+    port.size := request.size
+    port.data := request.data
+    when(port.valid) {
+      assert(request.valid && legal(port.address,port.size))
+      assert(!(early && (bind(j) || port.write)))
+    }
+  }
+  val setAddress = Wire(Vec(w,UInt(depth.W)))
+  val setData = Wire(Vec(w,UInt(depth.W)))
+  val complete = Wire(Vec(w,Bool()))
+  val writes = collection.mutable.ArrayBuffer.empty[UInt]
+  val updates = collection.mutable.ArrayBuffer.empty[UInt]
+  def record(valid: Bool, k: UInt, dst: UInt, v: UInt): Unit = {
+    when(valid) { value(dst) := v }
+    writes += one(valid,dst,regs)
+    updates += one(valid,k)
+  }
+  for(j <- lanes) {
+    val k = idx(j)
+    val ok = keep(j) && stOps(j)
+    val key = sq.low(src(j).ticket)
+    val a = ok && aReady(k) && !hasA(k)
+    val b = ok && bReady(k) && !hasB(k)
+    setAddress(j) := one(a,key,depth)
+    setData(j) := one(b,key,depth)
+    when(a) {
+      sq.cells(key).address := addr(j)
+      sq.cells(key).size := req(j).func(1,0)
+    }
+    when(b) { sq.cells(key).data := right(j) }
+    when(keep(j) && ldOps(j)) { savedAddress(k) := addr(j) }
+    val storeDone = (a || hasA(k)) && (b || hasB(k))
+    val simple = !mulOps(j) && !fpOps(j)
+    complete(j) := keep(j) && simple && (error(j) ||
+      Mux(stOps(j),storeDone,!ldOps(j) || transfer(j)))
+    val v = Mux(ldOps(j),extend(raw(j),req(j).func),alu(j).value)
+    record(complete(j),k,src(j).dst,v)
+    when(keep(j) && simple) {
+      assert(alu(j).legal || stOps(j) || ldOps(j))
+    }
+  }
+
+  // Divide grants reserve idle dividers first. A simultaneous product may
+  // consume any remaining input, even when its paired divider is busy.
+  var idle = freeDiv
+  val divRoutes = lanes.map { j =>
+    val g = Mux(divOps(j),PriorityEncoderOH(idle),0.U)
+    idle = idle & ~g
+    g
+  }
+  var products = ~union(divRoutes).pad(mul)
+  val routes = lanes.map { j =>
+    val g = Mux(mulOps(j) && !divOps(j),PriorityEncoderOH(products),0.U)
+    products = products & ~g
+    g | divRoutes(j)
+  }
+  val mulIssued = union(lanes.map(j => Mux(mulOps(j) || fpOps(j),selected(j),0.U)))
+  for(k <- m.indices) {
+    val sel = routes.map(_(k))
+    val unit = m(k)
+    val in = unit.start
+    unit.flush := flush
+    in.valid := any(sel) && !flush
+    in.bits.a := Mux1H(sel,left)
+    in.bits.b := Mux1H(sel,right)
+    in.bits.func := Mux1H(sel,req.map(_.func))
+    in.bits.word := Mux1H(sel,req.map(_.inst(3)))
+    in.bits.tag := Mux1H(sel,idx)
+    for(out <- unit.result) {
+      val r = out.bits.tag
+      when(out.valid) { assert(waiting(r)) }
+      record(out.valid,r,names(r).dst,out.bits.value)
+    }
+  }
+  // Keep four independent product pipelines. Only the first two inputs
+  // share an integer divider. No additional divide capability is inferred.
+  for(k <- extraM.indices) {
+    val sel = routes.map(_(dividers+k))
+    val unit = extraM(k)
+    unit.valid := any(sel) && !flush
+    unit.kill := flush
+    unit.tag := Mux1H(sel,idx)
+    unit.a := Mux1H(sel,left)
+    unit.b := Mux1H(sel,right)
+    unit.narrow := Mux1H(sel,req.map(_.inst(3)))
+    unit.func := Mux1H(sel,req.map(_.func(1,0)))
+    when(unit.out.valid) { assert(waiting(unit.dest)) }
+    record(unit.out.valid,unit.dest,names(unit.dest).dst,unit.out.bits)
+  }
+  for(k <- f.indices) {
+    val sel = lanes.map(j => fpOps(j) && count(fpOps.take(j)) === k.U)
+    val unit = f(k)
+    unit.valid := any(sel) && !flush
+    unit.cancel := flush
+    unit.a := Mux1H(sel,left)
+    unit.b := Mux1H(sel,right)
+    unit.c := Mux1H(sel,src.map(t => operand(t.c)))
+    unit.tag := Mux1H(sel,idx)
+    unit.inst := Mux1H(sel,req.map(_.inst))
+    unit.frm := h.frm
+    val r = unit.out.bits.tag
+    when(unit.out.valid) {
+      assert(waiting(r))
+      flags(r) := unit.out.bits.flags
+    }
+    record(unit.out.valid,r,names(r).dst,unit.out.bits.data)
+  }
+
+  // Allocation spends one name per instruction. A non-writer returns its
+  // unused name. A writer returns the previous version only at retirement.
+  // The position-indexed free ring is unchanged by speculative allocation.
+  val alloc = Wire(Vec(w,Bool()))
+  val newSlots = lanes.map(j => plus(tail,j.U))
+  val dest = newSlots.map(free(_))
+  val available = n.U-used
+  val supply = front.available
+  val ins = front.out
+  val pushStores = lanes.map(j => alloc(j) && ins(j).store)
+  val pushLoads = lanes.map(j => alloc(j) && ins(j).load)
+  val loads = PopCount(live & load)
+  val stores = sqTail-sqBase
+  val ticket = lanes.map(j => sqTail + count(pushStores.take(j)))
+  var ratNext: Vec[UInt] = rat
+  var stackNext: Links = dispatched
+  var admit = run && !flush
+  for(j <- lanes) {
+    val op = ins(j)
+    val k = newSlots(j)
+    val t = dest(j)
+    val rd = name(op)
+    val space = (!op.store || (stores +& count(pushStores.take(j))) < depth.U) &&
+      (!op.load || (loads +& count(pushLoads.take(j))) < maxLoads.U)
+    alloc(j) := admit && (j < limit).B && j.U < available && j.U < supply && space
+    admit = alloc(j)
+    val nextMap = WireDefault(ratNext)
+    when(alloc(j) && rd.orR) { nextMap(rd) := t }
+    stackNext = Links.step(stackNext,op,alloc(j))
+    when(alloc(j)) {
+      val r = names(k)
+      r.a := ratNext(Cat(op.floating,op.r1))
+      r.b := ratNext(Cat(op.floating,Mux(op.floating,op.inst(24,20),op.r2)))
+      r.c := ratNext(Mux(op.fusion,Cat(true.B,op.inst(31,27)),0.U))
+      r.dst := t
+      r.old := Mux(rd.orR,ratNext(rd),t)
+      r.ticket := ticket(j)
+      inst(k) := op
+      classes(k) := Cat(op.complex && op.func(2),op.floating,op.complex,op.control,op.store,op.load)
+      when(op.control) { maps(k) := nextMap; stacks(k) := stackNext }
+      assert(t.orR)
+    }
+    ratNext = nextMap
+  }
+  val pushed = PopCount(alloc)
+  front.take := pushed
+  val released = union(lanes.map(j => one(pop(j),at(j))))
+  val admitted = union(lanes.map(j => one(alloc(j),newSlots(j))))
+  val spent = union(lanes.map(j => one(alloc(j),dest(j),regs)))
+  val reserved = union(lanes.map(j => one(pushStores(j),sq.low(ticket(j)),depth)))
+  val failed = union(lanes.map(j => one(complete(j) && error(j),idx(j))))
+  val finished = union(updates.toSeq)
+  val wrote = union(writes.toSeq)
+  val stay = ~(squashed | released)
+  front.start.valid := start || ahead
+  front.start.bits := Mux(start,h.pc,target)
+  front.stack := Mux(start,committed,stacks(cut))
+  front.cancel := stop
+  head := plus(head,consumed)
+  tail := plus(tail,pushed)
+  used := used + pushed - consumed
+  done := (done | finished) & stay
+  bad := (bad | failed) & stay
+  pending := ((pending & ~mulIssued & ~finished) | admitted) & stay
+  waiting := (waiting | mulIssued) & ~finished
+  ready := (ready | wrote) & ~spent
+  written := written | wrote
+  rat := ratNext
+  dispatched := stackNext
+  sq.address := (sq.address | union(setAddress)) & ~reserved
+  sq.data := (sq.data | union(setData)) & ~reserved
+  sqBase := sqBase + PopCount(popStores)
+  sqTail := sqTail + PopCount(pushStores)
+  when(ahead) {
+    // An older slow operation survives by re-issue, never by accepting
+    // a late response whose physical name may already have been recycled.
+    pending := (pending | waiting) & ~finished & stay
+    waiting := 0.U
+    rat := maps(cut)
+    dispatched := stacks(cut)
+    sqTail := names(cut).ticket
+    tail := plus(cut,1.U)
+    used := distance(cut) +& 1.U - consumed
+    assert(live(cut) && !done(cut) && !released(cut))
+  }
+  when(resetWindow) {
+    used := 0.U; head := 0.U; tail := 0.U
+    done := 0.U; bad := 0.U; pending := 0.U; waiting := 0.U
+    sqBase := 0.U; sqTail := 0.U
+    ready := first64; written := 0.U
+    for(i <- 0 until 64) rat(i) := i.U
+    for(i <- slots) free(i) := (64+i).U
+    dispatched := committed
+  }
+  when(active) {
+    assert((pending | done | waiting) === live)
+    assert(!(pending & done).orR && !(waiting & (pending | done)).orR)
+    assert(stores === PopCount(live & store))
+    assert(stores <= depth.U && used <= n.U && loads <= maxLoads.U)
+    assert(!rat(0).orR && ready(0) && !(wrote & spent).orR)
+  }
+
+  val stat = io.stats
+  stat.running := active
+  stat.dispatch := alloc.asUInt
+  stat.issue := issue.asUInt
+  stat.floating := bits(fpOps)
+  stat.multiply := bits(mulOps)
+  stat.branches := bits(brOps)
+  stat.paired := front.paired
+  stat.checked := front.checked
+  stat.discard := front.discard
+  stat.learned := false.B
+  stat.redirect := ahead
+  stat.precise := stop && !abort
+  stat.starvation := run && !supply.orR
+  stat.blocked := bits(conflict)
+  stat.robFull := run && available < limit.U
+  stat.iqFull := pending.andR
+  stat.lsqFull := run && (stores === depth.U || loads === maxLoads.U)
+  stat.rows := used
+  stat.wrap := pushed.orR && plus(tail,pushed) < tail
+  stat.checkpoints := PopCount(live & branch)
+  stat.memory := any(conflict)
+  val detail = stat.detail.get
+  detail.probe := usedPorts
+  detail.loads := bits(popLoads)
+  detail.forwarded := bits(forwarded)
+  detail.links := linked.asUInt
+  detail.retry := bits(lanes.map(j => ldOps(j) && !transfer(j) && !error(j)))
+  detail.waiting := PopCount(pending)
+  detail.ready := PopCount(candidates)
+  detail.queued := supply
+  detail.credit := available
+  detail.supply := pushed
+  detail.stores := stores
+  val firstBlocked = plus(head,consumed)
+  detail.head := Mux(!active,0.U,Mux(consumed === cw.U,1.U,Mux(consumed === used,2.U,
+    Mux(waiting(firstBlocked),3.U,Mux(done(firstBlocked),4.U,
+      Mux(load(firstBlocked),5.U,Mux(store(firstBlocked),6.U,Mux(branch(firstBlocked),7.U,8.U))))))))
+}

@@ -86,6 +86,9 @@ int main(int argc,char** argv) try {
         for (unsigned h=0;h<harts;h++) {
             auto& s=ctx[h]; auto& d=s.cpu;
 #ifdef PARALLEL
+#ifdef PACKED
+            d.wide_deviceWord=soc.tohost>>3;
+#endif
             s.pins.drive(cycle,wait,soc.tohost!=0);
 #endif
             d.clock=0; d.io_time=soc.mtime; d.io_pending=soc.pending(h);
