@@ -53,7 +53,8 @@ class StoreFile(depth: Int, base: UInt) {
 // Span/Knot-style per-instruction allocation and recovery. Decode and
 // retirement may cross any number of predicted fall-through boundaries.
 // The precise hart is the sole owner of architecturally visible state.
-class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
+class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false) extends Module {
+  val shared = if(pooled) Some(IO(new ContextPort(p))) else None
   val io = IO(new WindowIO(p,measured))
   val cfg = p.packing.get
   val ways = p.threads
@@ -154,9 +155,9 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
   val complex = bits(classes.map(_(3)))
   val fp = bits(classes.map(_(4)))
   val divide = bits(classes.map(_(5)))
-  val m = Seq.fill(dividers)(Module(new ComplexPipe(rb)).io)
-  val extraM = Seq.fill(mul-dividers)(Module(new ProductLane(rb)).io)
-  val f = Seq.fill(nfp)(Module(new FmaPipe(rb)).io)
+  val m = if(pooled) Seq.empty else Seq.fill(dividers)(Module(new ComplexPipe(rb)).io)
+  val extraM = if(pooled) Seq.empty else Seq.fill(mul-dividers)(Module(new ProductLane(rb)).io)
+  val f = if(pooled) Seq.empty else Seq.fill(nfp)(Module(new FmaPipe(rb)).io)
 
   // Retire a contiguous prefix. A faulting access, including a failed
   // speculative read, returns to the precise decoder at its original PC.
@@ -170,8 +171,25 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
   val popStores = lanes.map(j => pop(j) && d(j).store)
   val popLoads = lanes.map(j => pop(j) && d(j).load)
   def bank(addr: UInt) = addr(log2Ceil(p.l1d.banks)+2,3)
-  val ordered = cfg.shared.B
+  val ordered = shared.map(_.recheck).getOrElse(cfg.shared.B)
   val savedAddress = Mem(n,UInt(64.W))
+  // The sibling's writes arrive one edge after commitment. Include newly
+  // completed loads in the comparison. The bit stays set until squash or
+  // retirement, even if the peer later restores the same value.
+  val poisoned = if(pooled) Some(RegInit(0.U(n.W))) else None
+  val stale = shared.map { ctx =>
+    val matchWord = bits(slots.map { i =>
+      any(ctx.snoop.map(s => s.valid && s.bits === savedAddress(i.U)(63,3)))
+    })
+    (poisoned.get | matchWord) & done & load & live
+  }.getOrElse(0.U(n.W))
+  val eligible = lanes.map(j => run && j.U < used && (j < cw).B &&
+    (0 to j).map(i => done(at(i)) && !bad(at(i))).reduce(_ && _))
+  shared.foreach { ctx =>
+    ctx.wantPop := count(eligible)
+    ctx.hasStore := any(lanes.map(j => eligible(j) && d(j).store))
+  }
+  def popCredit(j: Int) = shared.map(c => j.U < c.pop).getOrElse(true.B)
   val binding = lanes.map(j => d(j).store || (ordered && d(j).load))
   val addresses = lanes.map(j => Mux(d(j).store,wb(j).address,savedAddress(at(j))))
   var prefix = run
@@ -183,7 +201,11 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     val port = io.data(j)
     val doneHere = j.U < used && done(k) && (j < cw).B
     val isStore = b.store
-    val ok = prefix && doneHere
+    // Retiring loads see the state before concurrent peer stores. When
+    // both harts could publish stores, prohibit a store->load inversion
+    // on either side. With a single writer, put the reader first.
+    val afterWrite = shared.map(c => c.peerStore && b.load && any(popStores.take(j))).getOrElse(false.B)
+    val ok = prefix && doneHere && popCredit(j) && !afterWrite
     val safe = !bad(k)
     val conflict = any((0 until j).map(i => bind(i) &&
       (bank(addresses(i)) === bank(addresses(j)) || (d(i).store && b.load))))
@@ -192,7 +214,8 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     val access = bind(j) && port.ready
     val failed = !safe || (access && port.error)
     val raw = value(before(j).dst)
-    val mismatch = ordered && b.load && access && extend(port.read,b.func) =/= raw
+    val mismatch = if(pooled) b.load && Mux(ordered,access && extend(port.read,b.func) =/= raw,stale(k))
+      else ordered && b.load && access && extend(port.read,b.func) =/= raw
     pop(j) := ok && !failed && !mismatch && (!binding(j) || access)
     replay(j) := ok && (failed || mismatch)
     prefix = pop(j)
@@ -220,6 +243,10 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     stack = Links.step(stack,b,pop(j))
   }
   committed := stack
+  shared.foreach { ctx =>
+    ctx.rejected := any(lanes.map(j => replay(j) && d(j).load && !bad(at(j)) && !io.data(j).error))
+    ctx.examined := bits(popLoads)
+  }
   val consumed = PopCount(pop)
   h.resume := resume
   h.hold := active || start
@@ -239,7 +266,7 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
   val normal = aReady & bReady & cReady & ~store
   val pieces = store & ((aReady & ~hasA) | (bReady & ~hasB))
   val candidates = pending & (normal | pieces)
-  val freeDiv = bits(m.map(x => !x.dividing))
+  val freeDiv = if(pooled) 0.U(dividers.W) else bits(m.map(x => !x.dividing))
   val divCount = PopCount(freeDiv)
   val selected = Wire(Vec(w,UInt(n.W)))
   val linked = Wire(Vec(w,Bool()))
@@ -268,21 +295,27 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     def open(group: Seq[Bool], cap: Int) = if (j<cap) true.B else count(group.take(j)) < cap.U
     val ports = Seq((load,open(ldOps,nl)),(store,open(stOps,ns)),(branch,open(brOps,nb)),
       (complex,open(mulOps,mul)),(fp,open(fpOps,nfp)),(divide,count(divOps.take(j)) < divCount))
-    val blocked = union(ports.map { case (mask,ok) => Mux(ok,0.U(n.W),mask) })
+    val blocked = union(ports.zipWithIndex.map { case ((mask,ok),i) =>
+      val closed = shared.map(_.slot(j).blocked(i)).getOrElse(!ok)
+      Mux(closed,mask,0.U(n.W))
+    })
     val ordinary = remaining & candidates & ~blocked
     val extra = if(j>=half && cfg.chain) remaining & bypass & ~blocked else 0.U(n.W)
     val grant = oldest(Mux(ordinary.orR,ordinary,extra))
-    selected(j) := Mux(run && (j<iw).B,grant,0.U)
+    val offer = run && (j<iw).B && grant.orR
+    shared.foreach { ctx => ctx.slot(j).offer := offer }
+    selected(j) := Mux(shared.map(_.slot(j).grant).getOrElse(run && (j<iw).B),grant,0.U)
     linked(j) := !ordinary.orR && selected(j).orR
     issue(j) := selected(j).orR
     remaining = remaining & ~selected(j)
   }
-  val alu = lanes.map(_ => Module(new IntegerLane).io)
+  val alu = if(pooled) Seq.empty else lanes.map(_ => Module(new IntegerLane).io)
+  def result(j: Int) = shared.map(_.slot(j).value).getOrElse(alu(j).value)
   def read(j: Int,t: UInt): UInt = {
     val v = operand(t)
     if(j < half || !cfg.chain) v else {
       val hits = (0 until half).map(k => sources(k) && src(k).dst === t)
-      Mux(linked(j) && any(hits),Mux1H(hits,alu.take(half).map(_.value)),v)
+      Mux(linked(j) && any(hits),Mux1H(hits,(0 until half).map(result)),v)
     }
   }
   val left = lanes.map(j => read(j,src(j).a))
@@ -291,14 +324,28 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
   val miss = Wire(Vec(w,Bool()))
   val actual = Wire(Vec(w,UInt(64.W)))
   for(j <- lanes) {
-    val a = alu(j)
     val op = req(j)
-    a.i := op.inst
-    a.a := left(j)
-    a.b := right(j)
-    a.pc := op.pc
-    a.fall := X.next(op.pc,op.raw)
-    actual(j) := Mux(op.control,a.target,a.fall)
+    val fall = X.next(op.pc,op.raw)
+    if(pooled) {
+      val a = shared.get.slot(j)
+      a.kind := Cat(divOps(j),fpOps(j),mulOps(j),brOps(j),stOps(j),ldOps(j))
+      a.inst := op.inst
+      a.a := left(j)
+      a.b := right(j)
+      a.c := operand(src(j).c)
+      a.tag := idx(j)
+      a.pc := op.pc
+      a.fall := fall
+      actual(j) := Mux(op.control,a.target,fall)
+    } else {
+      val a = alu(j)
+      a.i := op.inst
+      a.a := left(j)
+      a.b := right(j)
+      a.pc := op.pc
+      a.fall := fall
+      actual(j) := Mux(op.control,a.target,fall)
+    }
     miss(j) := brOps(j) && actual(j) =/= op.prediction
     when(issue(j)) { next(idx(j)) := actual(j) }
   }
@@ -313,8 +360,7 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
   // The same ports carry committed writes and side-effect-free probes.
   // Reserve the complete retirement prefix before assigning spare ports.
   // No combinational dependence on a memory response in preview/arbitration.
-  val reserve = lanes.map(j => run && j.U < used && (j < cw).B && binding(j) &&
-    (0 to j).map(i => done(at(i)) && !bad(at(i))).reduce(_ && _))
+  val reserve = lanes.map(j => eligible(j) && binding(j) && popCredit(j))
   val portMask = bits(reserve)
   val aliases = lanes.map(j => sq.check(src(j).ticket,addr(j),req(j).func(1,0)))
   val legalMem = lanes.map(j => legal(addr(j),req(j).func(1,0)))
@@ -335,7 +381,7 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     val collisions = (0 until j).map(i => probe(i).orR && bank(addr(i)) === bank(addr(j)))
     val writer = any(lanes.map(k => reserve(k) && bank(addresses(k)) === bank(addr(j))))
     conflict(j) := hit && !forward && (writer || count(collisions) >= p.l1d.ports.U || !ports.orR)
-    val budget = if(cfg.shared)
+    val budget = if(cfg.shared || pooled)
       (reservedReads +& count((0 until j).map(i => probe(i).orR))) < nl.U else true.B
     probe(j) := Mux(hit && !forward && !conflict(j) && budget,PriorityEncoderOH(ports),0.U)
     ports = ports & ~probe(j)
@@ -395,10 +441,10 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     val simple = !mulOps(j) && !fpOps(j)
     complete(j) := keep(j) && simple && (error(j) ||
       Mux(stOps(j),storeDone,!ldOps(j) || transfer(j)))
-    val v = Mux(ldOps(j),extend(raw(j),req(j).func),alu(j).value)
+    val v = Mux(ldOps(j),extend(raw(j),req(j).func),result(j))
     record(complete(j),k,src(j).dst,v)
     when(keep(j) && simple) {
-      assert(alu(j).legal || stOps(j) || ldOps(j))
+      assert(shared.map(_.slot(j).legal).getOrElse(alu(j).legal) || stOps(j) || ldOps(j))
     }
   }
 
@@ -468,6 +514,19 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     record(unit.out.valid,r,names(r).dst,unit.out.bits.data)
   }
 
+  shared.foreach { ctx =>
+    ctx.flush := flush
+    ctx.frm := h.frm
+    for((reply,k) <- ctx.result.zipWithIndex) {
+      val r = reply.bits.tag
+      when(reply.valid) {
+        assert(waiting(r) && !flush)
+        if(k >= mul+dividers) { flags(r) := reply.bits.flags }
+      }
+      record(reply.valid,r,names(r).dst,reply.bits.value)
+    }
+  }
+
   // Allocation spends one name per instruction. A non-writer returns its
   // unused name. A writer returns the previous version only at retirement.
   // The position-indexed free ring is unchanged by speculative allocation.
@@ -476,6 +535,10 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
   val dest = newSlots.map(free(_))
   val available = n.U-used
   val supply = front.available
+  shared.foreach { ctx =>
+    val can = Mux(supply < available,supply,available)
+    ctx.wantPush := Mux(run && !flush,Mux(can < limit.U,can,limit.U),0.U)
+  }
   val ins = front.out
   val pushStores = lanes.map(j => alloc(j) && ins(j).store)
   val pushLoads = lanes.map(j => alloc(j) && ins(j).load)
@@ -492,7 +555,7 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
     val rd = name(op)
     val space = (!op.store || (stores +& count(pushStores.take(j))) < depth.U) &&
       (!op.load || (loads +& count(pushLoads.take(j))) < maxLoads.U)
-    alloc(j) := admit && (j < limit).B && j.U < available && j.U < supply && space
+    alloc(j) := admit && shared.map(c => j.U < c.push).getOrElse(true.B) && (j < limit).B && j.U < available && j.U < supply && space
     admit = alloc(j)
     val nextMap = WireDefault(ratNext)
     when(alloc(j) && rd.orR) { nextMap(rd) := t }
@@ -536,6 +599,7 @@ class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
   val finished = union(updates.toSeq)
   val wrote = union(writes.toSeq)
   val stay = ~(squashed | released)
+  poisoned.foreach { state => state := Mux(resetWindow,0.U,stale & stay) }
   front.start.valid := start || ahead
   front.start.bits := Mux(start,h.pc,target)
   front.stack := Mux(start,committed,stacks(cut))
