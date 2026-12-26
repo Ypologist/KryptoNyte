@@ -10,7 +10,7 @@ import chisel3.util._
   */
 case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         loadGap: Int = 5, continueStore: Boolean = false,
-                        stores: Int = 8) {
+                        stores: Int = 8, pace: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
@@ -238,7 +238,7 @@ class PackedDeep(val c: PackedConfig) extends Module {
   val storeMask = bits(slots.map(i => entries(i).store))
   val candidates = pending & ((aReady & bReady) |
     (storeMask & ((aReady & ~haveA) | (bReady & ~haveB))))
-  val grants = if (c.pooled) {
+  val proposed = if (c.pooled) {
     lanes.scanLeft((candidates, 0.U(n.W))) { case ((left, _), _) =>
       val sel = first(left, head)
       (left & ~sel, sel)
@@ -246,6 +246,16 @@ class PackedDeep(val c: PackedConfig) extends Module {
   } else lanes.map { i =>
     val bank = slots.filter(_ % 4 == i).map(j => BigInt(1) << j).sum.U(n.W)
     first(candidates & bank, head)
+  }
+  // An excess read deliberately remains ready in the issue window. Do
+  // not turn it into an ordered operation just because two ports are busy.
+  val grants = if (!c.pace) proposed else {
+    val key = proposed.map(g => OHToUInt(g))
+    val load = lanes.map(i => proposed(i).orR && entries(key(i)).inst(6,0) === RiscvOpcodes.LOAD)
+    lanes.map { i =>
+      val older = lanes.filter(_ != i).map(j => load(j) && age(key(j)) < age(key(i)))
+      Mux(load(i) && PopCount(older) >= 2.U, 0.U(n.W), proposed(i))
+    }
   }
   val chosen = union(grants)
   val finished = chosen & aReady & bReady

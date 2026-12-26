@@ -9,6 +9,8 @@ import scala.collection.mutable.ArrayBuffer
 /** Acceptance checks for the packed, four-wide DeepNyte retirement path. */
 class Ribbon64PrecisionSpec extends PackedPrecisionSpec(PackedConfig())
 
+class Weft64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true))
+
 abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
   it should "retire compactly and preserve precise order across redirects, faults and wrap" in {
     simulate(new PackedDeep(config)) { dut =>

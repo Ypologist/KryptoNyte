@@ -114,6 +114,7 @@ object GenerateDeep extends App {
   val names = if (mul) args.dropRight(1) else args
   val packed = names.toList match {
     case List("ribbon64") => Some(PackedConfig())
+    case List("weft64") => Some(PackedConfig(pace = true))
     case _ => None
   }
   require(!mul || packed.isEmpty, "Packed cores already implement Zmmul")
