@@ -30,6 +30,6 @@ exercise() {
 exercise "$out/cumulative" "$@"
 wide=()
 for cpu in "$@"; do
-  case "$cpu" in carry64|launch64|pulse64|surge64) wide+=("$cpu");; esac
+  case "$cpu" in carry64|launch64|pulse64|surge64|spark64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64) wide+=("$cpu");; esac
 done
 if ((${#wide[@]})); then exercise "$out/isolated" "${wide[@]}"; fi
