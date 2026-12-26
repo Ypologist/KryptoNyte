@@ -15,7 +15,7 @@ int main() {
         if (tick<previousCycle || std::strlen(s)<26 || std::strncmp(s," 0 ",3)) return 1;
         const auto pc=std::strtoull(s+5,&s,16);
         if (pc==0x800054a4) {
-            if (resume || previousPC!=0x800014ca) return 2;
+            if (resume || previousPC!=0x800016f0) return 2;
             resume=previousPC+4;
         }
         if (resume && pc==resume) {
@@ -24,7 +24,7 @@ int main() {
             begin=records;
         }
         if (pc==0x800054b0) {
-            if (!first || last || previousPC!=0x800016ce) return 4;
+            if (!first || last || previousPC!=0x800016fa) return 4;
             last=previousCycle;
             end=records;
         }

@@ -83,7 +83,7 @@ def measure(sim, folder, key):
     image, _, count, begin, end = CASES[key]
     elf = folder/'code.elf'
     require(sha(elf) == image, 'unrecognized ELF or timer markers')
-    # PC 0x800014ca calls start_time. Include its return PC up to and
+    # PC 0x800016f0 calls start_time. Include its return PC up to and
     # including the call to stop_time. A shared edge counts only once.
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         tmp = Path(tmp)
