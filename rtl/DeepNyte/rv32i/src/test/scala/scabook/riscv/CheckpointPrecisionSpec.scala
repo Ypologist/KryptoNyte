@@ -52,6 +52,10 @@ abstract class RecoveryChecks(config: Window) extends AnyFlatSpec {
         13 -> stop)
 
       def reset(): Unit = {
+        dut.permitPrivate.foreach(_.poke(false.B))
+        dut.load2.foreach { port =>
+          port.ready.poke(false.B); port.error.poke(false.B); port.data.poke(0.U)
+        }
         dut.reset.poke(true.B)
         dut.clock.step(2)
         dut.reset.poke(false.B)
