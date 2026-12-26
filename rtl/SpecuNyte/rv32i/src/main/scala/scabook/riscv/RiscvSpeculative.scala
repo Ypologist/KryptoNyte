@@ -27,7 +27,9 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   dispatchReady: Boolean = false, holdPulse: Boolean = false,
                   productReady: Boolean = false, responseWake: Boolean = false,
                   predictLoad: Boolean = false, localDirection: Boolean = false,
-                  leadInteger: Boolean = false, splitPermission: Boolean = false) {
+                  leadInteger: Boolean = false, splitPermission: Boolean = false,
+                  resumeSuffix: Boolean = false) {
+  require(!resumeSuffix || (turnover && drain && stream && !solo && splitPermission))
   require(!splitPermission || predictLoad)
   require(!leadInteger || predictLoad)
   require(!localDirection || holdPulse)
@@ -565,9 +567,16 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     val r = entry.result
     RegNext(r.inst(6, 0) === RiscvOpcodes.BRANCH && r.cause === Cause.none, false.B)
   })
+  // A successful ordered handshake consumes the old terminal at this
+  // edge. Prepare its suffix for *next* cycle, still stopping at any
+  // incomplete lane or another terminal. Never skip a held transaction.
+  val consumedTerminal = if (resumeSuffix) Some(Wire(lanesOf(Bool()))) else None
   val (bank, done) = if (drain) {
     val snapshot = plan.get.map(entry => RegNext(entry))
-    val stops = lanes.map(i => live(i)(sampleRow) && (!complete(i)(sampleRow) || terminal.get(i)(sampleRow)))
+    val stops = lanes.map { i =>
+      val stop = live(i)(sampleRow) && (!complete(i)(sampleRow) || terminal.get(i)(sampleRow))
+      if (resumeSuffix) stop && !consumedTerminal.get(i) else stop
+    }
     plainRow.foreach(_ := lanes.map(i => live(i)(sampleRow)).reduce(_ || _) && !stops.reduce(_ || _))
     val eligible = lanes.map(i =>
       RegNext(live(i)(sampleRow) && complete(i)(sampleRow) && !stops.take(i).foldLeft(false.B)(_ || _), false.B))
@@ -806,6 +815,15 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       }
     }
   } else pop := count =/= 0.U && prefix
+  consumedTerminal.foreach { skip =>
+    for (i <- lanes) {
+      skip(i) := !lookAhead && !pop && request(i) && accept(i)
+      when(skip(i)) {
+        assert(!cleanup && !fault(i) && !miss(i))
+        assert(live(i)(head) && complete(i)(head) && terminal.get(i)(head))
+      }
+    }
+  }
   if (drain) {
     if (checkpoint) {
       // A repaired miss still counts and trains on its actual retirement.

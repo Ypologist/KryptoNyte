@@ -62,3 +62,15 @@ class Trim64SettingsSpec extends AnyFlatSpec {
     assert(DeepWindow.trim64 == DeepWindow.jet64.copy(splitPermission = true))
   }
 }
+
+class Glide64Spec extends WindowChecks(DeepWindow.glide64)
+class Glide64CapacitySpec extends WindowCapacityChecks(DeepWindow.glide64)
+class Glide64ProductSpec extends ProductPrecisionChecks(DeepWindow.glide64)
+class Glide64RowSpec extends ProductRowPrecisionChecks(DeepWindow.glide64)
+class Glide64PrivateSpec extends PrivateChecks(DeepWindow.glide64)
+
+class Glide64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from trim64" in {
+    assert(DeepWindow.glide64 == DeepWindow.trim64.copy(resumeSuffix = true))
+  }
+}
