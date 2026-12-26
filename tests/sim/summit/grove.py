@@ -77,6 +77,9 @@ after_first_store:
     # A branch whose taken destination is exactly the fall-through PC.
     beq zero, zero, same_pc
 same_pc:
+    li s1, 0
+    c.beqz s1, same_halfword
+same_halfword:
     # Wrong-path store must never alter this word when the preceding guard fails.
     li t0, 0
     bnez t0, bad_store
@@ -146,7 +149,10 @@ def exercise(sim: Path, out: Path, direct: bool, relay: Optional[str], fold: Opt
                 raise AssertionError(f"{tag}: simulation did not publish success")
             row, = (x for x in data.splitlines() if x.startswith("grove h=0 "))
             stats = {k:int(v) for k,v in re.findall(r"(\w+)=(\d+)",row)}
-            if (stats['policy'] != grove or stats['branches'] != 487 or
+            # 96 iterations with five conditionals, then eight more.
+            # Taken: 12 pattern, 48 correlated, once each compressed arm
+            # and store, 95 loop backs, two taken-to-fall-through cases.
+            if (stats['policy'] != grove or stats['branches'] != 488 or stats['taken'] != 159 or
                     stats['wrong'] == 0 or not 0 < stats['trained'] <= stats['branches'] or
                     not stats['repaired'] or not stats['provider']):
                 raise ValueError(row)
