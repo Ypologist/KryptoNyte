@@ -17,7 +17,16 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
   private val store = 0x00102023L      // sw x1,0(x0)
 
   it should "retire only precise prefixes, recover redirects, and keep issuing independent work" in {
-    simulate(new RiscvSpeculative(config)) { dut =>
+    // Only this simulation top exposes the RR veto. A reservation is a
+    // grant only if it survives the following cycle's response check.
+    class ObserveRetries extends RiscvSpeculative(config) {
+      val veto = cancelRead.map { mask =>
+        val port = IO(Output(UInt(config.width.W)))
+        port := mask.asUInt
+        port
+      }
+    }
+    simulate(new ObserveRetries) { dut =>
       val io = dut.io
       val width = io.retire.length
       assert(width == config.width)
@@ -65,6 +74,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
         var pending = Option.empty[(Long, Long, Long)]
         var delay = requestDelay
         var responseCycle = -1
+        var expectVeto = 0
         var outstanding = 0L
         var highWater = 0L
         var exchanged = false
@@ -138,9 +148,16 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           if (width == 2 && value(e.issueMask) == 3)
             issuePairs += index(value(e.issuePc(0))) -> index(value(e.issuePc(1)))
           if (orderedConsumers > 0) {
+            // These runs deny all private reads. Every pre-response
+            // reservation must be killed, lane for lane, at RR.
+            assert(dut.veto.map(value).getOrElse(0L) == expectVeto,
+              "missing or unmatched provisional load cancellation")
+            expectVeto = 0
             for (lane <- 0 until width if (value(e.issueMask) & (1 << lane)) != 0) {
               val issued = index(value(e.issuePc(lane)))
-              if (issued > 0 && issued <= orderedConsumers) {
+              if (issued > 0 && issued <= orderedConsumers && config.leadInteger && requests.isEmpty) {
+                expectVeto |= 1 << lane
+              } else if (issued > 0 && issued <= orderedConsumers) {
                 assert(requests.nonEmpty, "load destination woke before response")
                 if (config.retimed && issued == 1)
                   assert(cycle == responseCycle + (if (config.drain) 2 else 1), "lost the first grant after load wakeup")
@@ -174,6 +191,7 @@ abstract class WindowChecks(config: Window) extends AnyFlatSpec {
           cycle += 1
         }
 
+        assert(expectVeto == 0, "test ended before RR confirmed a cancellation")
         if (config.unified && orderedConsumers > 0)
           assert(readyOrder.toVector == (1 to orderedConsumers).toVector,
             "a younger instruction won priority over a ready older one")
