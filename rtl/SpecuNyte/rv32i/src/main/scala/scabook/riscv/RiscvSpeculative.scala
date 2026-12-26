@@ -27,7 +27,8 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   dispatchReady: Boolean = false, holdPulse: Boolean = false,
                   productReady: Boolean = false, responseWake: Boolean = false,
                   predictLoad: Boolean = false, localDirection: Boolean = false,
-                  leadInteger: Boolean = false) {
+                  leadInteger: Boolean = false, splitPermission: Boolean = false) {
+  require(!splitPermission || predictLoad)
   require(!leadInteger || predictLoad)
   require(!localDirection || holdPulse)
   require(!predictLoad || (holdPulse && loadPorts == 2))
@@ -108,6 +109,9 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
   private val address = Reg(Vec(n, UInt(32.W)))
   private val payload = Reg(Vec(n, UInt(32.W)))
   private val size = Reg(Vec(n, UInt(2.W)))
+  // Decode the store's byte enables once at address capture. Every
+  // lookup still checks the current ticket, valid bits and known mask.
+  private val byteMask = if (p.splitPermission) Some(Reg(Vec(n, UInt(4.W)))) else None
   private val head = index(retired)
   def occupancy: UInt = PopCount(valid)
   def reserve(ticket: UInt, width: UInt, fire: Bool): Unit = {
@@ -129,6 +133,11 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
       assert(valid(slot) && ticket - retired < n.U)
       when(fields(0)) {
         when(addressValid(slot)) { assert(address(slot) === addr) }
+        byteMask.foreach { masks =>
+          val sz = size(slot)
+          val aligned = !Mux(sz(1), addr(1,0).orR, sz(0) && addr(0))
+          masks(slot) := Mux(aligned, lanesFor(addr, sz), 0.U)
+        }
         address(slot) := addr
         addressValid(slot) := true.B
       }
@@ -190,13 +199,21 @@ private[riscv] class PendingStores(p: Window, retired: UInt) {
     def lanes(a: UInt, sz: UInt) =
       (Mux(sz(1), 15.U(4.W), Mux(sz(0), 3.U(4.W), 1.U(4.W))) << a(1,0))(3,0)
     val need = if (p.finishStores) RegNext(launchMask.get) else lanes(addr, width)
-    val masks = slots.map(i => if (p.finishStores) lanesFor(address(i), size(i))
+    val masks = slots.map(i => if (p.splitPermission) byteMask.get(i)
+      else if (p.finishStores) lanesFor(address(i), size(i))
       else lanes(address(i), size(i)))
     if (p.finishStores) {
       when(enabled && aligned(addr, width)) { assert(need === lanes(addr, width)) }
     }
-    val known = slots.map(i => !older(i) ||
-      (valid(i) && addressValid(i) && aligned(address(i), size(i)))).reduce(_ && _)
+    val known = slots.map { i =>
+      val ok = aligned(address(i), size(i))
+      if (p.splitPermission) {
+        when(valid(i) && addressValid(i)) {
+          assert(masks(i) === Mux(ok, lanesFor(address(i), size(i)), 0.U))
+        }
+      }
+      !older(i) || (valid(i) && addressValid(i) && (if (p.splitPermission) masks(i).orR else ok))
+    }.reduce(_ && _)
     val any = if (p.balanceStores) older.reduce(_ || _) else count.orR
     val safe = any && aligned(addr, width) && known
     val overlap = VecInit(slots.map(i => older(i) && address(i)(31,2) === addr(31,2) &&
@@ -1525,9 +1542,15 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
   // the scoreboard. This keeps grant priority out of the busy-bit D cone.
   val relayTags = if (tagMatch) Some(Wire(lanesOf(UInt(tagBits.W)))) else None
   val relayValid = if (tagMatch) Some(Wire(lanesOf(Bool()))) else None
+  // Do not drive all busy flops directly from two EX2 store searches.
+  // Bypass the registered permission in the same scoreboard lookup
+  // where the old combinational clear would first have been visible.
+  val returnedNames = if (splitPermission) Some(Wire(Vec(loadPorts, UInt(tagBits.W)))) else None
+  val lateClear = returnedNames.map(_.map(t => bit(t, t.orR)).reduce(_ | _))
+  val occupied = lateClear.map(mask => busy & ~mask).getOrElse(busy)
   def available(source: UInt): Bool = {
-    if (!tagMatch) !busy(source)
-    else !busy(source) || lanes.map(i =>
+    if (!tagMatch) !occupied(source)
+    else !occupied(source) || lanes.map(i =>
       relayValid.get(i) && relayTags.get(i) === source).reduce(_ || _)
   }
 
@@ -2241,7 +2264,7 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     } else {
       // A canceled reservation consumed its issue slot, but has no EX1
       // validity. Return its live slot to ordinary age-ordered selection.
-      val retry = if (leadInteger) {
+      val retry = if (leadInteger || splitPermission) {
         // A failed value is never executed. Hold the slot live until
         // the following edge to isolate permission from pending's fanout.
         val rejected = RegNext(cancel, false.B)
@@ -2354,6 +2377,11 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
       else Mux(cover, bytes, extend(rawRead))
     val resolved = RegNext(Mux(success, select, 0.U), 0.U(width.W))
     val names = bit(destination, success && destination.orR)
+    returnedNames.foreach { tags =>
+      val t = RegNext(Mux(success, destination, 0.U), 0.U)
+      tags(if (secondary) 1 else 0) := t
+      assert(bit(t, t.orR) === RegNext(names, 0.U(phys.W)))
+    }
     responseTags.foreach { tags =>
       val tag = RegNext(Mux(success, destination, 0.U), 0.U)
       tags(if (secondary) 1 else 0) := tag
@@ -2626,8 +2654,9 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     }
   }
   val wake = laneWake.orElse(announce).getOrElse(woken).reduce(_ | _) |
-    (if (probeLoads) loadNames else if (privateLoads)
-      retiringLoads.reduce(_ | _) | rapid.get._3 | twin.map(_._3).getOrElse(0.U) else retiringLoads.reduce(_ | _))
+    (if (probeLoads) loadNames else if (splitPermission) retiringLoads.reduce(_ | _) | lateClear.get
+    else if (privateLoads) retiringLoads.reduce(_ | _) | rapid.get._3 | twin.map(_._3).getOrElse(0.U)
+    else retiringLoads.reduce(_ | _))
   busy := Mux(fullFlush, 0.U, (busy & ~wake) | allocated)
   when(push) { tail := tail + 1.U }
   when(pop) { head := head + 1.U }

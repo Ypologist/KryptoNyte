@@ -95,6 +95,7 @@ object DeepWindow {
   val jet64 = pulse64.copy(predictLoad = true)
   val sprint64 = jet64.copy(leadInteger = true)
   val stride64 = pulse64.copy(responseWake = true)
+  val trim64 = jet64.copy(splitPermission = true)
 }
 
 object GenerateDeep extends App {
@@ -112,7 +113,7 @@ object GenerateDeep extends App {
 private object DeepSelection {
   def apply(args: Array[String]): Window = {
     require(args.isEmpty || (args.length == 1 &&
-      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "ptwin", "pslice", "pburst", "pfinish", "carry64", "launch64", "pulse64", "surge64", "sprint64", "prism64", "jet64", "stride64", "paced", "muladd", "flow64", "pair64").contains(args.head)),
+      Set("retimed", "credit", "names72", "names76", "drain", "fusion", "fusion2", "indexed", "stream", "sustained", "btb", "btbif", "ras", "stack", "ahead", "relay", "tag", "tagwatch", "scout", "coupled", "tandem", "checkpoint", "prefix", "d7mul", "mul4", "mulflow", "rapid", "swift", "pstack", "pahead", "ptag", "plink", "pqueue", "ptwin", "pslice", "pburst", "pfinish", "carry64", "launch64", "pulse64", "surge64", "trim64", "sprint64", "prism64", "jet64", "stride64", "paced", "muladd", "flow64", "pair64").contains(args.head)),
       "Expected a supported DeepWindow configuration")
     val fuse = args.contains("fusion") || args.contains("fusion2")
     if (args.contains("btb")) DeepWindow.btb(32)
@@ -136,6 +137,7 @@ private object DeepSelection {
       else if (args.contains("jet64")) DeepWindow.jet64
       else if (args.contains("prism64")) DeepWindow.prism64
       else if (args.contains("sprint64")) DeepWindow.sprint64
+      else if (args.contains("trim64")) DeepWindow.trim64
       else if (args.contains("surge64")) DeepWindow.surge64
       else if (args.contains("paced")) DeepWindow.paced
       else if (args.contains("swift")) DeepWindow.swift
