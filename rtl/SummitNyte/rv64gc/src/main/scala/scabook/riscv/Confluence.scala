@@ -414,6 +414,9 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal),p.packing.exists(_.inlet)))
     pool.io.prefer := phase
     for(t <- harts) pool.io.port(t) <> windows(t).transport.get
+    pool.io.precise.foreach { v =>
+      for(t <- harts) v(t) := windows(t).singleInput.get
+    }
     delivery.get := pool.io.stats
   }
   x.prefer := phase

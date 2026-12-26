@@ -76,6 +76,7 @@ class SharedDecode(plan: DeliveryPlan, w: Int, c: GrovePlan, shoal: Boolean = fa
     val port = Flipped(Vec(2,new DeliveryPort(plan,w,c)))
     val prefer = Input(Bool())
     val stats = Output(new DecodeCounters)
+    val precise = if(inlet) Some(Input(Vec(2,Valid(new Arrival(c))))) else None
   })
   val cells = Mem(plan.depth,new Arrival(c))
   val ids = Seq.fill(2)(Mem(plan.depth,UInt(plan.width.W)))
@@ -89,7 +90,13 @@ class SharedDecode(plan: DeliveryPlan, w: Int, c: GrovePlan, shoal: Boolean = fa
   val slots = Mux(total > plan.scan.U,plan.scan.U(5.W),total(4,0))
   val ports = io.port
   val heads = Wire(Vec(2,Vec(w,new Arrival(c))))
-  val request = harts.map(t => used(t) +& ports(t).amount)
+  // A previously serialized instruction presents its checked word to
+  // one of the same decoders. It does not take an entry out of the
+  // streaming queue or add a decoder beyond the physical width.
+  val request = harts.map { t =>
+    val count = used(t) +& ports(t).amount
+    io.precise.map(v => Mux(v(t).valid,1.U,count)).getOrElse(count)
+  }
   val newly = Wire(Vec(2,UInt(plan.depth.W)))
   assert(!(occupied(0) & occupied(1)).orR)
   for(t <- harts) {
@@ -111,6 +118,12 @@ class SharedDecode(plan: DeliveryPlan, w: Int, c: GrovePlan, shoal: Boolean = fa
       val stored = i.U < used(t)
       val offset = (i.U-used(t))(3,0)
       heads(t)(i) := Mux(stored,cells(k),x.in(offset))
+      if(i==0) io.precise.foreach { v =>
+        when(v(t).valid) {
+          assert(x.flush && !x.amount.orR && !x.consume.orR && x.grants===1.U)
+          heads(t)(0) := v(t).bits
+        }
+      }
       when(stored) { assert(k < plan.depth.U && occupied(t)(k)) }
       Mux(stored && i.U < x.consume,UIntToOH(k,plan.depth),0.U)
     }.reduce(_ | _)
