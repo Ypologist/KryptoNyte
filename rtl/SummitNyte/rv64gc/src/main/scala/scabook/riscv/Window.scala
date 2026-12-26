@@ -104,9 +104,10 @@ class WindowStats(w: Int, packed: Boolean = false) extends Bundle {
 class WindowIO(p: Summit, measured: Boolean = false) extends Bundle {
   private val w = p.width.dispatch / p.threads
   val h = Flipped(new WindowLink(w))
-  val fetch = new FetchBlock(w)
+  private val scan = p.packing.flatMap(_.delivery).map(_.scan).getOrElse(w)
+  val fetch = new FetchBlock(scan)
   val deviceWord = if(p.packing.nonEmpty) Some(Input(UInt(61.W))) else None
-  val extra = if(p.packing.exists(_.second)) Some(new FetchBlock(w)) else None
+  val extra = if(p.packing.exists(_.second)) Some(new FetchBlock(scan)) else None
   val data = Vec(w,new MemoryPort)
   val preview = Output(Vec(w,new Probe))
   // Observation only. ID survives retries and changes whenever the ROB slot is reused.

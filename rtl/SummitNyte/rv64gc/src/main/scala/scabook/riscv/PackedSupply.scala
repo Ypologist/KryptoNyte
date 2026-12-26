@@ -35,12 +35,14 @@ object Links {
 // Unlike a row FIFO an accepted transfer leaves no hole at rename.
 class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends Module {
   val cfg = p.packing.get
-  val depth = 4*w
+  val scan = cfg.delivery.map(_.scan).getOrElse(w)
+  val depth = cfg.delivery.map(_.depth).getOrElse(4*w)
   val ib = log2Ceil(depth)
   val io = IO(new Bundle {
     val predictorBus = grove.map(new GroveControl(_,w))
-    val fetch = new FetchBlock(w)
-    val extra = if (cfg.second) Some(new FetchBlock(w)) else None
+    val hub = cfg.delivery.map(plan => new DeliveryPort(plan,w,grove.get))
+    val fetch = new FetchBlock(scan)
+    val extra = if (cfg.second) Some(new FetchBlock(scan)) else None
     val fs = Input(Bool())
     val frm = Input(UInt(3.W))
     val start = Flipped(Valid(UInt(64.W)))
@@ -55,7 +57,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val discard = Output(Bool())
     val paired = Output(Bool())
   })
-  require(isPow2(w) && p.width.fetch / p.threads >= w)
+  require(isPow2(scan) && p.width.fetch / p.threads >= scan)
   val fifo = Mem(depth,new Decoded)
   val predictor = grove.map(new Grove(_))
   val speculative = grove.map(c => RegInit(0.U(c.width.W)))
@@ -68,7 +70,8 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   val active = RegInit(false.B)
   val stack = Reg(new Links)
   val incoming = collection.mutable.ArrayBuffer.empty[(UInt,Decoded,Bool)]
-  io.empty := !active && !count.orR
+  val turns = collection.mutable.ArrayBuffer.empty[Bool]
+  if(cfg.delivery.isEmpty) io.empty := !active && !count.orR
   assert(io.take <= io.available && count <= depth.U)
   val kill = io.cancel || io.start.valid
   val h = p.history
@@ -113,8 +116,10 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   learned := learned | union(writes.map(_._1))
   trained := trained | union(writes.map(_._2))
   tagged := tagged | union(writes.map(_._3))
-  def fits(a: UInt) = a(63,28) === 8.U && !a(0) && a(27,0) <= ((1 << 28) - 4*w).U
-  val room = active && !kill && count <= (depth-w).U
+  def fits(a: UInt) = a(63,28) === 8.U && !a(0) && a(27,0) <= ((1 << 28) - 4*scan).U
+  val wants = active && !kill
+  io.hub.foreach(_.request := wants && fits(pc))
+  val room = wants && io.hub.map(_.credit.orR).getOrElse(count <= (depth-w).U)
   io.fetch.valid := room && fits(pc)
   io.fetch.address := pc
   val first = io.fetch.valid && io.fetch.ready
@@ -125,24 +130,24 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   // cascade between the lanes of one block.
   var path = speculative.map(x => x: UInt)
   def packet(port: FetchBlock, base: UInt, live: Bool, offset: UInt, initial: Links) = {
-    val half = port.bits.asTypeOf(Vec(2*w,UInt(16.W)))
-    val bb = log2Ceil(2*w)
+    val half = port.bits.asTypeOf(Vec(2*scan,UInt(16.W)))
+    val bb = log2Ceil(2*scan)
     var at = 0.U(bb.W)
     var open = live
     var pause = false.B
     var next = base
     var links = initial
-    val mask = Wire(Vec(w,Bool()))
-    val conditionals = Wire(Vec(w,Bool()))
-    val changes = Wire(Vec(w,Bool()))
+    val mask = Wire(Vec(scan,Bool()))
+    val conditionals = Wire(Vec(scan,Bool()))
+    val changes = Wire(Vec(scan,Bool()))
     val initialHistory = path
-    for(i <- 0 until w) {
+    for(i <- 0 until scan) {
       val d = Wire(new Decoded)
       val low = half(at)
       val long = low(1,0).andR
       d.pc := base + (at << 1)
       d.raw := Cat(Mux(long,half(at+1.U),0.U(16.W)),low)
-      d.inst := Compressed(d.raw)
+      d.inst := (if(cfg.delivery.nonEmpty) Steering(d.raw) else Compressed(d.raw))
       val j = d.op === 111.U
       val jr = d.op === 103.U
       val cond = d.op === 99.U
@@ -167,8 +172,10 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
       val target = Mux(jr,Mux(ret,links.words(0)+X.immI(d.inst),btb(63,0)) & ~1.U(64.W),
         d.pc + Mux(j,X.immJ(d.inst),X.immB(d.inst)))
       d.prediction := Mux(taken,target,X.next(d.pc,d.raw))
-      val legal = d.supported || (io.fs && d.fpLegal(io.frm))
-      mask(i) := open && legal
+      val legal = if(cfg.delivery.nonEmpty) true.B else d.supported || (io.fs && d.fpLegal(io.frm))
+      val capacity = io.hub.map(bus => offset.pad(ib)+i.U < bus.credit).getOrElse(true.B)
+      mask(i) := open && legal && capacity
+      turns += mask(i) && taken
       conditionals(i) := mask(i) && cond
       // The earlier control tracks target changes. With tagged history a
       // taken branch to its own fall-through must still shift in a one.
@@ -176,7 +183,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
       changes(i) := conditionals(i) && Mux(keepOutcome,taken,d.prediction =/= X.next(d.pc,d.raw))
       val position = offset.pad(ib) + i.U
       incoming += ((position,d,mask(i)))
-      when(mask(i)) {
+      if(cfg.delivery.isEmpty) when(mask(i)) {
         fifo(tail + position) := d
         queue.foreach(q => q(tail + position) := incomingPath.last)
       }
@@ -197,7 +204,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   val (n,following,links,pause) = packet(io.fetch,pc,first,0.U,stack)
   val next = WireDefault(following)
   val after = WireDefault(links)
-  val stop = WireDefault(pause || (room && !fits(pc)))
+  val stop = WireDefault(pause || ((if(cfg.delivery.isDefined) wants else room) && !fits(pc)))
   val pushed = WireDefault(n.pad(ib+1))
   io.paired := false.B
   io.checked := false.B
@@ -207,8 +214,8 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val valid = RegInit(0.U(h.W))
     val key = index(pc)
     val guess = successor(key)
-    val addr = Mux(valid(key) && guess(127,64) === pc,guess(63,0),pc+(4*w).U)
-    port.valid := room && count <= (depth-2*w).U && fits(addr)
+    val addr = Mux(valid(key) && guess(127,64) === pc,guess(63,0),pc+(4*scan).U)
+    port.valid := room && (cfg.delivery.nonEmpty.B || count <= (depth-2*w).U) && fits(addr)
     port.address := addr
     val check = first && !pause && port.valid && port.ready
     when(first && !pause) {
@@ -225,22 +232,59 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   }
   // Turn64 fall-through. Consume old queued words first. A not-yet-stored
   // suffix can fill the other rename slots, including across a taken edge.
-  io.available := (if(cfg.fallThrough) count+pushed else count)
-  for (i <- 0 until w) {
-    val old = fifo(head+i.U)
-    if (cfg.fallThrough) {
-      val choice = incoming.map { case (at,_,valid) => valid && at === i.U-count }.toSeq
-      io.out(i) := Mux(i.U < count,old,Mux1H(choice,incoming.map(_._2).toSeq))
-      io.predictorBus.foreach(x =>
-        x.out(i) := Mux(i.U < count,queue.get(head+i.U),Mux1H(choice,incomingPath.toSeq)))
-    } else {
-      io.out(i) := old
-      io.predictorBus.foreach(x => x.out(i) := queue.get(head+i.U))
+  if(cfg.delivery.isEmpty) {
+    io.available := (if(cfg.fallThrough) count+pushed else count)
+    for (i <- 0 until w) {
+      val old = fifo(head+i.U)
+      if (cfg.fallThrough) {
+        val choice = incoming.map { case (at,_,valid) => valid && at === i.U-count }.toSeq
+        io.out(i) := Mux(i.U < count,old,Mux1H(choice,incoming.map(_._2).toSeq))
+        io.predictorBus.foreach(x =>
+          x.out(i) := Mux(i.U < count,queue.get(head+i.U),Mux1H(choice,incomingPath.toSeq)))
+      } else {
+        io.out(i) := old
+        io.predictorBus.foreach(x => x.out(i) := queue.get(head+i.U))
+      }
     }
+    head := head+io.take
+    tail := tail+pushed
+    count := count+pushed-io.take
+  } else {
+    val x = io.hub.get
+    val blocked = RegInit(false.B)
+    val decoded = x.decoded
+    x.amount := pushed
+    x.consume := io.take
+    x.flush := kill
+    x.fs := io.fs
+    x.frm := io.frm
+    x.transfers := PopCount(turns.toSeq)
+    for(i <- 0 until scan) {
+      val choice = incoming.map { case (at,_,ok) => ok && at === i.U }.toSeq
+      val row = x.in(i)
+      row.raw := Mux1H(choice,incoming.map(_._2.raw).toSeq)
+      row.pc := Mux1H(choice,incoming.map(_._2.pc).toSeq)
+      row.target := Mux1H(choice,incoming.map(_._2.prediction).toSeq)
+      row.path := Mux1H(choice,incomingPath.toSeq)
+      assert(PopCount(choice) === (i.U < pushed).asUInt)
+    }
+    var prefix = true.B
+    val allowed = Wire(Vec(w,Bool()))
+    for(i <- 0 until w) {
+      val d = decoded(i)
+      allowed(i) := prefix && i.U < x.grants && d.allowed
+      prefix = allowed(i)
+      io.out(i) := d.op
+      io.predictorBus.get.out(i) := d.path
+    }
+    io.available := PopCount(allowed)
+    // An unsupported head suspends speculative decode until the previous
+    // prefix leaves. The precise controller re-fetches at its own PC.
+    // A concurrent older redirect cancels this condition as well.
+    when(x.grants.orR && !decoded(0).allowed) { blocked := true.B }
+    when(kill) { blocked := false.B }
+    io.empty := blocked || (!active && !x.buffered.orR)
   }
-  head := head+io.take
-  tail := tail+pushed
-  count := count+pushed-io.take
   predicted := predicted | union(updates.toSeq)
   when(first) {
     pc := next
