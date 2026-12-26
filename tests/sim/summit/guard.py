@@ -128,16 +128,18 @@ def exercise(name, src, *, width=None, cause=(), vm=False):
             causes = tuple(int(x,16) for x in re.findall(r'\bcause=([0-9a-f]+)',logtext))
             assert causes == cause, (name,causes,cause)
             events = [line.split() for line in trace.read_text().splitlines()]
+            if args.single_retire:
+                assert max(Counter(e[0] for e in events).values()) == 1
             if width is not None:
                 times = Counter(row[0] for row in events if
                                 symbols['begin_probe'] <= int(row[3],16) < symbols['end_probe'])
                 peak = max(times.values())
-                assert sum(times.values()) == 32 and (peak > 1) == width, (name,peak)
+                assert sum(times.values()) == 32 and (peak > 1) == (width and not args.single_retire), (name,peak)
             elif name=='change':
                 sup = [(int(e[3],16),e[0]) for e in events if e[2]=='1']
                 for symbol in ('s_start','s_repeat'):
                     cycles = Counter(c for pc,c in sup if symbols[symbol] <= pc < symbols[symbol]+64)
-                    assert sum(cycles.values())==16 and max(cycles.values())>1
+                    assert sum(cycles.values())==16 and (max(cycles.values()) > 1) == (not args.single_retire)
                 assert all(pc!=symbols['deny_store'] for pc,_ in sup)
             elif name=='end':
                 assert sum(int(e[3],16)==0x8ffffffe for e in events)==1
@@ -149,6 +151,7 @@ if __name__ == '__main__':
     p.add_argument('output',type=Path)
     p.add_argument('sim',type=Path,nargs='+')
     p.add_argument('--resources',type=Path,default=FIX,help='control test resources with sv39.S')
+    p.add_argument('--single-retire', action='store_true', help='require exactly one event per occupied clock on a protected hart')
     args = p.parse_args()
     exercise('change',(FIX/'guard.S').read_text(),cause=(9,7,9,9))
     exercise('end',end_test)

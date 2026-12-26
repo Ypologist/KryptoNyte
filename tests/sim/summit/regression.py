@@ -96,12 +96,16 @@ if __name__ == "__main__":
     parser.add_argument("--pmp", action="store_true",
                         help="use guard.py's explicit supervisor grant and protection checks")
     parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--single-retire", action="store_true", help="check the protected single-retire hart with --pmp")
     args = parser.parse_args()
+    if args.single_retire and not args.pmp:
+        parser.error("--single-retire needs --pmp")
     args.out.mkdir(parents=True, exist_ok=True)
     directed(args, "rv64_directed")
     if args.pmp:
         import sys
-        run(sys.executable, Path(__file__).with_name("guard.py"), args.out / "guard", args.sim)
+        run(sys.executable, Path(__file__).with_name("guard.py"), args.out / "guard", args.sim,
+            *(["--single-retire"] if args.single_retire else []))
     else:
         directed(args, "sv39")
     if args.act:
