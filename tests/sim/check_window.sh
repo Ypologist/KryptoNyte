@@ -109,4 +109,7 @@ if [[ $model == SpecuNyte && -n $subdir ]]; then
                  commit-first == (mode == "unified" ? 0 : 2)) }
   ' "$out/control.6.exec"
 fi
+case "$name" in
+  jet64|sprint64|trim64) bash tests/sim/issue_study/lsu/retry.sh "$name" ;;
+esac
 echo "$name passed RTL, lint, RISCOF, ELF and speculative execution checks"
