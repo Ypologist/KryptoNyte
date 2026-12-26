@@ -404,6 +404,7 @@ object GenerateSummit extends App {
     case "flight-hart" => () => new SummitHart(Summit.bringup.copy(fastFp=true,stages=Stages.flight))
     case "twin" => () => new Spatial(Summit.spatial.copy(fastFp=true,stages=Stages.flight))
     case "six" => () => new SummitSystem(Summit.six)
+    case "shoal-element" => () => new ShoalElement(12)
     case "fma" => () => new FmaPipe(9)
     case "protected" => () => new SummitHart(Summit.bringup.copy(protectedMemory=true))
     case "hart" => () => new SummitHart()
