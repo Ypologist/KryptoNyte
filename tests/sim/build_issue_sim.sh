@@ -7,12 +7,12 @@ rtl="$sim/../../rtl/DuoIssueNyte/rv32i/generated/$width"
 flags="-DISSUE_WIDTH=$width"
 opt=()
 case "$width" in
-  weft64|dash64|step64|pool64|line64|pool128|silk64|flight64|ribbon64)
+  weft64|dash64|step64|pool64|line64|pool128|silk64|flight64|harp64|ribbon64)
     opt=(-MAKEFLAGS "OPT_FAST=-O3")
     top=RiscvSpeculative
     name=$width
     flags="-DISSUE_WIDTH=4 -DSPECULATIVE -DD7_PACKED -DD7_LSU -DD7_TWO_LOADS"
-    case "$name" in flight64) flags+=" -DD7_LOAD_RETRY";; esac
+    case "$name" in flight64|harp64) flags+=" -DD7_LOAD_RETRY";; esac
     rtl="$sim/../../rtl/DeepNyte/rv32i/generated/$name"
     ;;
   pair32|quad32|quad64)
@@ -81,6 +81,12 @@ obj="$sim/build/$name${suffix}_obj"
 mkdir -p "$obj"
 if [[ $flags == *-DD7_PACKED* ]]; then
   printf '%s\n' '`verilator_config' 'public_flat -module "RiscvSpeculative" -var "*watchRam*"' > "$obj/ram.vlt"
+  if [[ $flags == *-DD7_LOAD_RETRY* ]]; then
+    # Keep the actual validation veto observable even when the predictor
+    # changes which internal nets Verilator would normally inline.
+    printf '%s\n' 'public_flat -module "RiscvSpeculative" -var "retry"' \
+      'public_flat -module "RiscvSpeculative" -var "exValid_*"' >> "$obj/ram.vlt"
+  fi
   opt+=("$obj/ram.vlt")
 fi
 if [[ $name == tandem || $name == tagwatch || $name == scout || $name == coupled ]]; then

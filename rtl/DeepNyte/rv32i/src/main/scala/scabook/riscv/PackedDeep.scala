@@ -12,7 +12,8 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         loadGap: Int = 5, continueStore: Boolean = false,
                         stores: Int = 8, pace: Boolean = false,
                         registerCut: Boolean = false, stageWrites: Boolean = false,
-                        localSelect: Boolean = false, aheadRead: Boolean = false) {
+                        localSelect: Boolean = false, aheadRead: Boolean = false,
+                        pattern: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
@@ -170,8 +171,22 @@ class PackedDeep(val c: PackedConfig) extends Module {
   // beat. The FIFO has no end-of-block delimiter in its dequeue rule.
   val fetch = RegInit("h80000000".U(32.W))
   io.fetchPc := fetch
-  val history = RegInit(VecInit(Seq.fill(256)(0.U(2.W))))
-  val table = RegInit(VecInit(Seq.fill(256)(
+  // In the longer-history experiment, retain 2-bit saturating counters
+  // but hash each PC with its last ten conditional outcomes. A small
+  // speculative copy advances at fetch, so a short loop need not wait
+  // for retirement to see its previous prediction. One validity vector
+  // discards all tentative histories on correction. Only commit trains.
+  val pcRows = if (c.pattern) 512 else 256
+  val depth = if (c.pattern) 10 else 2
+  def directionIndex(pc: UInt): UInt =
+    if (c.pattern) pc(10,2) ^ pc(18,10) else pc(9,2)
+  def counterIndex(row: UInt, h: UInt): UInt =
+    if (c.pattern) row ^ h(8,0) ^ h(9,3) else row
+  val history = RegInit(VecInit(Seq.fill(pcRows)(0.U(depth.W))))
+  val speculative = if (c.pattern) Some(Reg(Vec(pcRows, UInt(depth.W)))) else None
+  val speculate = RegInit(0.U(pcRows.W))
+  val predictions = collection.mutable.ArrayBuffer.empty[UInt]
+  val table = RegInit(VecInit(Seq.fill(pcRows)(
     VecInit(Seq.tabulate(4)(i => (if (i%2 == 1) 2 else 1).U(2.W))))))
   val queue = Mem(16, new PredictedWord)
   val qHead = RegInit(0.U(4.W))
@@ -187,7 +202,9 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val f = Wire(new PredictedWord)
     val pc = fetch + (4*i).U
     val w = io.fetch(i).inst
-    val addr = pc(9,2)
+    val addr = directionIndex(pc)
+    val recent = speculative.map(h => Mux(speculate(addr) && !refill, h(addr), history(addr)))
+      .getOrElse(history(addr))
     val jal = w(6,0) === RiscvOpcodes.JAL
     val cond = w(6,0) === RiscvOpcodes.BRANCH
     val immJ = Cat(Fill(12,w(31)), w(19,12), w(20), w(30,21), false.B)
@@ -195,13 +212,21 @@ class PackedDeep(val c: PackedConfig) extends Module {
     f.pc := pc
     f.word := io.fetch(i)
     f.ras := ReturnHint.canonical(w) && predictStack.valid(0)
-    follow(i) := jal || (cond && table(addr)(history(addr))(1)) || f.ras
+    follow(i) := jal || (cond && table(counterIndex(addr, recent))(recent(1,0))(1)) || f.ras
     f.next := Mux(f.ras, Cat(predictStack.words(0), 0.U(2.W)),
       Mux(follow(i), pc + Mux(jal, immJ, immB), pc + 4.U))
     push(i) := (if (i == 0) !halted && (refill || (!redirect && count <= 12.U))
       else push(i-1) && !follow(i-1))
     when(push(i)) { queue(qTail+i.U) := f }
+    speculative.foreach { h =>
+      val spec = push(i) && cond
+      when(spec) { h(addr) := Cat(recent(depth-2,0), follow(i)) }
+      predictions += Mux(spec, UIntToOH(addr, pcRows), 0.U(pcRows.W))
+    }
     f
+  }
+  if (c.pattern) {
+    speculate := Mux(redirect, 0.U, speculate) | union(predictions.toSeq)
   }
   val ingress = PopCount(push)
   val last = (ingress-1.U)(1,0)
@@ -535,12 +560,13 @@ class PackedDeep(val c: PackedConfig) extends Module {
       free(k) := recycle(k(3,0))
       recycle(k(3,0)) := e.old
     }
-    val p = e.fetch.pc(9,2)
+    val p = directionIndex(e.fetch.pc)
     val h = history(p)
-    val ctr = table(p)(h)
+    val counter = counterIndex(p, h)
+    val ctr = table(counter)(h(1,0))
     when(retires(i) && e.inst(6,0) === RiscvOpcodes.BRANCH) {
-      history(p) := Cat(h(0), r.taken)
-      table(p)(h) := Mux(r.taken, Mux(ctr.andR, ctr, ctr + 1.U), Mux(ctr.orR, ctr - 1.U, ctr))
+      history(p) := Cat(h(depth-2,0), r.taken)
+      table(counter)(h(1,0)) := Mux(r.taken, Mux(ctr.andR, ctr, ctr + 1.U), Mux(ctr.orR, ctr - 1.U, ctr))
     }
   }
   dontTouch(rapid_watchRamAddr)
