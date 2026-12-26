@@ -174,7 +174,12 @@ int main(int argc,char** argv) try {
 #endif
             s.pins.read(soc,deny);
 #ifdef TERRACE
-            for(auto& e:s.pins.events) if(e.valid) roi.event(cycle,h,e.mode,e.pc);
+            for(auto& e:s.pins.events) if(e.valid) {
+                // Front.Decoded currently forces FENCE.I to the precise path.
+                // Make a change to that contract visible to the cache test.
+                check((e.bits&0x707f)!=0x100f,"wide FENCE.I requires front-end invalidation");
+                roi.event(cycle,h,e.mode,e.pc);
+            }
 #endif
             s.pins.step(soc,ref,cycle,s,cycle>=logFrom && cycle<logTo?events:nullptr,exitval);
 #endif

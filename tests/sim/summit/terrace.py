@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 from regression import FIX, compare
 
-FOOTPRINTS = (32, 128, 512, 3072, 6144)
+FOOTPRINTS = (32, 80, 96, 128, 512, 3072, 6144, 8192)
 
 COMMON = r'''
 .option norvc
@@ -173,7 +173,8 @@ def main():
                    help="chase footprint; used only with --case chase")
     p.add_argument("--sim", type=Path, help="optional SummitNyte executable for harness comparison")
     p.add_argument("--wait", type=int, nargs="+", default=[0, 5])
-    p.add_argument("--cycles", type=int, default=2_000_000)
+    p.add_argument("--cycles", type=int, default=40_000_000)
+    p.add_argument("--timeout", type=int, default=1200, help="host seconds per simulated case")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     name = a.case + (f"-{a.footprint_kib}k" if a.case == "chase" else "")
@@ -193,7 +194,7 @@ def main():
         for wait in a.wait:
             trace = a.out / f"{name}.wait{wait}.trace"
             run(a.sim, "--elf", elf, "--wait", wait,
-                "--trace", trace, "--cycles", a.cycles, timeout=180)
+                "--trace", trace, "--cycles", a.cycles, timeout=a.timeout)
             print(f"PASS {name} wait={wait} matched={compare(ref, trace)}", flush=True)
 
 
