@@ -14,11 +14,12 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         registerCut: Boolean = false, stageWrites: Boolean = false,
                         localSelect: Boolean = false, aheadRead: Boolean = false,
                         pattern: Boolean = false, refillDispatch: Boolean = false,
-                        linkLogic: Boolean = false) {
+                        linkLogic: Boolean = false, registeredRead: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
   require(!localSelect || (registerCut && stageWrites && pace && !pooled))
+  require(!registeredRead || (aheadRead && stageWrites))
   require(!linkLogic || (aheadRead && pooled))
   require(!refillDispatch || registerCut)
   require(!aheadRead || (pace && registerCut && loadGap == 2 && !localSelect))
@@ -709,31 +710,43 @@ class PackedDeep(val c: PackedConfig) extends Module {
     val data = extend(raw, r.inst)
     // Only a locally validated response can announce readiness. A failed
     // speculative read does not deliver data, raise a fault or unblock a consumer.
+    // A registered read separates the SQ age/byte test and data mux
+    // from replay, execution and the ready vector. Only the offered tag
+    // wakes provisional consumers. A denied request retains its slot
+    // for a binding access and can never write a register or take a trap.
+    val (response, hit, key, tag, payload) = if (c.registeredRead) {
+      val key = RegNext(k)
+      val validNext = RegNext(valid, false.B) && !kill(key)
+      (validNext, validNext && RegNext(success), key, RegNext(t), RegNext(data))
+    } else (valid, success, k, t, data)
     val (v, slot, dest, wordIn) = (2 until math.max(2, c.loadGap-1)).foldLeft(
-      (success, k, t, data)) { case ((on, at, name, x), _) =>
+      (hit, key, tag, payload)) { case ((on, at, name, x), _) =>
       val next = RegNext(at)
       (RegNext(on, false.B) && !kill(next), next, RegNext(name), RegNext(x))
     }
     if (c.loadGap == 2) {
-      val provisional = if (c.localSelect) valid else success
-      forwarded += Mux(provisional, UIntToOH(t, c.phys), 0.U)
+      if (c.registeredRead) forwarded += Mux(valid, UIntToOH(t, c.phys), 0.U)
+      val provisional = if (c.localSelect) response else hit
+      forwarded += Mux(provisional, UIntToOH(tag, c.phys), 0.U)
       returns.foreach { ports =>
-        ports(j).dest := t
-        ports(j).data := data
-        ports(j).valid := success
+        ports(j).dest := tag
+        ports(j).data := payload
+        ports(j).valid := hit
       }
       val consumed = lanes.map(i => exValid(i) && !kill(pos(i)) &&
-        ((fields(i)(0) && ex(i).a === t) || (fields(i)(1) && ex(i).b === t))).reduce(_ || _)
-      if (c.localSelect) revoked += Mux(valid && !success, UIntToOH(t, c.phys), 0.U)
-      failed += valid && !success && consumed
+        ((fields(i)(0) && ex(i).a === tag) || (fields(i)(1) && ex(i).b === tag))).reduce(_ || _)
+      if (c.localSelect) revoked += Mux(response && !hit, UIntToOH(tag, c.phys), 0.U)
+      failed += response && !hit && consumed
     }
     write(dest, wordIn, v)
     wake(dest, v)
     late += oh(slot, v)
-    complete += oh(slot, v) | oh(k, valid && !success)
+    complete += oh(slot, v) | oh(key, response && !hit)
   }
   if (c.aheadRead) {
-    val nextLoad = lanes.map(i => Mux(loads(i), UIntToOH(ex(i).dst, c.phys), 0.U))
+    // Only the original one-clock schedule issues on address formation.
+    val nextLoad = if (c.registeredRead) Seq.empty else
+      lanes.map(i => Mux(loads(i), UIntToOH(ex(i).dst, c.phys), 0.U))
     earlyWake := union(forwarded.toSeq ++ nextLoad)
   } else if (c.loadGap == 2) earlyWake := union(forwarded.toSeq)
   if (c.localSelect && c.loadGap == 2) {
