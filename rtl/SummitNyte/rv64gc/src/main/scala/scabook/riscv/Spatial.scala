@@ -14,6 +14,7 @@ class Spatial(p: Summit) extends Module {
   val b = p.l1d.banks
   val io = IO(new Bundle {
     val enable = Input(UInt(n.W))
+    val deviceWord = if (p.packing.nonEmpty) Some(Input(UInt(61.W))) else None
     val resetPc = Input(Vec(n,UInt(64.W)))
     val time = Input(UInt(64.W))
     val pending = Input(Vec(n,UInt(12.W)))
@@ -26,14 +27,17 @@ class Spatial(p: Summit) extends Module {
     val commits = Output(Vec(width,new Retirement))
     val writes = Output(Vec(width,new Probe))
     val trap = Output(Vec(n,new Trap))
-    val internal = Output(Vec(n,new WindowStats(w)))
+    val internal = Output(Vec(n,new WindowStats(w,p.packing.nonEmpty)))
     val bank = Output(Vec(b,new BankCounters))
     val conflict = Output(UInt(b.W))
     val idle = Output(Bool())
   })
   val systems = Seq.fill(n)(Module(new SummitHart(p,w,width)))
   val controls = systems.map(_.io)
-  val engines = Seq.fill(n)(Module(new Window(p)).io)
+  require(p.packing.forall(_.shared))
+  val engines = Seq.fill(n) {
+    if (p.packing.nonEmpty) Module(new PackedWindow(p)).io else Module(new Window(p)).io
+  }
   val banks = Seq.fill(b)(Module(new DataBank(p)).io)
   val prefer = RegInit(false.B)
   val idle = banks.map(_.idle).reduce(_ && _)
@@ -123,7 +127,10 @@ class Spatial(p: Summit) extends Module {
       assert(requests(j).store === ports(j).write)
     }
   }
-  val supply = Seq.fill(n)(Module(new FetchCache(p.l1i,n,w)).io)
+  // One private I-cache quota per context. A second predicted block may
+  // reuse bytes already returned, without inventing a second miss port.
+  val scan = if(p.packing.exists(_.second)) 2*w else w
+  val supply = Seq.fill(n)(Module(new FetchCache(p.l1i,n,scan)).io)
   io.icFill := VecInit(supply.map(_.refill)).asUInt
   io.icSplit := VecInit(supply.map(_.split)).asUInt
   for (t <- controls.indices) {
@@ -148,6 +155,7 @@ class Spatial(p: Summit) extends Module {
     c.mem.read := port.read
     e.h <> systems(t).window.get
     e.enable := io.enable(t)
+    e.deviceWord.foreach(_ := io.deviceWord.get)
     io.trap(t) := c.trap
     io.internal(t) := e.stats
     for (j <- 0 until w) {
@@ -161,7 +169,12 @@ class Spatial(p: Summit) extends Module {
     c.fetch.read := f.bits(31,0) & Mux(c.fetch.size===1.U,"hffff".U,"hffffffff".U)
     c.fetch.error := c.fetch.address(63,28) =/= 8.U && c.fetch.address(63,6) =/= 64.U
     c.fetch.ready := f.ready && !draining
-    e.fetch.bits := f.bits
+    e.extra.foreach { second =>
+      val offset = second.address - e.fetch.address
+      second.ready := e.fetch.valid && f.ready && offset <= (w*4).U
+      second.bits := (f.bits >> (offset(log2Ceil(w*4),0)<<3))(32*w-1,0)
+    }
+    e.fetch.bits := f.bits(32*w-1,0)
     e.fetch.ready := f.ready
     assert(!c.fetch.valid || !e.fetch.valid)
     assert(!c.retire.valid || !e.h.commit.map(_.valid).reduce(_ || _))

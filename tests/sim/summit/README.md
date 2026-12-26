@@ -118,3 +118,7 @@ Changing the expected matrix CRC from 1fd7 to 1fd6 in a scratch build
 produced status 3 on the control and Paired hardware and a failing exit on
 Spike. Debugging with just the instruction count would miss that error.
 Use `--only coremark` to rebuild this case in a separate output directory.
+
+See [the packed-window gates](CREST.md) for Crest4, Crest8 and Crest Twin,
+including the two 100-iteration input sets, shared-load replay and the
+separate system control.
