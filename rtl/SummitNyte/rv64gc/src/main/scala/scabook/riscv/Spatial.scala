@@ -7,12 +7,14 @@ import chisel3.util._
 // One shared sector hierarchy and backing crossbar. The integer window is
 // split into spatial slices, with fixed issue reservations and independent
 // recovery. Each bank can serve either context, with alternating preference.
-class Spatial(p: Summit) extends Module {
+class Spatial(p: Summit, measured: Boolean = false) extends Module {
   val width = p.width.dispatch
   val n = p.threads
   val w = width / n
   val b = p.l1d.banks
   val io = IO(new Bundle {
+    val meter = if(measured) Some(Output(Vec(width,UInt(53.W)))) else None
+    val erased = if(measured) Some(Output(Vec(b,UInt(17.W)))) else None
     val enable = Input(UInt(n.W))
     val deviceWord = if (p.packing.nonEmpty) Some(Input(UInt(61.W))) else None
     val resetPc = Input(Vec(n,UInt(64.W)))
@@ -36,9 +38,9 @@ class Spatial(p: Summit) extends Module {
   val controls = systems.map(_.io)
   require(p.packing.forall(_.shared))
   val engines = Seq.fill(n) {
-    if (p.packing.nonEmpty) Module(new PackedWindow(p)).io else Module(new Window(p)).io
+    if (p.packing.nonEmpty) Module(new PackedWindow(p,measured)).io else Module(new Window(p)).io
   }
-  val banks = Seq.fill(b)(Module(new DataBank(p)).io)
+  val banks = Seq.fill(b)(Module(new DataBank(p,measured)).io)
   val prefer = RegInit(false.B)
   val idle = banks.map(_.idle).reduce(_ && _)
   io.idle := idle
@@ -106,6 +108,10 @@ class Spatial(p: Summit) extends Module {
       // claimant, so misses cannot block a hit from the other thread.
       when(loAndHi(choices)) { pick := !pick }
     }
+    io.erased.foreach { v =>
+      val tag = a.observe.get
+      v(k) := Cat(tag.invalid,tag.l1,tag.l2)
+    }
     io.ram(k) <> a.ram
     io.bank(k) := a.stats
   }
@@ -116,6 +122,16 @@ class Spatial(p: Summit) extends Module {
       val a = banks(k)
       Seq((route(k)(j),a.ready,a.data)) ++
         a.extra.toSeq.map(x => (second(k)(j),x.ready,x.data))
+    }
+    io.meter.foreach { v =>
+      val m = banks.indices.map { k =>
+        val tag = banks(k).observe.get
+        val valid = (route(k)(j) || second(k)(j)) && tag.active
+        val hit = Mux(route(k)(j),tag.primary,tag.secondary)
+        (valid,valid && hit)
+      }
+      v(j) := Cat(m.map(_._1).reduce(_ || _),m.map(_._2).reduce(_ || _),
+        accepted(j),engines(j/w).demand.get(j%w))
     }
     ports(j).ready := responses.map { case (grant,ready,_) => grant && ready }.reduce(_ || _)
     ports(j).read := Mux1H(responses.map(_._1),responses.map(_._3))

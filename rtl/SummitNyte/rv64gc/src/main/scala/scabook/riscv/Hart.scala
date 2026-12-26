@@ -362,6 +362,7 @@ object GenerateSummit extends App {
     case "guarded-twin" => () => new Spatial(Summit.guardedTwin)
     case "flight" => () => new SummitSystem(Summit.flight)
     case "split" => () => new SummitSystem(Summit.splitScan)
+    case "crest-twin-meter" => () => new Spatial(Summit.crestTwin,measured=true)
     case "crest-twin" => () => new Spatial(Summit.crestTwin)
     case "crest4" => () => new SummitSystem(Summit.crest4)
     case "crest8" => () => new SummitSystem(Summit.crest8)

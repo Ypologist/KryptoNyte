@@ -53,8 +53,8 @@ class StoreFile(depth: Int, base: UInt) {
 // Span/Knot-style per-instruction allocation and recovery. Decode and
 // retirement may cross any number of predicted fall-through boundaries.
 // The precise hart is the sole owner of architecturally visible state.
-class PackedWindow(p: Summit) extends Module {
-  val io = IO(new WindowIO(p))
+class PackedWindow(p: Summit, measured: Boolean = false) extends Module {
+  val io = IO(new WindowIO(p,measured))
   val cfg = p.packing.get
   val ways = p.threads
   val w = p.width.dispatch / ways
@@ -514,6 +514,20 @@ class PackedWindow(p: Summit) extends Module {
   }
   val pushed = PopCount(alloc)
   front.take := pushed
+  io.demand.foreach { port =>
+    val sequence = RegInit(1.U(40.W))
+    val identities = Mem(n,UInt(40.W))
+    require(rb<=8)
+    for(j <- lanes) {
+      when(alloc(j)) { identities(newSlots(j)) := sequence+j.U }
+      val index = Mux(usedPorts(j),Mux1H(probe.map(_(j)),idx),at(j))
+      // 0 early load, 1 validation read, 2 store.
+      val phase = Mux(usedPorts(j),0.U,Mux(d(j).store,2.U,1.U))
+      port(j) := Cat(identities(index),index.pad(8),phase)
+    }
+    sequence := sequence + pushed
+    assert(sequence =/= 0.U)
+  }
   val released = union(lanes.map(j => one(pop(j),at(j))))
   val admitted = union(lanes.map(j => one(alloc(j),newSlots(j))))
   val spent = union(lanes.map(j => one(alloc(j),dest(j),regs)))
