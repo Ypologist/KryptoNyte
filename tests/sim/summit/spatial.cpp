@@ -81,6 +81,9 @@ int main(int argc,char** argv) try {
     }
     check(harts>=1 && harts<=THREADS && latency && wait<1024 && tick && (boot != bool(soc.tohost)),"settings");
     check(!ref.stream || harts==1,"use an independent reference for a single stream");
+#ifdef PACKED
+    const bool replayLog=std::getenv("SUMMIT_REPLAY_LOG")!=nullptr;
+#endif
     Verilated::threadContextp()->threads(1);
     VSpatial d;
     Bus bus[]={BUS(io_ram_0),BUS(io_ram_1),BUS(io_ram_2),BUS(io_ram_3),
@@ -171,6 +174,19 @@ int main(int argc,char** argv) try {
             }
         }
         iFills+=__builtin_popcount(d.io_icFill);iSplits+=__builtin_popcount(d.io_icSplit);
+#ifdef PACKED
+        // Short shared-load replay fixture. Log accepted data probes
+        // separately from reads by the precise, serial path.
+        if (log && replayLog) {
+            if (d.io_internal_0_detail_probe && !d.io_internal_0_detail_retry)
+                fprintf(stderr,"early h0 cycle=%lu mask=%u\n",cycles,d.io_internal_0_detail_probe);
+            if (d.io_internal_0_precise)
+                fprintf(stderr,"step h0 cycle=%lu\n",cycles);
+            auto& serial=bus[BANKS];
+            if (serial.valid && serial.ready && !serial.write && !d.io_owner)
+                fprintf(stderr,"read h0 cycle=%lu addr=%lx value=%lx\n",cycles,serial.address,serial.read);
+        }
+#endif
         TRAP(0);
         unsigned i0=__builtin_popcount(d.io_internal_0_issue);
         unsigned i1=0;
