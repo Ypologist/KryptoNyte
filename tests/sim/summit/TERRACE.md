@@ -244,3 +244,10 @@ on the selected hart, so check the count against Spike and keep other
 user jobs off that logical CPU. The bare-metal experiment additionally
 compares every retirement against Spike. Keep the ELF identities and
 the two experiments separate.
+
+The reusable post-run check is `bash "$v/linux/gu100/check.sh" CASE LOGS`
+for caches. Append `--direct` for the matching RAM control. It verifies
+the six input hashes, the complete ordered UART markers and CRC tuple,
+the boot-hart identity, U-mode count and interval arithmetic and both
+shell-stop records. Use this check on completed logs if the outer shell
+was interrupted. Keep the original exit status alongside the new check.
