@@ -13,11 +13,12 @@ case class PackedConfig(entries: Int = 64, pooled: Boolean = false,
                         stores: Int = 8, pace: Boolean = false,
                         registerCut: Boolean = false, stageWrites: Boolean = false,
                         localSelect: Boolean = false, aheadRead: Boolean = false,
-                        pattern: Boolean = false) {
+                        pattern: Boolean = false, refillDispatch: Boolean = false) {
   require(Set(64, 128).contains(entries))
   require(loadGap >= 2 && loadGap <= 5)
   require(Set(8, 16, 32).contains(stores))
   require(!localSelect || (registerCut && stageWrites && pace && !pooled))
+  require(!refillDispatch || registerCut)
   require(!aheadRead || (pace && registerCut && loadGap == 2 && !localSelect))
   val phys = entries + 32 + 16
   val tag = log2Ceil(phys)
@@ -241,21 +242,48 @@ class PackedDeep(val c: PackedConfig) extends Module {
   // Per-slot checkpoint after each control, including preceding writers
   // from this same rename group. Restore is independent of head progress.
   val alloc = Wire(Vec(4, Bool()))
-  val incoming = lanes.map(i => queue(qHead+i.U))
+  // A registered redirect can allocate the non-store prefix of the
+  // corrected fetch directly behind the surviving control. Do not
+  // reserve a new ticket on the edge which rewinds the store queue.
+  val direct = if (c.refillDispatch) refill else false.B
+  val recoveredTail = cut + 1.U
+  val restoreTicket = entries(cut).ticket
+  // Fall through a short FIFO. New words are still written into
+  // the ring. Advance its read cursor only by the admitted prefix.
+  val queued = Mux(direct, 0.U, count)
+  val incoming = lanes.map { i =>
+    val old = queue(qHead+i.U)
+    if (c.refillDispatch) {
+      val fresh = VecInit(packet)((i.U(3.W) - queued)(1,0))
+      Mux(i.U < queued, old, fresh)
+    } else old
+  }
+  val supply = if (c.refillDispatch) queued + ingress else count
+  val start = if (c.refillDispatch) Mux(direct, recoveredTail, tail) else tail
+  val initialMap = if (c.refillDispatch) Mux(direct, maps(cut), rename) else rename
+  val initialStack = if (c.refillDispatch) Mux(direct, stacks(cut), dispatchedStack) else dispatchedStack
   val decode = incoming.map(f => Scalar.decode(f.pc, f.word, zmmul = true))
   val stores = decode.map(_.c.memWrite)
-  val positions = lanes.map(i => tail + i.U)
+  val positions = lanes.map(i => start + i.U)
   val offsets = lanes.map(i => if (i == 0) 0.U else PopCount(stores.take(i)))
-  val tickets = offsets.map(sqTail + _)
+  val firstTicket = if (c.refillDispatch) Mux(direct, restoreTicket, sqTail) else sqTail
+  val tickets = offsets.map(firstTicket + _)
   val sqFree = c.stores.U - (sqTail - sqHead)
-  val credit = n.U - used
-  val nextMap = lanes.foldLeft((rename, dispatchedStack)) { case ((map, ras), i) =>
+  val surviving = if (c.refillDispatch) Mux(direct, age(cut) +& 1.U, used) else used
+  val credit = n.U - surviving
+  val nextMap = lanes.foldLeft((initialMap, initialStack)) { case ((map, ras), i) =>
     val op = decode(i)
     val pc = incoming(i).pc
     val k = positions(i)
     val slot = Wire(new PackedSlot(c))
-    alloc(i) := !redirect && !halted && i.U < count && i.U < credit &&
-      offsets(i) +& stores(i) <= sqFree
+    val required = offsets(i) +& stores(i)
+    if (c.refillDispatch) {
+      val allowSlot = Mux(direct, !required.orR, required <= sqFree)
+      alloc(i) := allowSlot && !halted && i.U < supply && i.U < credit
+    } else {
+      alloc(i) := !redirect && !halted && i.U < count && i.U < credit &&
+        required <= sqFree
+    }
     slot.fetch := incoming(i)
     slot.a := Mux(op.useA, map(op.dec.rs1), 0.U)
     slot.b := Mux(op.useB, map(op.dec.rs2), 0.U)
@@ -283,17 +311,27 @@ class PackedDeep(val c: PackedConfig) extends Module {
   qTail := qTail + ingress
   count := count + ingress - added
   sqTail := sqTail + PopCount(lanes.map(i => alloc(i) && stores(i)))
-  val restoreTicket = entries(cut).ticket
   sq.rewind(restoreTicket, redirect)
   when(redirect) {
     if (!c.registerCut) { stack := stacks(cut) }
-    dispatchedStack := stacks(cut)
-    rename := maps(cut)
-    tail := cut + 1.U
+    if (c.refillDispatch) {
+      tail := recoveredTail + added
+      assert(!(alloc.asUInt & bits(stores)).orR)
+      assert(added <= ingress && added <= credit)
+    } else {
+      dispatchedStack := stacks(cut)
+      rename := maps(cut)
+      tail := cut + 1.U
+    }
     sqTail := restoreTicket
     if (c.registerCut) {
-      qHead := qTail
-      count := ingress
+      if (c.refillDispatch) {
+        qHead := qTail + added
+        count := ingress - added
+      } else {
+        qHead := qTail
+        count := ingress
+      }
     } else {
       qTail := 0.U; qHead := 0.U; count := 0.U
     }
@@ -685,12 +723,13 @@ class PackedDeep(val c: PackedConfig) extends Module {
     Mux(done(head), 5.U, 4.U)))
   val watchRamParts = VecInit(lanes.map(i => Mux(accept(i) && ex(i).store &&
     !fields(i).andR, fields(i), 0.U(2.W))))
-  val watchRamStoreBlock = count.orR && credit.orR && !alloc(0) && !redirect
+  val watchRamStoreBlock = supply.orR && credit.orR && !alloc(0) && !redirect
   Seq(watchRamLive, watchRamSupply, watchRamReady, watchRamStall, watchRamParts,
     watchRamStoreBlock).foreach(x => dontTouch(x))
   events.occupiedRows := (used + 3.U) >> 2
   events.pending := PopCount(pending)
-  events.blockedRob := !credit.orR
+  // Count occupancy before any same-edge redirect frees a suffix.
+  events.blockedRob := (if (c.refillDispatch) used === n.U else !credit.orR)
   events.redirect := redirect
   events.contention := (candidates & ~chosen).orR
   events.issueMask := bits(issue)
@@ -707,6 +746,10 @@ class PackedDeep(val c: PackedConfig) extends Module {
   io.issued := PopCount(issue)
   io.block := Mux(redirect, Block.redirect, Mux(ordered && !io.mem.ready, Block.waitMem,
     Mux(!used.orR, Block.fill, Block.full)))
+  if (c.refillDispatch) {
+    assert(qTail - qHead === count(3,0))
+    assert(added <= supply && added <= credit)
+  }
   assert(used <= n.U && count <= 16.U && sqTail - sqHead <= c.stores.U)
   assert(used(c.index-1,0) === tail - head)
   assert(retired <= remain && PopCount(need) <= 1.U)

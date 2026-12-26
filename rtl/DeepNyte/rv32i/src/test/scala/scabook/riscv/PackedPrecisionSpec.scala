@@ -27,6 +27,8 @@ class Flight64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true
 
 class Harp64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true))
 
+class Turn64PrecisionSpec extends PackedPrecisionSpec(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true))
+
 abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
   it should "retire compactly and preserve precise order across redirects, faults and wrap" in {
     simulate(new PackedDeep(config)) { dut =>
@@ -183,6 +185,21 @@ abstract class PackedPrecisionSpec(config: PackedConfig) extends AnyFlatSpec {
       assert(laps.stores == (1 to 70).map(i => (44L, 15L, i.toLong)))
       io.trap.pc.expect((base + packed.size*4).U)
       io.trap.cause.expect(3.U)
+      // Redirect while the queue is populated. The target's two
+      // dependent writers may use free names from the annulled suffix.
+      // Leave the first store and everything after it in the FIFO.
+      // Vary alignment across a complete wrap of both ring and queue.
+      for (prefix <- Seq(0, 59, 60, 61, 62, 63, 124, 127)) {
+        val padding = Vector.fill(prefix)(addi(11, 11, 1))
+        val repaired = run(padding ++ Vector(addi(1, 0, 7), mul, beq(6, 6, 16),
+          addi(1, 0, 99), sw(1, 72), sw(6, 76),
+          addi(1, 1, 1), addi(1, 1, 1), sw(1, 80), addi(1, 1, 1), sw(1, 84), stop),
+          stallStore = 0)
+        assert(repaired.repairs == 1)
+        assert(repaired.retired.drop(prefix).map(_._1 - prefix) == Vector(0,1,2,6,7,8,9,10))
+        assert(repaired.stores == Vector((80L,15L,9L), (84L,15L,10L)))
+      }
+
       val misaligned = run(Vector(addi(1, 0, 17), sw(1, 48), sw(1, 3), sw(1, 52), stop))
       assert(misaligned.stores == Vector((48L, 15L, 17L)))
       assert(misaligned.retired.map(_._1) == Vector(0,1))
