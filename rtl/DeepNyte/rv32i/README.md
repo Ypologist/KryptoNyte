@@ -211,3 +211,40 @@ bash physical_design/asap7/sta.sh "$ASAP7_OUT/$core"
 See [the timing experiment](../../../physical_design/asap7/PACKED_TIMING.md)
 for the comparison boundaries and source revisions. The clock proxies
 exclude the RAM environment, placement, interconnect and clock trees.
+
+### Testing instruction supply at fixed four-wide retirement
+
+The next two **IPC experiments** start from `span64`. They retain its 64
+instruction credits, 112 physical names, age-ordered selection, speculative
+load wake and repair, eight-store queue, two data read paths, four pipelined
+products, folded direction predictor, speculative return stack and precise
+retirement. Select one by name. No default changes.
+
+* `braid64` adds a second independent four-word instruction read. A
+  512-entry tagged table guesses the successor of the first packet, with
+  a sequential guess on a miss. The first packet's actual prediction
+  must agree before any extra word can enter the 16-word queue. A stale
+  read, including a fetch error, cannot become an architectural fault.
+  A fault from an accepted continuation still travels with its instruction.
+* `knot64` keeps both reads. After the ordinary grants, otherwise idle
+  lanes 2 and 3 may consume the two integer results on lanes 0 and 1 on
+  the same edge. Both input tags must match ready or supplied operands.
+  The load quota still applies. Every consumer has its own destination,
+  fault status and retirement slot. This is one forwarding step.
+
+Both require the extended instruction interface. Eight available instruction
+words do **not** give eight decoders or eight retirements. The extra read
+bandwidth and combinational forwarding have real costs. No clock is
+inferred from earlier mapped designs.
+
+```bash
+for core in braid64 knot64; do
+  bash tests/sim/check_window.sh "$core" || exit 1
+  LSU_OUT="$PWD/tests/output/$core/waits" bash tests/sim/issue_study/lsu/fixtures.sh "$core" || exit 1
+  LSU_OUT="$PWD/tests/output/$core/ports" bash tests/sim/issue_study/lsu/cumulative.sh "$core" || exit 1
+done
+```
+
+The tests in `PackedPrecisionSpec.scala` cover a stale second packet and
+an accepted continuation. Keep the register-resident, sliding and compiled
+FIR kernels separate from each other and from the two GU100 input sets.
