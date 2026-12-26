@@ -125,6 +125,10 @@ object GenerateDeep extends App {
     case List("harp64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true))
     case List("turn64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true))
     case List("span64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true))
+    case List("quay64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, prefixRank = true))
+    case List("cove64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, striped = true, parallelRank = true))
+    case List("bay64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true, striped = true))
+    case List("arc64") => Some(PackedConfig(pace = true, loadGap = 2, continueStore = true, registerCut = true, pooled = true, aheadRead = true, pattern = true, refillDispatch = true, linkLogic = true, registeredRead = true, stageWrites = true))
     case _ => None
   }
   require(!mul || packed.isEmpty, "Packed cores already implement Zmmul")

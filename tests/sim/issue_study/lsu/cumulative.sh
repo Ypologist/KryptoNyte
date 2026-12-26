@@ -27,7 +27,7 @@ exercise() {
   local packed=() legacy=()
   for cpu in "$@"; do
     case "$cpu" in
-      step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|span64|ribbon64|weft64|dash64) packed+=("$cpu");;
+      step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|arc64|bay64|cove64|quay64|span64|ribbon64|weft64|dash64) packed+=("$cpu");;
       *) legacy+=("$cpu");;
     esac
   done
@@ -41,6 +41,6 @@ exercise() {
 exercise "$out/cumulative" "$@"
 wide=()
 for cpu in "$@"; do
-  case "$cpu" in step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|span64|ribbon64|weft64|dash64|carry64|launch64|pulse64|surge64|spark64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64) wide+=("$cpu");; esac
+  case "$cpu" in step64|pool64|line64|pool128|silk64|flight64|harp64|turn64|arc64|bay64|cove64|quay64|span64|ribbon64|weft64|dash64|carry64|launch64|pulse64|surge64|spark64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64) wide+=("$cpu");; esac
 done
 if ((${#wide[@]})); then exercise "$out/isolated" "${wide[@]}"; fi
