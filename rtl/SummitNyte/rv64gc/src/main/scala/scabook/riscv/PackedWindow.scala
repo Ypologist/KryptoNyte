@@ -78,6 +78,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val n = p.perHart
   val slots = 0 until n
   val lanes = 0 until w
+  val mapped = if(cfg.inlet) 96 else 64
+  val fpTimes = if(cfg.inlet) Inlet.times else Shoal.times
   val regs = p.prf / ways
   val rb = log2Ceil(n)
   val tb = log2Ceil(regs)
@@ -94,14 +96,15 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val nb = p.pipes.branch / ways
   val nl = p.pipes.loads / ways
   val ns = p.pipes.stores.min(p.pipes.addresses) / ways
-  require((w==4 || w==8 || (w==10 && cfg.delivery.isDefined)) && n>=2*w && regs==n+64 && p.fastFp && p.protectedMemory)
+  require((w==4 || w==8 || (w==10 && cfg.delivery.isDefined)) && n>=2*w && regs==n+mapped && p.fastFp && p.protectedMemory)
   require(Seq(limit,iw,cw,nl,mul,nb,ns,nfp).forall(i => i>0 && i<=w))
   require((iw <= (p.pipes.simple+p.pipes.complex)/ways || cfg.delivery.isDefined) && maxLoads>=w && depth>=w)
   require(p.iq / ways >= n && p.checkpoints / ways >= n)
   val h = io.h
   val active = RegInit(false.B)
   val precise = RegInit(false.B)
-  val start = h.offer && !active && !precise && io.enable
+  private val single = h.vectors.map(_.single.valid).getOrElse(false.B)
+  val start = h.offer && !active && (!precise || single) && io.enable
   val abort = active && (h.interrupt || !io.enable)
   val run = active && !abort
   val front = Module(new PackedSupply(p,w,grove)).io
@@ -109,6 +112,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   transport.foreach(_ <> front.hub.get)
   front.pages.foreach(_ := h.pages.get)
   front.fs := h.fs
+  front.vEnabled.foreach(_ := h.vectors.get.enabled)
   front.frm := h.frm
   io.fetch <> front.fetch
   io.extra.foreach(_ <> front.extra.get)
@@ -121,7 +125,10 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   def plus(a: UInt,b: UInt) = Ring.add(a,b,n)
   require(!cfg.shoal || pooled)
   def isFp(d: Decoded) = d.arithmeticFp(cfg.shoal)
-  def name(d: Decoded) = Cat(isFp(d),d.rd)
+  def isV(d: Decoded) = if(cfg.inlet) Inlet.arithmetic(d.inst) else false.B
+  def name(d: Decoded) = if(cfg.inlet) Cat(isV(d),isFp(d),d.rd) else Cat(isFp(d),d.rd)
+  def fpClass(d: Decoded) = if(cfg.inlet) Inlet.classes(d,h.vectors.get.config.wide) else Shoal.classes(d)
+  def group(x: UInt) = if(cfg.inlet) x.pad(7) else x
   val head = RegInit(0.U(rb.W))
   val tail = RegInit(0.U(rb.W))
   val used = RegInit(0.U(log2Ceil(n+1).W))
@@ -135,17 +142,18 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val next = Mem(n,UInt(64.W))
   val flags = Mem(n,UInt(5.W))
   val bad = RegInit(0.U(n.W))
-  val classes = Reg(Vec(n,UInt((if(cfg.shoal) 6+Shoal.times.size else 6).W)))
-  val maps = Mem(n,Vec(64,UInt(tb.W)))
+  val classes = Reg(Vec(n,UInt((if(cfg.shoal) 6+fpTimes.size else 6).W)))
+  val maps = Mem(n,Vec(mapped,UInt(tb.W)))
   val stacks = Mem(n,new Links)
   val committed = RegInit(0.U.asTypeOf(new Links))
   val dispatched = Reg(new Links)
   val free = Reg(Vec(n,UInt(tb.W)))
-  val rat = Reg(Vec(64,UInt(tb.W)))
+  val rat = Reg(Vec(mapped,UInt(tb.W)))
   val value = Mem(regs,UInt(64.W))
+  val upper = if(cfg.inlet) Some(Mem(regs,UInt(64.W))) else None
   val written = RegInit(0.U(regs.W))
   val ready = RegInit(0.U(regs.W))
-  val first64 = ((BigInt(1)<<64)-1).U(regs.W)
+  val first64 = ((BigInt(1)<<mapped)-1).U(regs.W)
   val sqBase = RegInit(0.U(qb.W))
   val sqTail = RegInit(0.U(qb.W))
   val sq = new StoreFile(depth,sqBase)
@@ -163,13 +171,19 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val flush = resetWindow || ahead
   val busy = used.orR
   private val recent = shared.flatMap(_.preview).map(_.map { r =>
-    (one(r.valid,names(r.bits.tag).dst,regs),r.bits.value)
+    (one(r.valid,names(r.bits.tag).dst,regs),r.bits.value,r.bits.high)
   })
   private val incoming = recent.map(xs => union(xs.map(_._1)))
   val awakeNow = incoming.map(ready | _).getOrElse(ready)
   def operand(a: UInt) = {
-    val saved = Mux(written(a),value(a),Mux(a(5),h.f(a(4,0)),h.x(a(4,0))))
+    val scalar = Mux(a(5),h.f(a(4,0)),h.x(a(4,0)))
+    val fallback = h.vectors.map(v => Mux(a(6),v.regs(a(4,0))(63,0),scalar)).getOrElse(scalar)
+    val saved = Mux(written(a),value(a),fallback)
     recent.map(xs => Mux(incoming.get(a),Mux1H(xs.map(z => z._1(a) -> z._2)),saved)).getOrElse(saved)
+  }
+  def high(a: UInt): UInt = {
+    val saved = Mux(written(a),upper.get(a),h.vectors.get.regs(a(4,0))(127,64))
+    Mux(incoming.get(a),Mux1H(recent.get.map(z => z._1(a) -> z._3.get)),saved)
   }
   def distance(i: UInt) = Ring.distance(head,i,n)
   def older(a: UInt,b: UInt) = (a < head) === (b < head) && a < b || (a >= head && b < head)
@@ -286,13 +300,14 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     prefix = pop(j)
     val c = h.commit(j)
     c.valid := pop(j)
-    c.rd := b.rd
+    c.rd := Mux(isV(b),0.U,b.rd)
+    h.vectors.foreach(_.data(j) := Cat(upper.get(before(j).dst),raw))
     c.fp := isFp(b)
     c.pc := b.pc
     c.insn := b.raw
     c.mode := h.mode
     c.data := Mux(name(b).orR,raw,0.U)
-    c.flags := Mux(isFp(b),flags(k),0.U)
+    c.flags := Mux(isFp(b) || isV(b),flags(k),0.U)
     val pc = next(k)
     val train = front.train(j)
     train.valid := pop(j) && b.control && b.op =/= 111.U
@@ -317,7 +332,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val consumed = PopCount(pop)
   h.resume := resume
   h.hold := active || start
-  stop := abort || replay.asUInt.orR || (run && front.empty && !busy)
+  stop := abort || replay.asUInt.orR || (run && Mux(single,pop(0),front.empty && !busy))
   when(stop && !abort) { precise := true.B }
   when(!io.enable || !h.offer || h.interrupt) { precise := false.B }
   when(start) { active := true.B }
@@ -365,7 +380,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     def open(group: Seq[Bool], cap: Int) = if (j<cap) true.B else count(group.take(j)) < cap.U
     val ports = Seq((load,open(ldOps,nl)),(store,open(stOps,ns)),(branch,open(brOps,nb)),
       (complex,open(mulOps,mul)),(fp,open(fpOps,nfp)),(divide,count(divOps.take(j)) < divCount))
-    val resources = if(cfg.shoal) ports ++ Shoal.times.indices.map(i =>
+    val resources = if(cfg.shoal) ports ++ fpTimes.indices.map(i =>
       (bits(classes.map(_(6+i))),true.B)) else ports
     val blocked = shared match {
       case None => union(ports.map { case (mask,ok) => Mux(ok,0.U(n.W),mask) })
@@ -418,11 +433,17 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       val fall = X.next(op.pc,op.raw)
       val a = shared.get.slot(j)
       val kind = Cat(divOps(j),fpOps(j),mulOps(j),brOps(j),stOps(j),ldOps(j))
-      a.kind := (if(cfg.shoal) Cat(Mux(fpOps(j),Shoal.classes(op),0.U),kind) else kind)
+      a.kind := (if(cfg.shoal) Cat(Mux(fpOps(j),fpClass(op),0.U),kind) else kind)
       a.inst := op.inst
       a.a := left(j)
       a.b := right(j)
       a.c := operand(src(j).c)
+      a.vector.foreach { v =>
+        v.a := high(src(j).a)
+        v.b := high(src(j).b)
+        v.c := high(src(j).c)
+        v.shape := h.vectors.get.config
+      }
       a.tag := idx(j)
       a.pc := op.pc
       a.fall := fall
@@ -660,7 +681,10 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       val r = reply.bits.tag
       when(reply.valid) {
         assert(waiting(r) && !flush)
-        if(k >= mul+dividers) { flags(r) := reply.bits.flags }
+        if(k >= mul+dividers) {
+          flags(r) := reply.bits.flags
+          upper.foreach(_(names(r).dst) := reply.bits.high.get)
+        }
       }
       record(reply.valid,r,names(r).dst,reply.bits.value)
     }
@@ -673,12 +697,23 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val newSlots = lanes.map(j => plus(tail,j.U))
   val dest = newSlots.map(free(_))
   val available = n.U-used
-  val supply = front.available
+  val supply = Mux(single,(!busy).asUInt,front.available)
   shared.foreach { ctx =>
     val can = Mux(supply < available,supply,available)
     ctx.wantPush := Mux(run && !flush,Mux(can < limit.U,can,limit.U),0.U)
   }
-  val ins = front.out
+  val ins = h.vectors.map { v =>
+    val result = WireDefault(front.out)
+    when(single) {
+      val one = result(0)
+      one.pc := h.pc
+      one.raw := v.single.bits
+      one.inst := v.single.bits
+      one.prediction := h.pc + 4.U
+      assert(!busy || used===1.U)
+    }
+    result
+  }.getOrElse(front.out)
   val pushStores = lanes.map(j => alloc(j) && ins(j).store)
   val pushLoads = lanes.map(j => alloc(j) && ins(j).load)
   val loads = PopCount(live & load)
@@ -699,24 +734,31 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val granted = shared.map(c => admit && j.U < c.push).getOrElse(admit)
     alloc(j) := granted && (j < limit).B && j.U < available && j.U < supply && space
     admit = alloc(j)
-    copies.foreach(_(j) := ratNext(Cat(false.B,Mux(Fold.sourceB(op),op.r2,op.r1))))
-    namesForStore.foreach(_(j) := ratNext(Cat(false.B,op.r2)))
+    copies.foreach(_(j) := ratNext(group(Cat(false.B,Mux(Fold.sourceB(op),op.r2,op.r1)))))
+    namesForStore.foreach(_(j) := ratNext(group(Cat(false.B,op.r2))))
     val nextMap = WireDefault(ratNext)
     when(alloc(j) && rd.orR) { nextMap(rd) := t }
     stackNext = Links.step(stackNext,op,alloc(j))
     when(alloc(j)) {
       val r = names(k)
       val fop = isFp(op)
-      r.a := ratNext(Cat(fop,op.r1))
+      val vec = isV(op)
+      def vectorName(v: UInt,normal: UInt) = if(cfg.inlet) Mux(vec,Cat(2.U(2.W),v),normal) else normal
+      r.a := ratNext(vectorName(op.inst(24,20),Cat(fop,op.r1)))
       val second = Cat(fop,Mux(fop,op.inst(24,20),op.r2))
-      r.b := ratNext(if(cfg.shoal) Mux(op.root,0.U,second) else second)
-      r.c := ratNext(Mux(op.fusion,Cat(true.B,op.inst(31,27)),0.U))
+      val other = vectorName(op.inst(19,15),second)
+      r.b := ratNext(if(cfg.shoal) Mux(op.root || (vec && Inlet.sqrt(op.inst)),0.U,other) else second)
+      // The old vd supplies a fused accumulator and any preserved elements.
+      // A full-width nonaccumulating op has no false vd dependence.
+      val preserve = h.vectors.map(v => v.config.start.orR ||
+        v.config.vl =/= Mux(v.config.wide,2.U,4.U) || Inlet.accumulate(op.inst)).getOrElse(false.B)
+      r.c := ratNext(Mux(vec && !preserve,0.U,vectorName(op.rd,Mux(op.fusion,Cat(true.B,op.inst(31,27)),0.U))))
       r.dst := t
       r.old := Mux(rd.orR,ratNext(rd),t)
       r.ticket := ticket(j)
       inst(k) := op
-      val kind = Cat(op.complex && op.func(2),fop,op.complex,op.control,op.store,op.load)
-      classes(k) := (if(cfg.shoal) Cat(Shoal.classes(op),kind) else kind)
+      val kind = Cat(op.complex && op.func(2),fop || vec,op.complex,op.control,op.store,op.load)
+      classes(k) := (if(cfg.shoal) Cat(fpClass(op),kind) else kind)
       when(op.control) { maps(k) := nextMap; stacks(k) := stackNext }
       assert(t.orR)
     }
@@ -788,7 +830,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       union(lanes.map(j => one(bypassed(j),dest(j),regs))))
   }
   val pushed = PopCount(alloc)
-  front.take := pushed
+  front.take := Mux(single,0.U,pushed)
   io.demand.foreach { port =>
     val sequence = RegInit(1.U(40.W))
     val identities = Mem(n,UInt(40.W))
@@ -830,10 +872,10 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     assert(e.started <= e.eligible && e.eligible <= e.unknown)
   }
   poisoned.foreach { state => state := Mux(resetWindow,0.U,stale & stay) }
-  front.start.valid := start || ahead
+  front.start.valid := (start && !single) || ahead
   front.start.bits := Mux(start,h.pc,target)
   front.stack := Mux(start,committed,stacks(cut))
-  front.cancel := stop
+  front.cancel := stop || single
   grove.foreach { c =>
     val port = front.predictorBus.get
     port.mode := direction.get
@@ -970,8 +1012,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     done := 0.U; bad := 0.U; pending := 0.U; waiting := 0.U
     sqBase := 0.U; sqTail := 0.U
     ready := first64; written := 0.U
-    for(i <- 0 until 64) rat(i) := i.U
-    for(i <- slots) free(i) := (64+i).U
+    for(i <- 0 until mapped) rat(i) := i.U
+    for(i <- slots) free(i) := (mapped+i).U
     dispatched := committed
   }
   when(active) {

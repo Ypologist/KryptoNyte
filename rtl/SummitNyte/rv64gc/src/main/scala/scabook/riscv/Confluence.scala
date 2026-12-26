@@ -6,7 +6,14 @@ import chisel3.util._
 
 // Two independent speculative histories. Each can nominate work for every
 // physical slot. The winning thread is also the return route for that slot.
-class Nomination(rb: Int, weave: Boolean, extra: Int) extends Bundle {
+class HighHalf extends Bundle {
+  val a = UInt(64.W)
+  val b = UInt(64.W)
+  val c = UInt(64.W)
+  val shape = new VShape
+}
+class Nomination(rb: Int, weave: Boolean, extra: Int, inlet: Boolean) extends Bundle {
+  val vector = if(inlet) Some(Output(new HighHalf)) else None
   val offer = Output(Bool())
   val grant = Input(Bool())
   val blocked = Input(UInt((6+extra).W))
@@ -25,7 +32,8 @@ class Nomination(rb: Int, weave: Boolean, extra: Int) extends Bundle {
   val taken = Input(Bool())
   val legal = Input(Bool())
 }
-class ReturnWord(rb: Int) extends Bundle {
+class ReturnWord(rb: Int, inlet: Boolean) extends Bundle {
+  val high = if(inlet) Some(UInt(64.W)) else None
   val tag = UInt(rb.W)
   val value = UInt(64.W)
   val flags = UInt(5.W)
@@ -34,13 +42,15 @@ class ContextPort(p: Summit) extends Bundle {
   private val w = p.width.issue
   private val rb = log2Ceil(p.rob)
   private val shoal = p.packing.exists(_.shoal)
-  val slot = Vec(w,new Nomination(rb,p.packing.exists(_.weave),if(shoal) Shoal.times.size else 0))
+  private val inlet = p.packing.exists(_.inlet)
+  val slot = Vec(w,new Nomination(rb,p.packing.exists(_.weave),
+    if(inlet) Inlet.times.size else if(shoal) Shoal.times.size else 0,inlet))
   // The issue-side bypass sees only registered arithmetic results, free
   // of any dependency on the redirect produced by this clock's winners.
-  val preview = if(shoal) Some(Input(Vec(p.pipes.floating,Valid(new ReturnWord(rb))))) else None
+  val preview = if(shoal) Some(Input(Vec(p.pipes.floating,Valid(new ReturnWord(rb,inlet))))) else None
   val flush = Output(Bool())
   val frm = Output(UInt(3.W))
-  val result = Input(Vec(p.packing.get.products+p.pipes.complex+p.pipes.floating,Valid(new ReturnWord(rb))))
+  val result = Input(Vec(p.packing.get.products+p.pipes.complex+p.pipes.floating,Valid(new ReturnWord(rb,inlet))))
   val wantPush = Output(UInt(log2Ceil(w+1).W))
   val wantPop = Output(UInt(log2Ceil(w+1).W))
   val push = Input(UInt(log2Ceil(w+1).W))
@@ -74,11 +84,15 @@ class SharedExecution(p: Summit) extends Module {
   val limits = Seq(p.pipes.loads.U,p.pipes.stores.U,p.pipes.branch.U,nm.U,nf.U,PopCount(free))
   val lanes = 0 until w
   val shoal = p.packing.exists(_.shoal)
-  val details = if(shoal) Shoal.times else Seq.empty[Int]
+  private val inlet = p.packing.exists(_.inlet)
+  require(!inlet || shoal)
+  private val roots = if(inlet) Some(Module(new InletRoots(rb+1)).io) else None
+  val details = if(inlet) Inlet.times else if(shoal) Shoal.times else Seq.empty[Int]
   val kind = Wire(Vec(w,UInt((6+details.size).W)))
   val owner = Wire(Vec(w,Bool()))
   val selected = Wire(Vec(w,Bool()))
   val args = Wire(Vec(w,new Bundle {
+    val vector = if(inlet) Some(new HighHalf) else None
     val inst = UInt(32.W)
     val a = UInt(64.W)
     val b = UInt(64.W)
@@ -101,9 +115,10 @@ class SharedExecution(p: Summit) extends Module {
   // A physical pipe accepts one instruction and has one write port.
   // due[k](d-1) means that edge now+d is reserved. Canceled cohorts
   // age out normally. They can cost a slot, never corrupt a new owner.
-  private val due = if(shoal) Seq.fill(nf)(RegInit(0.U(Shoal.times.max.W))) else Seq.empty
+  private val due = if(shoal) Seq.fill(nf)(RegInit(0.U(details.max.W))) else Seq.empty
   val assigned = if(shoal) Some(Wire(Vec(w,UInt(nf.W)))) else None
-  var available = Fill(nf,1.U(1.W))
+  val pairMask = "b110000".U(6.W)
+  var available = roots.map(r => Mux(r.busy,~pairMask,Fill(nf,1.U(1.W)))).getOrElse(Fill(nf,1.U(1.W)))
   for(j <- lanes) {
     val x = ctx(0).slot(j)
     val y = ctx(1).slot(j)
@@ -116,12 +131,15 @@ class SharedExecution(p: Summit) extends Module {
       // Place short operations on the first four pipes preferentially.
       // The two high-numbered pipes can also start divide and sqrt.
       val choices = details.map { d =>
-        available & VecInit(due.indices.map(k => (d <= 4 || k >= nf-2).B && !due(k)(d-1))).asUInt
+        if(d==11 || d==14)
+          Mux((available & pairMask) === pairMask && !due(nf-2)(d-1),16.U(nf.W),0.U(nf.W))
+        else available & VecInit(due.indices.map(k => (d <= 4 || k >= nf-2).B && !due(k)(d-1))).asUInt
       }
       val wanted = kind(j)(details.size+5,6)
       val route = PriorityEncoderOH(Mux1H(wanted.asBools,choices))
       assigned.get(j) := route
-      available = available & ~route
+      val occupied = if(inlet) Mux(wanted(6,5).orR,pairMask,route) else route
+      available = available & ~occupied
       assert(PopCount(wanted) === kind(j)(4) && route.orR === kind(j)(4))
       Cat(VecInit(choices.map(m => !m.orR)).asUInt,basic)
     } else basic
@@ -136,6 +154,7 @@ class SharedExecution(p: Summit) extends Module {
     assert(!(x.grant && y.grant) && !(kind(j) & blocked).orR)
     val a = args(j)
     def pick(u: UInt,v: UInt) = Mux(owner(j),v,u)
+    a.vector.foreach(_ := Mux(owner(j),y.vector.get,x.vector.get))
     a.inst := pick(x.inst,y.inst)
     a.a := pick(x.a,y.a)
     a.b := pick(x.b,y.b)
@@ -169,7 +188,7 @@ class SharedExecution(p: Summit) extends Module {
   // pre-redirect result even when the same slot number is reused.
   val flush = ctx.map(_.flush)
   val history = flush.map { kill =>
-    val depth = if(shoal) Shoal.times.max-1 else 6
+    val depth = if(shoal) details.max-1 else 6
     val past = RegInit(0.U(depth.W))
     past := Cat(past(depth-2,0),kill)
     past
@@ -182,6 +201,7 @@ class SharedExecution(p: Summit) extends Module {
       out.valid := valid && tag(rb)===t.U && !flush(t) && !dead
       out.bits.tag := tag(rb-1,0)
       out.bits.value := v
+      out.bits.high.foreach(_ := 0.U)
       out.bits.flags := flags
     }
   }
@@ -232,26 +252,60 @@ class SharedExecution(p: Summit) extends Module {
     val route = assigned.get.map(_(k))
     val (valid,a) = send(route)
     val booking = Mux1H(route,kind.map(bits => bits(details.size+5,6)))
-    val dates = Mux1H(booking.asBools,details.map(d => (BigInt(1) << (d-1)).U(Shoal.times.max.W)))
+    val dates = Mux1H(booking.asBools,details.map(d => (BigInt(1) << (d-1)).U(details.max.W)))
     assert(!(due(k) & dates).orR)
     due(k) := (due(k) | dates) >> 1
-    val unit = Module(new ShoalElement(rb+1,k >= nf-2))
-    val fp = unit.io
-    fp.valid := valid
-    fp.cancel := false.B
-    fp.a := a.a
-    fp.b := a.b
-    fp.c := a.c
-    fp.inst := a.inst
-    fp.frm := a.frm
-    fp.tag := a.tag
-    assert(PopCount(fp.result.map(_.valid)) <= 1.U)
-    val ret = Mux1H(fp.result.map(_.valid),fp.result.map(_.bits))
+    val returns = if(inlet) {
+      val q = Wire(new InletArgs(rb+1))
+      val ext = a.vector.get
+      q.a := Cat(ext.a,a.a)
+      q.b := Cat(ext.b,a.b)
+      q.c := Cat(ext.c,a.c)
+      q.inst := a.inst
+      q.frm := a.frm
+      q.shape := ext.shape
+      q.tag := a.tag
+      val short = Module(new InletShort(rb+1)).io
+      short.op.valid := valid && booking(2,0).orR
+      short.op.bits := q
+      val normal = short.out.toSeq.zip(Shoal.short)
+      if(k<4) normal else {
+        val root = roots.get
+        val pair = root.in(k-4)
+        pair.valid := valid && booking(6,3).orR
+        pair.bits := q
+        val scalar = normal ++ root.scalar(k-4).toSeq.zip(Shoal.long)
+        if(k==4) scalar ++ root.vector.toSeq.zip(Inlet.times.drop(5)) else scalar
+      }
+    } else {
+      val unit = Module(new ShoalElement(rb+1,k >= nf-2))
+      val fp = unit.io
+      fp.valid := valid
+      fp.cancel := false.B
+      fp.a := a.a
+      fp.b := a.b
+      fp.c := a.c
+      fp.inst := a.inst
+      fp.frm := a.frm
+      fp.tag := a.tag
+      fp.result.toSeq.zip(unit.delays).map { case (u,d) =>
+        val v = Wire(Valid(new InletAnswer(rb+1)))
+        v.valid := u.valid
+        v.bits.tag := u.bits.tag
+        v.bits.flags := u.bits.flags
+        v.bits.data := u.bits.data
+        (v,d)
+      }
+    }
+    val responses = returns.map(_._1)
+    assert(PopCount(responses.map(_.valid)) <= 1.U)
+    val ret = Mux1H(responses.map(_.valid),responses.map(_.bits))
     for(t <- 0 until 2) {
       val preview = ctx(t).preview.get(k)
-      val fire = fp.result.zip(unit.delays).map { case (r,d) =>
+      val fire = returns.map { case (r,d) =>
         r.valid && !history(t)(d-2,0).orR && r.bits.tag(rb)===t.U
       }.reduce(_ || _)
+      preview.bits.high.foreach(_ := ret.data(127,64))
       preview.valid := fire
       preview.bits.tag := ret.tag(rb-1,0)
       preview.bits.value := ret.data
@@ -338,7 +392,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val phase = RegInit(false.B)
   phase := !phase
   plan.foreach { cfg =>
-    val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal)))
+    val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal),p.packing.exists(_.inlet)))
     pool.io.prefer := phase
     for(t <- harts) pool.io.port(t) <> windows(t).transport.get
     delivery.get := pool.io.stats

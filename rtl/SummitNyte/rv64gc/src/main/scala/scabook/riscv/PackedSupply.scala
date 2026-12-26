@@ -45,6 +45,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val fetch = new FetchBlock(scan)
     val extra = if (cfg.second) Some(new FetchBlock(scan)) else None
     val fs = Input(Bool())
+    val vEnabled = if(cfg.inlet) Some(Input(Bool())) else None
     val frm = Input(UInt(3.W))
     val start = Flipped(Valid(UInt(64.W)))
     val stack = Input(new Links)
@@ -277,11 +278,13 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
       row.path := Mux1H(choice,incomingPath.toSeq)
       assert(PopCount(choice) === (i.U < pushed).asUInt)
     }
+    def supported(d: DecodedHead) = io.vEnabled.map(enable =>
+      d.allowed && (enable || !Inlet.arithmetic(d.op.inst))).getOrElse(d.allowed)
     var prefix = true.B
     val allowed = Wire(Vec(w,Bool()))
     for(i <- 0 until w) {
       val d = decoded(i)
-      allowed(i) := prefix && i.U < x.grants && d.allowed
+      allowed(i) := prefix && i.U < x.grants && supported(d)
       prefix = allowed(i)
       io.out(i) := d.op
       io.predictorBus.get.out(i) := d.path
@@ -290,7 +293,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     // An unsupported head suspends speculative decode until the previous
     // prefix leaves. The precise controller re-fetches at its own PC.
     // A concurrent older redirect cancels this condition as well.
-    when(x.grants.orR && !decoded(0).allowed) { blocked := true.B }
+    when(x.grants.orR && !supported(decoded(0))) { blocked := true.B }
     when(kill) { blocked := false.B }
     io.empty := blocked || (!active && !x.buffered.orR)
   }
