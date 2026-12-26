@@ -34,7 +34,7 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
   // The cumulative checkpoint pipeline includes every Spark64 execution
   // path. Other checkpoint configurations retain their original contract.
   val rejoin = checkpoint && registerPreview
-  require(!rejoin || (stagedCut && splitPermission && !leadInteger && warmDirection))
+  require(!rejoin || (stagedCut && splitPermission && (!leadInteger || splice) && warmDirection))
   require(!warmDirection || localDirection)
   require(!registerPreview || predictLoad)
   require(!resumeSuffix || (turnover && drain && stream && !solo && splitPermission))
@@ -2251,7 +2251,10 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
           // together. Check the shared write port at EX1 distance for both.
           val shortWake = if (tagMatch) bit(read.u.dest, relayValid.get(i) && !cleanup) else alu
           val later = deferred.map { ports =>
-            val active = RegNext(tentative, false.B) && shortValid.get(i) && !cleanup
+            // A tentative ALU must survive both the load veto and the cut.
+            // Never release the destination of a discarded instruction.
+            val active = RegNext(tentative, false.B) && shortValid.get(i) &&
+              (if (rejoin) survives else !cleanup)
             ports(i) := Mux(active, x.u.dest, 0.U)
             bit(x.u.dest, active)
           }
