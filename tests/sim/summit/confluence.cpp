@@ -167,6 +167,25 @@ struct Combined {
     pairs[h].timed+=pop(selected & d.compound_##h##_retired); } while(0)
 #endif
 
+#ifdef TIDE
+struct Disambiguation {
+    Word unknown=0,eligible=0,started=0,probes=0,clean=0,changed=0,faults=0,waiting=0;
+    void print(unsigned h,unsigned mode) const {
+        check(unknown>=eligible && eligible>=started && (mode || !started) &&
+              started>=clean+changed+faults && probes>=clean+changed+faults,
+              "selective validation accounting");
+        fprintf(stderr,"tide h=%u enabled=%u unknown=%lu eligible=%lu started=%lu probes=%lu "
+                "clean=%lu changed=%lu faults=%lu abandoned=%lu waiting=%lu\n",
+                h,mode,unknown,eligible,started,probes,clean,changed,faults,
+                started-clean-changed-faults,waiting);
+    }
+};
+#define ADD_TIDE(h,f) trials[h].f+=d.disambiguation_##h##_##f
+#define TIDE_EDGE(h) do { ADD_TIDE(h,unknown); ADD_TIDE(h,eligible); ADD_TIDE(h,started); \
+    ADD_TIDE(h,probes); ADD_TIDE(h,clean); ADD_TIDE(h,changed); ADD_TIDE(h,faults); \
+    ADD_TIDE(h,waiting); } while(0)
+#endif
+
 int main(int argc,char** argv) try {
     Platform soc;
     Reference ref;
@@ -253,6 +272,12 @@ int main(int argc,char** argv) try {
     const char* weave=std::getenv("SUMMIT_WEAVE");
     check(!weave || ((weave[0]=='0' || weave[0]=='1') && !weave[1]),"SUMMIT_WEAVE must be 0 or 1");
     d.combine=weave?weave[0]-'0':0;
+#endif
+#ifdef TIDE
+    Disambiguation trials[2];
+    const char* tide=std::getenv("SUMMIT_TIDE");
+    check(!tide || ((tide[0]=='0' || tide[0]=='1') && !tide[1]),"SUMMIT_TIDE must be 0 or 1");
+    d.passUnknown=tide?tide[0]-'0':0;
 #endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
@@ -360,6 +385,10 @@ int main(int argc,char** argv) try {
 #ifdef FOLD
         TAKE_FOLD(0);
         if(harts==2) { TAKE_FOLD(1); }
+#endif
+#ifdef TIDE
+        TIDE_EDGE(0);
+        if(harts==2) { TIDE_EDGE(1); }
 #endif
         RECORD(0);
         if(harts==2) { RECORD(1); }
@@ -486,6 +515,9 @@ int main(int argc,char** argv) try {
 #endif
 #ifdef WEAVE
     for(unsigned h=0;h<harts;h++)pairs[h].print(h,d.combine);
+#endif
+#ifdef TIDE
+    for(unsigned h=0;h<harts;h++)trials[h].print(h,d.passUnknown);
 #endif
     d.final();return exitval==1?0:1;
 } catch(const std::exception& e) {
