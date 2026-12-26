@@ -85,6 +85,24 @@ struct Predictions {
     ADD_STAT(h,wrongAddr); ADD_STAT(h,consumers); } while(0)
 #endif
 
+#ifdef FOLD
+// Count admissions and retirements separately: a move on a squashed
+// path can save an issue slot without ever reaching retirement.
+struct Removed {
+    Word possible=0,fresh=0,unready=0,moves=0,literals=0,keptMoves=0,keptLiterals=0;
+    void print(unsigned h, unsigned mode) const {
+        check(possible==fresh+unready+moves && moves>=keptMoves && literals>=keptLiterals,
+              "rename accounting");
+        fprintf(stderr,"fold h=%u mode=%u possible=%lu fresh=%lu unready=%lu moves=%lu "
+                "literals=%lu keptMoves=%lu keptLiterals=%lu\n",
+                h,mode,possible,fresh,unready,moves,literals,keptMoves,keptLiterals);
+    }
+};
+#define ADD_FOLD(h,f) folded[h].f+=d.removed_##h##_##f
+#define TAKE_FOLD(h) do { ADD_FOLD(h,possible); ADD_FOLD(h,fresh); ADD_FOLD(h,unready); \
+    ADD_FOLD(h,moves); ADD_FOLD(h,literals); ADD_FOLD(h,keptMoves); ADD_FOLD(h,keptLiterals); } while(0)
+#endif
+
 int main(int argc,char** argv) try {
     Platform soc;
     Reference ref;
@@ -146,6 +164,12 @@ int main(int argc,char** argv) try {
     const char *setting=std::getenv("SUMMIT_RELAY");
     check(!setting || (setting[0]>='0' && setting[0]<='3' && !setting[1]),"SUMMIT_RELAY must be 0..3");
     d.policy=setting?setting[0]-'0':0;
+#endif
+#ifdef FOLD
+    Removed folded[2];
+    const char *fold=std::getenv("SUMMIT_FOLD");
+    check(!fold || (fold[0]>='0' && fold[0]<='3' && !fold[1]),"SUMMIT_FOLD must be 0..3");
+    d.erase=fold?fold[0]-'0':0;
 #endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
@@ -231,6 +255,10 @@ int main(int argc,char** argv) try {
         mixed+=together;all+=issue==8;fpMixed+=st[0].fp && st[1].fp;fpFull+=fp==6;
         ++issued[issue];
 #ifdef RELAY
+#ifdef FOLD
+        TAKE_FOLD(0);
+        if(harts==2) { TAKE_FOLD(1); }
+#endif
         RECORD(0);
         if(harts==2) { RECORD(1); }
 #endif
@@ -306,6 +334,9 @@ int main(int argc,char** argv) try {
     }
 #ifdef RELAY
     for(unsigned h=0;h<harts;h++)pred[h].print(h,d.policy);
+#endif
+#ifdef FOLD
+    for(unsigned h=0;h<harts;h++)folded[h].print(h,d.erase);
 #endif
     d.final();return exitval==1?0:1;
 } catch(const std::exception& e) {
