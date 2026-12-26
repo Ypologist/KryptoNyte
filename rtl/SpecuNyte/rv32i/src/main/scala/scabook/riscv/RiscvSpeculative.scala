@@ -31,11 +31,12 @@ case class Window(width: Int = 2, entries: Int = 16, extraRegisters: Int = 0,
                   resumeSuffix: Boolean = false, warmDirection: Boolean = false,
                   registerPreview: Boolean = false, splice: Boolean = false,
                   serviceTurn: Boolean = false, targetFetch: Boolean = false,
-                  spareRead: Boolean = false) {
+                  spareRead: Boolean = false, prepareTurn: Boolean = false) {
   require(!splice || (registerPreview && turnover && splitPermission && !solo && (!resumeSuffix || serviceTurn)))
   // The cumulative checkpoint pipeline includes every Spark64 execution
   // path. Other checkpoint configurations retain their original contract.
   val rejoin = checkpoint && registerPreview
+  require(!prepareTurn || serviceTurn)
   require(!spareRead || (targetFetch && serviceTurn && loadPorts == 2))
   require(!targetFetch || (rejoin && splice && routes == 0 && !observeBlocks && !probeLoads))
   require(!serviceTurn || (rejoin && splice && resumeSuffix))
@@ -918,7 +919,21 @@ class RiscvSpeculative(val p: Window = Window(), shared: Boolean = false,
     }
   } else pop := count =/= 0.U && prefix
   servicePop.foreach { advanceOnAck =>
-    advanceOnAck := pop && request.asUInt.orR
+    if (prepareTurn) {
+      // Decode the type and permission of a terminal with the snapshot.
+      // Only its actual port response is late. Stay on this row if any
+      // younger entry remains, including one that has not completed.
+      val finalBeats = lanes.map { i =>
+        val e = plan.get(i)
+        val r = e.result
+        val demand = RegNext(r.memory && !e.resolved.get && r.cause === Cause.none, false.B)
+        val last = !active.drop(i+1).foldLeft(false.B)(_ || _)
+        val offer = active(i) && done(i) && demand && last
+        offer && (bank(i).forwarded || (io.mem.ready && !io.mem.error))
+      }
+      advanceOnAck := finalBeats.reduce(_ || _)
+      assert(advanceOnAck === (pop && request.asUInt.orR))
+    } else advanceOnAck := pop && request.asUInt.orR
     when(advanceOnAck) {
       assert(!promised && !cleanup && !fault.asUInt.orR)
       assert((request.asUInt & accept.asUInt).orR && !joined.get.orR)

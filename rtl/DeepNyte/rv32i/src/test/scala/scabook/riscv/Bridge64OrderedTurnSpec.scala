@@ -7,9 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** An ordered handshake can prepare a successor snapshot, never a second write. */
-class Bridge64OrderedTurnSpec extends AnyFlatSpec {
+class Bridge64OrderedTurnSpec extends OrderedTurnChecks(DeepWindow.bridge64)
+class Pivot64OrderedTurnSpec extends OrderedTurnChecks(DeepWindow.pivot64)
+
+abstract class OrderedTurnChecks(config: Window) extends AnyFlatSpec {
   it should "turn on a successful end-of-row store and stop on the exact faulting beat" in {
-    simulate(new RiscvSpeculative(DeepWindow.bridge64)) { dut =>
+    simulate(new RiscvSpeculative(config)) { dut =>
       val io = dut.io
       val base = 0x80000000L
       def value(x: UInt): Long = x.peek().litValue.toLong

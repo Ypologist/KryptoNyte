@@ -102,3 +102,18 @@ class Shelter64SettingsSpec extends AnyFlatSpec {
 
 class Shelter64RecoverySpec extends RecoveryChecks(DeepWindow.shelter64)
 class Shelter64PrecisionSpec extends AcrossChecks(DeepWindow.shelter64)
+
+class Pivot64Spec extends WindowChecks(DeepWindow.pivot64)
+class Pivot64CapacitySpec extends WindowCapacityChecks(DeepWindow.pivot64)
+class Pivot64ProductSpec extends ProductPrecisionChecks(DeepWindow.pivot64)
+class Pivot64RowSpec extends ProductRowPrecisionChecks(DeepWindow.pivot64)
+class Pivot64PrivateSpec extends PrivateChecks(DeepWindow.pivot64)
+
+class Pivot64SettingsSpec extends AnyFlatSpec {
+  it should "retain the cumulative controls inherited from shelter64" in {
+    assert(DeepWindow.pivot64 == DeepWindow.shelter64.copy(prepareTurn = true))
+  }
+}
+
+class Pivot64RecoverySpec extends RecoveryChecks(DeepWindow.pivot64)
+class Pivot64PrecisionSpec extends AcrossChecks(DeepWindow.pivot64)
