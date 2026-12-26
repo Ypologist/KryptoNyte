@@ -210,7 +210,9 @@ class SharedExecution(p: Summit) extends Module {
 // Two full-size, private Crest8 scheduling windows arbitrate into one
 // physical core. Two primary fetches can share the two-block supply.
 // A sole requester can take both. Enable is a reset-time population mask.
-class Confluence(p: Summit, relay: Option[RelayPlan] = None) extends Module {
+class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = false) extends Module {
+  val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
+  val removed = if(fold) Some(IO(Output(Vec(2,new FoldStats)))) else None
   val policy = relay.map(_ => IO(Input(UInt(2.W))))
   val events = relay.map(_ => IO(Output(Vec(2,new RelayEvents))))
   val w = p.width.dispatch
@@ -241,7 +243,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None) extends Module {
     Module(new SummitHart(p,w,2))
   })
   val windows = harts.map(t => withReset(reset.asBool || !io.enable(t)) {
-    Module(new PackedWindow(p,measured=true,pooled=true,relay=relay))
+    Module(new PackedWindow(p,measured=true,pooled=true,relay=relay,fold=fold))
   })
   val x = Module(new SharedExecution(p)).io
   val phase = RegInit(false.B)
@@ -306,6 +308,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None) extends Module {
     ctx <> x.ctx(t)
     windows(t).policy.foreach(_ := policy.get)
     windows(t).events.foreach(e => events.get(t) := e)
+    windows(t).erase.foreach(_ := erase.get)
+    windows(t).removed.foreach(e => removed.get(t) := e)
     e.h <> ctrl.window.get
     x.serial(t) := c.retire.valid
     e.enable := io.enable(t)

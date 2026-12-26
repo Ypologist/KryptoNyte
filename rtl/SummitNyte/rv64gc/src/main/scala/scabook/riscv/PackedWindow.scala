@@ -54,7 +54,10 @@ class StoreFile(depth: Int, base: UInt) {
 // retirement may cross any number of predicted fall-through boundaries.
 // The precise hart is the sole owner of architecturally visible state.
 class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false,
-                   relay: Option[RelayPlan] = None) extends Module {
+                   relay: Option[RelayPlan] = None, fold: Boolean = false) extends Module {
+  require(!fold || pooled)
+  val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
+  val removed = if(fold) Some(IO(Output(new FoldStats))) else None
   require(relay.isEmpty || pooled)
   val policy = relay.map(_ => IO(Input(UInt(2.W))))
   val events = relay.map(_ => IO(Output(new RelayEvents)))
@@ -571,6 +574,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val loads = PopCount(live & load)
   val stores = sqTail-sqBase
   val ticket = lanes.map(j => sqTail + count(pushStores.take(j)))
+  val copies = erase.map(_ => Wire(Vec(w,UInt(tb.W))))
   val namesForStore = prediction.map(_ => Wire(Vec(w,UInt(tb.W))))
   var ratNext: Vec[UInt] = rat
   var stackNext: Links = dispatched
@@ -585,6 +589,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val granted = shared.map(c => admit && j.U < c.push).getOrElse(admit)
     alloc(j) := granted && (j < limit).B && j.U < available && j.U < supply && space
     admit = alloc(j)
+    copies.foreach(_(j) := ratNext(Cat(false.B,Mux(Fold.sourceB(op),op.r2,op.r1))))
     namesForStore.foreach(_(j) := ratNext(Cat(false.B,op.r2)))
     val nextMap = WireDefault(ratNext)
     when(alloc(j) && rd.orR) { nextMap(rd) := t }
@@ -633,6 +638,42 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     }
     union(lanes.map(j => one(alloc(j) && r.guess(j).valid,dest(j),regs)))
   }
+  // A folded instruction still consumes a ROB position, a physical
+  // register and an ordinary retirement credit. Mark it complete at
+  // allocation. Never rely on a stale ready bit from a recycled tag.
+  val shortcut = erase.map { enable =>
+    val source = copies.get
+    val candidate = lanes.map(j => alloc(j) && enable(0) && Fold.move(ins(j)))
+    val newer = lanes.map(j => any((0 until j).map(i => alloc(i) && dest(i) === source(j))))
+    val blocked = lanes.map(j => !ready(source(j)))
+    val take = lanes.map(j => candidate(j) && !newer(j) && !blocked(j))
+    val constant = lanes.map(j => alloc(j) && enable(1) && Fold.literal(ins(j)))
+    val bypassed = lanes.map(j => take(j) || constant(j))
+    val which = Mem(n,UInt(2.W))
+    for(j <- lanes) {
+      val k = newSlots(j)
+      val d = ins(j)
+      when(alloc(j)) { which(k) := Cat(constant(j),take(j)) }
+      when(bypassed(j)) {
+        assert(!(take(j) && constant(j)))
+        assert(d.rd.orR && !(d.floating || d.control || d.load || d.store || d.complex))
+        next(k) := X.next(d.pc,d.raw)
+        value(dest(j)) := Mux(take(j),operand(source(j)),Fold.constant(d))
+      }
+    }
+    val e = removed.get
+    e.possible := count(candidate)
+    e.fresh := count(lanes.map(j => candidate(j) && newer(j)))
+    e.unready := count(lanes.map(j => candidate(j) && !newer(j) && blocked(j)))
+    e.moves := count(take)
+    e.literals := count(constant)
+    val retiring = at.map(k => which(k))
+    e.keptMoves := count(lanes.map(j => pop(j) && retiring(j)(0)))
+    e.keptLiterals := count(lanes.map(j => pop(j) && retiring(j)(1)))
+    assert(e.possible === e.fresh +& e.unready +& e.moves)
+    (union(lanes.map(j => one(bypassed(j),newSlots(j)))),
+      union(lanes.map(j => one(bypassed(j),dest(j),regs))))
+  }
   val pushed = PopCount(alloc)
   front.take := pushed
   io.demand.foreach { port =>
@@ -665,16 +706,23 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   head := plus(head,consumed)
   tail := plus(tail,pushed)
   used := used + pushed - consumed
-  done := (done | finished) & stay
+  val bornDone = shortcut.map(_._1).getOrElse(0.U(n.W))
+  val bornReady = shortcut.map(_._2).getOrElse(0.U(regs.W))
+  done := (done | finished | bornDone) & stay
   bad := (bad | failed) & stay
-  pending := ((pending & ~mulIssued & ~finished) | admitted) & stay
+  pending := ((pending & ~mulIssued & ~finished) | (admitted & ~bornDone)) & stay
   waiting := (waiting | mulIssued) & ~finished
-  val awake = (ready | wrote) & ~spent
-  val filled = written | wrote
+  val awake = ((ready | wrote) & ~spent) | bornReady
+  val filled = written | wrote | bornReady
   ready := published.map(mask => awake | mask).getOrElse(awake)
   written := published.map(mask => filled | mask).getOrElse(filled)
   prediction.foreach { r =>
     val pub = published.get
+    if(fold) {
+      assert(!(pub & bornReady).orR)
+      assert(!(bornDone & (done | pending | waiting)).orR)
+      assert(!(bornReady & ~spent).orR)
+    }
     val accepted = lanes.map(j => popLoads(j) && d(j).rd.orR)
     val actualValue = before.map(x => value(x.dst))
     r.train(resetWindow,accepted,d,at.map(savedAddress(_)),actualValue)
