@@ -6,7 +6,7 @@ name=${1:-specu}
 testTask=test
 subdir=
 case "$name" in
-  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|ribbon64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced|muladd|flow64|pair64)
+  retimed|credit|names72|names76|drain|stream|sustained|btb|btbif|ras|stack|ahead|relay|tag|fusion|fusion2|indexed|coupled|scout|tagwatch|tandem|checkpoint|prefix|d7mul|mul4|mulflow|rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced|muladd|flow64|pair64)
     model=DeepNyte
     processor=$name
     width=4
@@ -33,7 +33,7 @@ case "$name" in
   *) echo "Unknown speculative configuration" >&2; exit 1 ;;
 esac
 case "$name" in
-  pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|ribbon64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64) testTask+=" *PendingStoresSpec" ;;
+  pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64) testTask+=" *PendingStoresSpec" ;;
 esac
 core="rtl/$model/rv32i"
 sim="tests/sim/build/${name}_sim"
@@ -87,7 +87,7 @@ done
 # port. The private-load variants must retry the load in order instead
 # of relying on the legacy unqualified, same-row store bypass.
 private=0
-case "$name" in rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|ribbon64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced) private=1;; esac
+case "$name" in rapid|swift|pstack|pahead|ptag|plink|pqueue|ptwin|pslice|pburst|pfinish|carry64|launch64|pulse64|surge64|spark64|ribbon64|weft64|dash64|pivot64|shelter64|bridge64|reach64|chain64|weave64|splice64|rejoin64|crest64|glide64|trim64|sprint64|prism64|jet64|stride64|paced) private=1;; esac
 awk -v width="$width" -v private="$private" 'NR>1 {
   if ($4 == 2^width - 1) full++
   if ($2 && $8) bypass++
