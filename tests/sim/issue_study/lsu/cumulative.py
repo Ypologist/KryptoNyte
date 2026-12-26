@@ -11,7 +11,7 @@ base = Path(sys.argv[1])
 nm = os.environ.get('RISCV_TOOLCHAIN_PREFIX', 'riscv64-unknown-elf-') + 'nm'
 symbols = {r[2]:int(r[0], 16) for r in map(str.split, subprocess.check_output(
     [nm, base.with_suffix('.elf')], text=True).splitlines()) if len(r)==3}
-wide = {"carry64", "launch64", "pulse64", "surge64", "spark64", "rejoin64", "crest64", "glide64", "trim64", "sprint64", "prism64", "jet64", "stride64"}
+wide = {"carry64", "launch64", "pulse64", "surge64", "spark64", "splice64", "rejoin64", "crest64", "glide64", "trim64", "sprint64", "prism64", "jet64", "stride64"}
 dual = wide | {"ptwin", "pslice", "pburst", "pfinish"}
 rows = []
 for cpu in sys.argv[2:]:
