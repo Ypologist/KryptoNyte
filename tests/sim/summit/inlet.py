@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Cross-check scalar, FP and 128-bit vector retirement through tohost."""
 from argparse import ArgumentParser
+from collections import Counter
+from itertools import groupby
 from pathlib import Path
 import os
 import re
@@ -54,6 +56,27 @@ def gold(root, name, traps):
     return elf,ref,expected,parts
 
 
+def intervals(trace):
+    """Same-instruction payloads separated by the fixture's fence.i."""
+    rows = [line.split() for line in trace.read_text().splitlines()]
+    def supported(r):
+        op = int(r[4],16)
+        return op&0x707f == 0x1057
+    groups = [list(g) for is_fp, g in groupby(rows, supported) if is_fp]
+    bodies = [g for g in groups if len(g) in (96,32)]
+    check(len(bodies)==20, list(map(len, groups)))
+    for idx, rows in enumerate(bodies):
+        precision = ('S','D')[idx//10]
+        op = ('add','mul','acc','div','sqrt')[idx%5]
+        grouped = idx%10 < 5
+        check(len(rows)==(96 if grouped else 32) and
+              {int(r[4],16)>>26 for r in rows}=={(0,36,44,32,19)[idx%5]}, (idx,op,len(rows)))
+        times = [int(r[0]) for r in rows]
+        gaps = dict(sorted(Counter(t-s for s,t in zip(times,times[1:])).items()))
+        print(precision,op,'independent' if grouped else 'dependent',len(rows),
+              'retire span',times[-1]-times[0]+1,'gaps',gaps)
+
+
 def test(args,name,traps):
     elf,ref,expected,parts = gold(args.out,name,traps)
     if args.reference_only:
@@ -94,6 +117,7 @@ def test(args,name,traps):
         mixed = sum(v>0 and f>0 for v,f in grants)
         if name=='inlet-rates' and mode=='direct':
             check(peak==6 and mixed>0,(base,peak,mixed))
+            intervals(trace)
         print(base,count,'retires',len(events),'vector results, peak',peak,'mixed',mixed)
 
 
