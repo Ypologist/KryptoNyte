@@ -133,15 +133,47 @@ loop:
 """
 
 
+# A private sum and a common shape exercise both contexts' late addend
+# reads. Their products have distinct signs/values across many tag wraps.
+PAIRED = r'''
+    addi s2,a0,1
+    fcvt.d.l f1,s2
+    fcvt.d.l f2,zero
+    fcvt.d.l f3,zero
+    .rept 384
+    fmadd.d f2,f1,f1,f2,rne
+    fnmadd.d f3,f1,f1,f3,rne
+    .endr
+    # A long producer ahead of the branch leaves enough time to issue
+    # the wrong-path chain. Peer writes must survive this hart's repair.
+    li t0,616
+    li t1,7
+    divu t2,t0,t1
+    bnez t2,landing
+    .rept 16
+    fmadd.d f2,f1,f1,f2,rne
+    .endr
+landing:
+    fcvt.l.d t0,f2
+    mul t1,s2,s2
+    li t2,384
+    mul t1,t1,t2
+    bne t0,t1,fail
+    fcvt.l.d t0,f3
+    bnez t0,fail
+'''
+
+
 def main():
     p = ArgumentParser(description=__doc__)
     p.add_argument('sim', type=Path)
     p.add_argument('out', type=Path)
     p.add_argument('--reference-only', action='store_true')
+    p.add_argument('--late', action='store_true',help='also check both Estuary addend ports')
     p.add_argument('--wait', type=int, choices=(0, 5), default=5)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    elf = build(args.out, 'peer-fp', program(BODY, 2))
+    elf = build(args.out, 'peer-fp', program(BODY + (PAIRED if args.late else ''), 2))
 
     ref = elf.with_suffix('.spike')
     sp.run(['spike', '-p2', '-m256', '--isa=rv64gc', '--priv=msu',
@@ -163,6 +195,10 @@ def main():
     check(int(re.search(r' fpMixed=(\d+)', shared[0])[1]) > 0,
           'no simultaneous floating issue')
 
+    if args.late:
+        result = re.search(r'^estuary mode=1 late=(\d+),(\d+)$',log,re.M)
+        check(result and min(map(int,result.groups()))>0, 'both harts need early grants')
+        print('Late grants by hart', *result.groups())
     # Count actual retired instruction classes per hart in the checked body.
     mnemonic = {h: [] for h in range(2)}
     for h, rows in enumerate(actual):
