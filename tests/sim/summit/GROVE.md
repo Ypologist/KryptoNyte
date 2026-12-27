@@ -110,3 +110,32 @@ It took 94,735 clocks versus 95,412 with SC and 98,850 with local prediction.
 Changing which path supplies the next block also changes when branches
 train. The complete 36,696-instruction FIR program took 17,662 clocks
 with local direction and 17,373 with either tagged choice.
+
+## Timed seed sets
+
+Use fresh caches and one active hart. The performance timer covers
+34,359,338 instructions and the validation timer 34,352,963. The
+architectural checker also covers setup and exit. The two CRCs are
+988c and 844d. The timing comparison counts RTL clocks only.
+
+| Tagged policy | Performance clocks | IPC | Wrong directions | Validation clocks | IPC | Wrong directions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TAGE | 6,998,028 | 4.909860 | 156,960 | 6,932,924 | 4.955047 | 133,955 |
+| TAGE-SC | 7,097,641 | 4.840952 | 189,582 | 6,949,570 | 4.943178 | 138,557 |
+
+With histories of 4, 12, 36 and 108, the 512-entry replay changed
+performance errors from 27,625 to 29,407 and validation errors from
+30,076 to 31,123 with correction. At 1,024 entries per table the
+corresponding changes were 26,879 to 26,570 and 26,455 to 25,648.
+Those are results from immediate training on the correct path.
+The clocked implementation exposed a different tradeoff. Correction
+cost 99,613 and 16,646 clocks. In the performance run it fixed 5,268
+and spoiled 26,998 of the shadow provider's 167,852 errors. A shadow
+answer uses the execution history of the selected predictor.
+
+The TAGE-only performance run had 3,097,234 update edges for
+5,236,215 conditional retirements across the whole job. All 5,233,995
+timed branch outcomes were scored. Multiple retirements sharing one
+update opportunity, intervening updates between lookup and training,
+and wrong-path speculation can all contribute to the replay gap.
+The counters do not isolate the cost of each factor.
