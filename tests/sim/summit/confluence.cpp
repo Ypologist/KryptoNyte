@@ -567,7 +567,7 @@ int main(int argc,char** argv) try {
 #ifdef INLET
                 if(vtrace) {
                     const auto op=r.inst&127,func=(r.inst>>12)&7;
-                    if((op==87 && func!=7) || (op==7 && func>=5)) {
+                    if((op==87 && func!=7) || op==119 || (op==7 && func>=5)) {
 #define VDATA(h,j) (&d.packedReadback_##h##_##j[0])
 #define VPACK(h) {VDATA(h,0),VDATA(h,1),VDATA(h,2),VDATA(h,3),VDATA(h,4), \
                   VDATA(h,5),VDATA(h,6),VDATA(h,7),VDATA(h,8),VDATA(h,9)}

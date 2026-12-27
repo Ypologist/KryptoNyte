@@ -44,7 +44,7 @@ class ContextPort(p: Summit) extends Bundle {
   private val shoal = p.packing.exists(_.shoal)
   private val inlet = p.packing.exists(_.inlet)
   val slot = Vec(w,new Nomination(rb,p.packing.exists(_.weave),
-    if(inlet) Delta.times(p.packing.exists(_.binary16)).size else if(shoal) Shoal.times.size else 0,inlet))
+    if(inlet) Cove.times(p.packing.get).size else if(shoal) Shoal.times.size else 0,inlet))
   // The issue-side bypass sees only registered arithmetic results, free
   // of any dependency on the redirect produced by this clock's winners.
   val previewCount = p.pipes.floating + p.packing.filter(_.rapids).map(_.products).getOrElse(0)
@@ -98,7 +98,8 @@ class SharedExecution(p: Summit) extends Module {
   require(!inlet || shoal)
   private val binary16 = p.packing.exists(_.binary16)
   private val roots = if(inlet) Some(Module(new InletRoots(rb+1,binary16)).io) else None
-  val details = if(inlet) Delta.times(binary16) else if(shoal) Shoal.times else Seq.empty[Int]
+  val rounds = p.packing.map(_.rounds).getOrElse(0)
+  val details = if(inlet) Cove.times(p.packing.get) else if(shoal) Shoal.times else Seq.empty[Int]
   val kind = Wire(Vec(w,UInt((6+details.size).W)))
   val owner = Wire(Vec(w,Bool()))
   val selected = Wire(Vec(w,Bool()))
@@ -146,7 +147,7 @@ class SharedExecution(p: Summit) extends Module {
       val choices = details.zipWithIndex.map { case (d,index) =>
         if(Delta.paired(index))
           Mux((available & pairMask) === pairMask && !due(nf-2)(d-1),16.U(nf.W),0.U(nf.W))
-        else available & VecInit(due.indices.map(k => (d <= 4 || k >= nf-2).B && !due(k)(d-1))).asUInt
+        else available & VecInit(due.indices.map(k => (if(index==9) k < rounds else d <= 4 || k >= nf-2).B && !due(k)(d-1))).asUInt
       }
       val wanted = kind(j)(details.size+5,6)
       val route = PriorityEncoderOH(Mux1H(wanted.asBools,choices))
@@ -308,11 +309,16 @@ class SharedExecution(p: Summit) extends Module {
       }
       short.op.valid := valid && booking(2,0).orR
       short.op.bits := q
-      val normal = short.out.toSeq.zip(Shoal.short)
+      val normal = short.out.toSeq.zip(Shoal.short) ++ (if(k<rounds) {
+        val lane = Module(new CoveRound(rb+1)).io
+        lane.in.valid := valid && booking(9)
+        lane.in.bits := q
+        Seq((lane.result,2))
+      } else Seq.empty)
       if(k<4) normal else {
         val root = roots.get
         val pair = root.in(k-4)
-        pair.valid := valid && booking(details.size-1,3).orR
+        pair.valid := valid && booking(Delta.times(binary16).size-1,3).orR
         pair.bits := q
         val scalar = normal ++ root.scalar(k-4).toSeq.zip(Delta.scalarTimes(binary16))
         if(k==4) scalar ++ root.vector.toSeq.zip(Delta.vectorTimes(binary16)) else scalar
@@ -441,7 +447,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   phase := !phase
   plan.foreach { cfg =>
     val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal),
-      p.packing.exists(_.inlet),p.packing.exists(_.binary16)))
+      p.packing.exists(_.inlet),p.packing.exists(_.binary16),Cove.enabled(p)))
     pool.io.prefer := phase
     for(t <- harts) pool.io.port(t) <> windows(t).transport.get
     pool.io.precise.foreach { v =>
@@ -511,7 +517,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
       windows(t).advanceAcc.get := enable
       fastAcc.get(t) := windows(t).fastAcc.get
     }
-    packedIssue.foreach(_(t) := VecInit(ctx.slot.map(a => a.kind(4) && Inlet.arithmetic(a.inst))).asUInt)
+    packedIssue.foreach(_(t) := VecInit(ctx.slot.map(a => a.kind(4) && (Inlet.arithmetic(a.inst) || (Cove.enabled(p).B && Cove.encoded(a.inst))))).asUInt)
     windows(t).policy.foreach(_ := policy.get)
     windows(t).events.foreach(e => events.get(t) := e)
     windows(t).erase.foreach(_ := erase.get)
