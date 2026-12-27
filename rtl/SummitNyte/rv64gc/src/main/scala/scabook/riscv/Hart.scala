@@ -449,6 +449,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "fjord10" =>
+      () => new Confluence(Summit.fjord10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "harbor10" =>
       () => new Confluence(Summit.harbor10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case name @ ("cove10" | "cove10x6") =>

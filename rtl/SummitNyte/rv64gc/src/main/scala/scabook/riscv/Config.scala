@@ -34,7 +34,9 @@ case class Packing(stores: Int = 16, second: Boolean = true, chain: Boolean = tr
                    delivery: Option[DeliveryPlan] = None, weave: Boolean = false,
                    disambiguate: Boolean = false, brook: Boolean = false, atlas: Boolean = false, shoal: Boolean = false, inlet: Boolean = false, lateAcc: Boolean = false,
                    basin: Boolean = false, rapids: Boolean = false,
-                   horizon: Option[HorizonPlan] = None, binary16: Boolean = false, rounds: Int = 0) {
+                   horizon: Option[HorizonPlan] = None, binary16: Boolean = false, rounds: Int = 0,
+                   fpTransfers: Boolean = false) {
+  require(!fpTransfers || (binary16 && delivery.isDefined && atlas))
   require(rounds==0 || (binary16 && (rounds==2 || rounds==6)))
   require(!binary16 || (inlet && shoal))
   require(isPow2(stores) && stores >= 4)
@@ -118,6 +120,8 @@ object Summit {
     val base = cove10(2)
     base.copy(packing=Some(base.packing.get.copy(products=base.pipes.complex)))
   }
+  // Use the same four read and two write resources for floating-point data.
+  val fjord10 = harbor10.copy(packing=Some(harbor10.packing.get.copy(fpTransfers=true)))
   val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
   val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))
   val terrace48Hart = terraceHart.copy(lookaside=Some(Lookaside(sv48=true)))

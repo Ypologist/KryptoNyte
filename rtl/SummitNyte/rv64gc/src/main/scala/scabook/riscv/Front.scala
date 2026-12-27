@@ -27,7 +27,7 @@ class FetchBlock(w: Int) extends Bundle {
   val ready = Input(Bool())
 }
 
-class Decoded extends Bundle {
+class Decoded(val fpTransfers: Boolean = false) extends Bundle {
   val pc = UInt(64.W)
   val raw = UInt(32.W)
   val inst = UInt(32.W)
@@ -35,9 +35,13 @@ class Decoded extends Bundle {
   def op = inst(6,0)
   def rd = Mux(store || op === 99.U,0.U,inst(11,7))
   def r1 = Mux(X.member(op,23,55,111),0.U,inst(19,15))
-  def r2 = Mux(X.member(op,35,51,59,99),inst(24,20),0.U)
-  def store = op === 35.U
-  def load = op === 3.U
+  // The address base remains an integer register. f0 is writable.
+  def fpLoad = if(fpTransfers) op === 7.U && Fjord.scalar(func) else false.B
+  def fpStore = if(fpTransfers) op === 39.U && Fjord.scalar(func) else false.B
+  def r2 = Mux(X.member(op,35,51,59,99) || fpStore,inst(24,20),0.U)
+  def store = op === 35.U || fpStore
+  def load = op === 3.U || fpLoad
+  def loadResult = rd.orR || fpLoad
   def control = X.member(op,99,103,111)
   def complex = X.member(op,51,59) && inst(31,25) === 1.U
   def func = inst(14,12)
@@ -57,8 +61,8 @@ class Decoded extends Bundle {
         !shift || ((!op(3) || !inst(25)) &&
           (inst(31,26) === 0.U || (inst(31,26) === 16.U && func === 5.U))))
     arithmetic || X.member(op,23,55,111) || (op === 103.U && func === 0.U) ||
-      (op === 99.U && !X.member(func,2,3)) || (load && func =/= 7.U) ||
-      (store && !func(2))
+      (op === 99.U && !X.member(func,2,3)) || (op === 3.U && func =/= 7.U) ||
+      (op === 35.U && !func(2))
   }
 }
 

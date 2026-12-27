@@ -72,7 +72,7 @@ class Relay(plan: RelayPlan, n: Int, depth: Int, tb: Int, w: Int) {
               available: Bool, data: UInt): Unit = {
     val i = index(op.pc)
     val h = table(i)
-    val known = op.load && op.rd.orR && valid(i) && h.pc === op.pc
+    val known = op.load && op.loadResult && valid(i) && h.pc === op.pc
     val g = guess(j)
     g.mr := mode(1) && known && available && src.size === op.func(1,0) &&
       h.producer === src.pc && h.linked >= plan.confidence.U
