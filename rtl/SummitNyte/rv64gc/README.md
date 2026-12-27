@@ -11,6 +11,10 @@ protected hart to banked, write-back caches and split translation buffers.
 [Confluence](../../../tests/sim/summit/CONFLUENCE.md) shares eight execution slots dynamically
 between two hardware threads and retains Crest Twin as a fixed-split control.
 
+[Relay8](../../../tests/sim/summit/RELAY.md) adds independent checks of
+stable-load values and store names before retiring speculative work.
+See [the resource audit](OLYMPUS.md) for the boundaries of this comparison.
+
 ## Reproduce a stage
 
 Use the repository root, Python 3, JDK 25, sbt 1.12.9, Verilator 5.032,

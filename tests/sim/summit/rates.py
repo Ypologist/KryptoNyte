@@ -21,10 +21,10 @@ integers = {
 floating = ['fadd','fsub','fmul','fmadd','fmsub','fnmadd','fnmsub','fdiv','fsqrt']
 
 
-def body(op):
+def body(op, products=2):
     if op in integers:
         a,b,answer = integers[op]
-        slots = 8 if op == 'add' else 2
+        slots = 8 if op == 'add' else products if op.startswith('mul') else 2
         init = [f'li s0,{a}',f'li s1,{b}']
         check = [f'li t0,{answer}', 'bne s0,t0,fail']
         independent = [f'{op} x{i+16},s0,s1' for i in range(slots)]
@@ -57,16 +57,20 @@ def intervals(points):
     return ' '.join(f'{n}x{k}' for k,n in sorted(Counter(b-a for a,b in zip(points,points[1:])).items()))
 
 
-def measure(op, sim, out):
-    source,slots,words = body(op)
+def measure(op, sim, out, pooled=False):
+    source,slots,words = body(op, 4 if pooled else 2)
     asm,elf,ref,trace,log = [out/(op+'.'+ext) for ext in ('S','elf','ref','trace','log')]
     asm.write_text(source)
     run('clang','--target=riscv64-unknown-elf','-march=rv64gc','-mabi=lp64d',
         '-nostdlib','-fuse-ld=lld',f'-Wl,-T,{FIX/"link.ld"}',asm,'-o',elf)
     run('spike','--isa=rv64gc','--priv=msu','-m256','--log-commits',f'--log={ref}',elf)
     with log.open('w') as f:
-        sp.run([sim,'--elf',elf,'--spike',ref,'--cycles','500000','--trace',trace],
-               stderr=f,check=True,timeout=90)
+        cmd = [sim,'--elf',elf,'--spike',ref,'--cycles','500000','--trace',trace]
+        if pooled:
+            cmd.append('--direct')
+        sp.run(cmd,stderr=f,check=True,timeout=90)
+    if pooled:
+        assert 'shared mode=direct check=0' in log.read_text()
     info = dict(re.findall(r'(\w+)=(\d+)',log.read_text()))
     assert int(info['matched']) == int(info['retired']) == compare(ref,trace)
     assert info['traps']=='0' and info['exit']=='1'
@@ -80,7 +84,9 @@ def measure(op, sim, out):
     packets = [[cycles[stream+4*(i*words+j)] for j in range(slots)] for i in range(64)]
     dep = [cycles[chain+4*i] for i in range(64)]
     full = sum(len(set(g))==1 for g in packets)
-    if full != 64:
+    # A packed ROB can retire a suffix and the next prefix in the same
+    # clock. Report partial groups instead of forcing aligned retirement.
+    if full != 64 and not pooled:
         raise ValueError(f'{op} has {full} of 64 complete retirement groups')
     first = [r[0] for r in packets]
     span = packets[-1][-1]-first[0]+1
@@ -98,11 +104,13 @@ def main():
     p = ArgumentParser()
     p.add_argument('out',type=Path)
     p.add_argument('sim',type=Path,help='single-hart six-pipe RV64GC simulator')
+    p.add_argument('--pooled',action='store_true',
+                   help='one active Confluence hart, direct RAM and four products per group')
     a=p.parse_args()
     a.out.mkdir(parents=True,exist_ok=True)
     rows=[]
     for op in list(integers)+[f'{fn}.{fmt}' for fmt in ['s','d'] for fn in floating]:
-        rows.append(measure(op,a.sim,a.out))
+        rows.append(measure(op,a.sim,a.out,a.pooled))
         print(op,rows[-1]['group_gaps'],rows[-1]['chain_gaps'],flush=True)
     with (a.out/'rates.csv').open('w',newline='') as f:
         writer=csv.DictWriter(f,fieldnames=rows[0],lineterminator='\n')
