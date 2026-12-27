@@ -33,7 +33,8 @@ case class Packing(stores: Int = 16, second: Boolean = true, chain: Boolean = tr
                    shared: Boolean = false, fallThrough: Boolean = true, products: Int = 4,
                    delivery: Option[DeliveryPlan] = None, weave: Boolean = false,
                    disambiguate: Boolean = false, brook: Boolean = false, atlas: Boolean = false, shoal: Boolean = false, inlet: Boolean = false, lateAcc: Boolean = false,
-                   basin: Boolean = false, rapids: Boolean = false) {
+                   basin: Boolean = false, rapids: Boolean = false,
+                   horizon: Option[HorizonPlan] = None) {
   require(isPow2(stores) && stores >= 4)
 }
 case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: Int = 128,
@@ -101,6 +102,10 @@ object Summit {
   def rapids(products: Int): Summit = {
     require(products == 2 || products == 4)
     basin10.copy(packing=Some(basin10.packing.get.copy(rapids=true,products=products)))
+  }
+  val horizon10 = {
+    val base = rapids(4)
+    base.copy(packing=Some(base.packing.get.copy(horizon=Some(HorizonPlan()))))
   }
   val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
   val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))

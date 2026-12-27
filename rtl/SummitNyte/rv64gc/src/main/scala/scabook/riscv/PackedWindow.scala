@@ -108,6 +108,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val abort = active && (h.interrupt || !io.enable)
   val run = active && !abort
   val front = Module(new PackedSupply(p,w,grove)).io
+  val horizon = cfg.horizon.map(_ => IO(new HorizonPort))
+  horizon.foreach(_ <> front.horizon.get)
   val transport = cfg.delivery.map(plan => IO(new DeliveryPort(plan,w,grove.get)))
   transport.foreach(_ <> front.hub.get)
   front.pages.foreach(_ := h.pages.get)
