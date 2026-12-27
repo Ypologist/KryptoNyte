@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Basin10](BASIN.md) uses a 160-entry ring and independent admission credits to
+test window, branch and load/store pressure.
+
 [Estuary10](ESTUARY.md) lets a multiply launch before a late addend is ready
 in the shared scalar and vector units.
 

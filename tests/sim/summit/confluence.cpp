@@ -325,6 +325,25 @@ int main(int argc,char** argv) try {
     d.advanceAcc=Terrace::setting("SUMMIT_LATE",0,0,1);
     Word lateAcc[2]={};
 #endif
+#ifdef BASIN
+    d.limits_live=Terrace::setting("SUMMIT_WINDOW",160,1,160);
+    d.limits_unfinished=Terrace::setting("SUMMIT_RESERVE",160,1,160);
+    d.limits_controls=Terrace::setting("SUMMIT_BRANCHES",160,1,160);
+    d.limits_loads=Terrace::setting("SUMMIT_LOADS",96,1,96);
+    d.limits_stores=Terrace::setting("SUMMIT_STORES",64,1,64);
+    struct Sample {
+        Word clocks=0,sum=0,full=0,maximum=0;
+        void edge(unsigned n,unsigned limit) {
+            check(n<=limit,"admission overflow");
+            clocks++;sum+=n;full+=n==limit;maximum=std::max<Word>(maximum,n);
+        }
+        void print(unsigned hart,const char* name,unsigned limit) const {
+            fprintf(stderr,"basin h=%u resource=%s cap=%u clocks=%lu sum=%lu full=%lu peak=%lu\n",
+                    hart,name,limit,clocks,sum,full,maximum);
+        }
+    };
+    struct Budget { Sample live,unfinished,controls,loads,stores; } use[2];
+#endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
     while(cycle<limit && !exitval && !soc.done) {
@@ -544,6 +563,19 @@ int main(int argc,char** argv) try {
             if(h==0) { PAIR_EDGE(0); }
             else { PAIR_EDGE(1); }
 #endif
+#ifdef BASIN
+            // Sample pre-edge state once per clock, including the first and
+            // last ROI edges and intervening clocks without retirement.
+            if(!timed || roi[h].live || (roi[h].done && roi[h].last==cycle)) {
+#define BASIN_EDGE(i,key) use[i].key.edge(d.usage_##i##_##key,d.limits_##key)
+#define BASIN_SAMPLE(i) do { BASIN_EDGE(i,live); BASIN_EDGE(i,unfinished); \
+        BASIN_EDGE(i,controls); BASIN_EDGE(i,loads); BASIN_EDGE(i,stores); } while(0)
+                if(h==0)BASIN_SAMPLE(0);
+                else BASIN_SAMPLE(1);
+#undef BASIN_SAMPLE
+#undef BASIN_EDGE
+            }
+#endif
             for(unsigned slice=0;slice<=unsigned(timed);slice++) {
                 auto& stats=dirs[h][slice];
                 unsigned mask=slice?selected:(1u<<W)-1;
@@ -678,6 +710,15 @@ int main(int argc,char** argv) try {
 #endif
 #ifdef BROOK
     if(cache) cache->brook.print(d.anticipate,cache->totals.pref);
+#endif
+#ifdef BASIN
+    for(unsigned h=0;h<harts;h++) {
+        if(timed)check(roi[h].done && use[h].live.clocks==roi[h].last-roi[h].first+1,"window ROI");
+#define BASIN_PRINT(key) use[h].key.print(h,#key,d.limits_##key)
+        BASIN_PRINT(live); BASIN_PRINT(unfinished); BASIN_PRINT(controls);
+        BASIN_PRINT(loads); BASIN_PRINT(stores);
+#undef BASIN_PRINT
+    }
 #endif
     d.final();return (linuxBoot?soc.done:exitval==1)?0:1;
 } catch(const std::exception& e) {

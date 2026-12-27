@@ -729,7 +729,28 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val alloc = Wire(Vec(w,Bool()))
   val newSlots = lanes.map(j => plus(tail,j.U))
   val dest = newSlots.map(free(_))
-  val available = n.U-used
+  val capacity = if(cfg.basin) Some(IO(Input(new BasinCounts))) else None
+  val usage = capacity.map(_ => IO(Output(new BasinCounts)))
+  // Reserve one issue credit for every new instruction. Fold may return
+  // it at the allocation edge. Do not speculate on same-edge frees.
+  val available = capacity.map { cap =>
+    require(pooled && n <= 255 && maxLoads <= 255 && depth <= 255)
+    val occ = usage.get
+    occ.live := used
+    occ.unfinished := PopCount(pending | waiting)
+    occ.controls := PopCount(live & branch)
+    occ.loads := PopCount(live & load)
+    occ.stores := sqTail - sqBase
+    for((a,b,m) <- Seq((occ.live,cap.live,n), (occ.unfinished,cap.unfinished,n),
+        (occ.controls,cap.controls,n), (occ.loads,cap.loads,maxLoads),
+        (occ.stores,cap.stores,depth))) {
+      assert(b > 0.U && b <= m.U)
+      when(active) { assert(a <= b) }
+    }
+    val robCredit = cap.live - occ.live
+    val issueCredit = cap.unfinished - occ.unfinished
+    Mux(robCredit < issueCredit,robCredit,issueCredit)
+  }.getOrElse(n.U-used)
   val singleInput = if(cfg.inlet) Some(IO(Output(Valid(new Arrival(grove.get))))) else None
   singleInput.foreach { q =>
     q.valid := single && run && !busy
@@ -763,8 +784,13 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val k = newSlots(j)
     val t = dest(j)
     val rd = name(op)
-    val space = (!op.store || (stores +& count(pushStores.take(j))) < depth.U) &&
-      (!op.load || (loads +& count(pushLoads.take(j))) < maxLoads.U)
+    val checkpoint = capacity.map { cap =>
+      val entering = (0 until j).map(i => alloc(i) && ins(i).control)
+      !op.control || (usage.get.controls +& count(entering)) < cap.controls
+    }.getOrElse(true.B)
+    val space = checkpoint &&
+      (!op.store || (stores +& count(pushStores.take(j))) < capacity.map(_.stores).getOrElse(depth.U)) &&
+      (!op.load || (loads +& count(pushLoads.take(j))) < capacity.map(_.loads).getOrElse(maxLoads.U))
     val granted = shared.map(c => admit && j.U < c.push).getOrElse(admit)
     alloc(j) := granted && (j < limit).B && j.U < available && j.U < supply && space
     admit = alloc(j)
@@ -1073,9 +1099,10 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   stat.precise := stop && !abort
   stat.starvation := run && !supply.orR
   stat.blocked := bits(conflict)
-  stat.robFull := run && available < limit.U
-  stat.iqFull := pending.andR
-  stat.lsqFull := run && (stores === depth.U || loads === maxLoads.U)
+  stat.robFull := run && (capacity.map(_.live).getOrElse(n.U) - used) < limit.U
+  stat.iqFull := capacity.map(c => usage.get.unfinished === c.unfinished).getOrElse(pending.andR)
+  stat.lsqFull := run && (stores === capacity.map(_.stores).getOrElse(depth.U) ||
+    loads === capacity.map(_.loads).getOrElse(maxLoads.U))
   stat.rows := used
   stat.wrap := pushed.orR && plus(tail,pushed) < tail
   stat.checkpoints := PopCount(live & branch)
