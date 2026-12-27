@@ -39,6 +39,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   val depth = cfg.delivery.map(_.depth).getOrElse(4*w)
   val ib = log2Ceil(depth)
   val io = IO(new Bundle {
+    val horizon = cfg.horizon.map(_ => new HorizonPort)
     val pages = if(cfg.atlas) Some(Input(new PageViews)) else None
     val predictorBus = grove.map(new GroveControl(_,w))
     val hub = cfg.delivery.map(plan => new DeliveryPort(plan,w,grove.get))
@@ -127,7 +128,17 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val pa = physical(a)
     pa(63,28) === 8.U && !a(0) && pa(27,0) <= ((1 << 28)-4*scan).U && inPage
   }
-  val wants = active && !kill
+  val running = active && !kill
+  val stream = cfg.horizon.map { c =>
+    require(scan==16 && cfg.second && cfg.delivery.isDefined)
+    val s = Module(new Horizon(c)).io
+    s.control <> io.horizon.get
+    s.live := running
+    s.actual.pc := pc
+    s
+  }
+  val permit = stream.map(s => !s.control.enable || s.offer.valid).getOrElse(true.B)
+  val wants = running && permit
   io.hub.foreach(_.request := wants && fits(pc))
   val room = wants && io.hub.map(_.credit.orR).getOrElse(count <= (depth-w).U)
   io.fetch.valid := room && fits(pc)
@@ -224,7 +235,8 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val valid = RegInit(0.U(h.W))
     val key = index(pc)
     val guess = successor(key)
-    val addr = Mux(valid(key) && guess(127,64) === pc,guess(63,0),pc+(4*scan).U)
+    val late = Mux(valid(key) && guess(127,64) === pc,guess(63,0),pc+(4*scan).U)
+    val addr = stream.map(s => Mux(s.control.enable,s.offer.bits.second,late)).getOrElse(late)
     port.valid := room && (cfg.delivery.nonEmpty.B || count <= (depth-2*w).U) && fits(addr)
     port.address := physical(addr)
     val check = first && !pause && port.valid && port.ready
@@ -239,6 +251,12 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     when(m.orR) { next := next2; after := stack2 }
     when(pause2) { stop := true.B }
     pushed := n +& m
+  }
+  stream.foreach { s =>
+    s.actual.second := following
+    s.actual.after := next
+    s.accept := first
+    s.clear := kill || stop
   }
   // Turn64 fall-through. Consume old queued words first. A not-yet-stored
   // suffix can fill the other rename slots, including across a taken edge.

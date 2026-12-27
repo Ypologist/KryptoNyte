@@ -390,6 +390,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val plan = p.packing.flatMap(_.delivery)
   val scan = plan.map(_.scan).getOrElse(p.width.dispatch)
   val delivery = plan.map(_ => IO(Output(new DecodeCounters)))
+  val horizons = p.packing.flatMap(_.horizon).map(_ => IO(Vec(2,new HorizonPort)))
   val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
   val removed = if(fold) Some(IO(Output(Vec(2,new FoldStats)))) else None
   val policy = relay.map(_ => IO(Input(UInt(2.W))))
@@ -430,6 +431,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val windows = harts.map(t => withReset(reset.asBool || !io.enable(t)) {
     Module(new PackedWindow(p,measured=true,pooled=true,relay=relay,fold=fold,grove=grove))
   })
+  horizons.foreach(v => for(t <- harts) v(t) <> windows(t).horizon.get)
   val x = Module(new SharedExecution(p)).io
   val phase = RegInit(false.B)
   phase := !phase
