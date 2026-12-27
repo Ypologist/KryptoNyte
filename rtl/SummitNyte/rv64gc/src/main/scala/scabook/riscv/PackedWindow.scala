@@ -79,7 +79,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val slots = 0 until n
   val lanes = 0 until w
   val mapped = if(cfg.inlet) 96 else 64
-  val fpTimes = if(cfg.inlet) Delta.times(cfg.binary16) else Shoal.times
+  val fpTimes = if(cfg.inlet) Cove.times(cfg) else Shoal.times
   val regs = p.prf / ways
   val rb = log2Ceil(n)
   val tb = log2Ceil(regs)
@@ -115,6 +115,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   front.pages.foreach(_ := h.pages.get)
   front.fs := h.fs
   front.vEnabled.foreach(_ := h.vectors.get.enabled || single)
+  front.roundGroup.foreach(_ := Cove.group(h.vectors.get.config))
   front.frm := h.frm
   io.fetch <> front.fetch
   io.extra.foreach(_ <> front.extra.get)
@@ -127,9 +128,12 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   def plus(a: UInt,b: UInt) = Ring.add(a,b,n)
   require(!cfg.shoal || pooled)
   def isFp(d: Decoded) = d.arithmeticFp(cfg.shoal)
-  def isV(d: Decoded) = if(cfg.inlet) Inlet.arithmetic(d.inst) else false.B
+  def round(d: Decoded) = (cfg.rounds>0).B && Cove.encoded(d.inst)
+  def isV(d: Decoded) = if(cfg.inlet) Inlet.arithmetic(d.inst) || round(d) else false.B
   def name(d: Decoded) = if(cfg.inlet) Cat(isV(d),isFp(d),d.rd) else Cat(isFp(d),d.rd)
-  def fpClass(d: Decoded) = if(cfg.binary16) Delta.classes(d,h.vectors.get.config)
+  def fpClass(d: Decoded) = if(cfg.rounds>0)
+    Mux(round(d),512.U(10.W),Delta.classes(d,h.vectors.get.config))
+    else if(cfg.binary16) Delta.classes(d,h.vectors.get.config)
     else if(cfg.inlet) Inlet.classes(d,h.vectors.get.config.wide) else Shoal.classes(d)
   def group(x: UInt) = if(cfg.inlet) x.pad(7) else x
   val head = RegInit(0.U(rb.W))
@@ -810,11 +814,11 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       r.a := ratNext(vectorName(op.inst(24,20),Cat(fop,op.r1)))
       val second = Cat(fop,Mux(fop,op.inst(24,20),op.r2))
       val other = vectorName(op.inst(19,15),second)
-      r.b := ratNext(if(cfg.shoal) Mux(op.root || (vec && Inlet.sqrt(op.inst)),0.U,other) else second)
+      r.b := ratNext(if(cfg.shoal) Mux(op.root || (vec && Inlet.sqrt(op.inst)) || round(op),0.U,other) else second)
       // The old vd supplies a fused accumulator and any preserved elements.
       // A full-width nonaccumulating op has no false vd dependence.
       val preserve = h.vectors.map(v => v.config.start.orR ||
-        v.config.vl =/= Mux(v.config.half,8.U,Mux(v.config.wide,2.U,4.U)) || Inlet.accumulate(op.inst)).getOrElse(false.B)
+        v.config.vl =/= Mux(v.config.half,8.U,Mux(v.config.wide,2.U,4.U)) || Inlet.accumulate(op.inst) || round(op)).getOrElse(false.B)
       r.c := ratNext(Mux(vec && !preserve,0.U,vectorName(op.rd,Mux(op.fusion,Cat(true.B,op.inst(31,27)),0.U))))
       r.dst := t
       r.old := Mux(rd.orR,ratNext(rd),t)

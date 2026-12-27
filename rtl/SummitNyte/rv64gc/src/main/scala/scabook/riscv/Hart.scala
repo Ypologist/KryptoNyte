@@ -70,7 +70,11 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   // A scalar half result at a translation boundary also needs a single
   // trip through the shared pipes. FS, not vector state, authorizes it.
   val borrowHalf = binary16.B && fpEnabled && Delta.arithmetic(i,priv.frm)
-  val vSingle = state === execute && ((vReady && Inlet.allowed(i,fpEnabled,priv.frm)) || borrowHalf)
+  private val rounds = Cove.enabled(p)
+  val roundSingle = vector.map(v => rounds.B && Cove.encoded(i) &&
+    Cove.group(v.current.shape)).getOrElse(false.B)
+  val vSingle = state === execute && ((vReady && (Inlet.allowed(i,fpEnabled,priv.frm) ||
+    roundSingle)) || borrowHalf)
   val vMemory = vector.map { v =>
     vReady && Inlet.memory(i,binary16) && f(1,0) === v.current.bits(4,3)
   }.getOrElse(false.B)
@@ -261,7 +265,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
         priv.flags := w.commit.map(c => Mux(c.valid && c.fp,c.flags,0.U)).reduce(_ | _)
       }
       w.vectors.foreach { v =>
-        val valid = w.commit.map(c => c.valid && Inlet.arithmetic(c.insn))
+        val valid = w.commit.map(c => c.valid && (Inlet.arithmetic(c.insn) ||
+          (rounds.B && Cove.encoded(c.insn))))
         for(j <- valid.indices) {
           when(valid(j)) { vr.get(w.commit(j).insn(11,7)) := v.data(j) }
         }
@@ -269,7 +274,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
           vector.get.advance.valid := true.B
         }
         when(vSingle && w.commit(0).valid) { state := fetch }
-        val vf = valid.indices.map(j => valid(j) && !Inlet.integer(w.commit(j).insn)).reduce(_ || _)
+        val vf = valid.indices.map(j => valid(j) && Inlet.arithmetic(w.commit(j).insn) && !Inlet.integer(w.commit(j).insn)).reduce(_ || _)
         when(vf) {
           priv.dirty := true.B
           priv.flags := w.commit.map(c => Mux(c.valid && (c.fp || Inlet.arithmetic(c.insn)),c.flags,0.U)).reduce(_ | _)
@@ -444,6 +449,9 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case name @ ("cove10" | "cove10x6") =>
+      () => new Confluence(Summit.cove10(if(name=="cove10") 2 else 6),
+        Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "delta10" =>
       () => new Confluence(Summit.delta10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "horizon10" =>

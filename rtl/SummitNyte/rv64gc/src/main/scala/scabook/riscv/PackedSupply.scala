@@ -47,6 +47,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val extra = if (cfg.second) Some(new FetchBlock(scan)) else None
     val fs = Input(Bool())
     val vEnabled = if(cfg.inlet) Some(Input(Bool())) else None
+    val roundGroup = if(cfg.rounds>0) Some(Input(Bool())) else None
     val frm = Input(UInt(3.W))
     val start = Flipped(Valid(UInt(64.W)))
     val stack = Input(new Links)
@@ -297,7 +298,9 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
       assert(PopCount(choice) === (i.U < pushed).asUInt)
     }
     def supported(d: DecodedHead) = io.vEnabled.map(enable =>
-      d.allowed && (enable || !Inlet.arithmetic(d.op.inst))).getOrElse(d.allowed)
+      d.allowed && (enable || !Inlet.arithmetic(d.op.inst)) &&
+      io.roundGroup.map(ok => !Cove.encoded(d.op.inst) || (enable && ok)).getOrElse(true.B)
+    ).getOrElse(d.allowed)
     var prefix = true.B
     val allowed = Wire(Vec(w,Bool()))
     for(i <- 0 until w) {
