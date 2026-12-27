@@ -1,5 +1,15 @@
 # SummitNyte RV64GC verification
 
+[Brook10](BROOK.md) compares stride and indexed prefetch hints. The
+[serial graph lab](workloads/gapbs/README.md) verifies two sizes and separates
+traversal clocks from whole-guest activity.
+
+[Tide10](TIDE.md) validates early loads across unresolved stores and tests
+late fault, squash and cross-hart replay behavior.
+
+[Weave10](WEAVE.md) explores one issue decision for two adjacent shifts,
+including precise interrupts and separate issue and retirement counts.
+
 This is an independent educational RISC-V implementation. It uses the
 KryptoNyte layout and standard RV64GC encodings. The serialized hart is the
 architectural and operating system control. It executes one instruction at
