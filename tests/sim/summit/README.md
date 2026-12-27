@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Cove10](COVE.md) compares two and six positions for standard vector AES
+rounds within the same shared arithmetic pool.
+
 [Delta10](DELTA.md) adds binary16 to the six shared arithmetic paths. Check
 scalar and packed result bits, flags, rates and restart.
 

@@ -48,7 +48,7 @@ def gold(root, name, traps, isa='rv64gcv'):
                 check(int(start[1],16)==completed and m[4].count(' mem ')==completed,line)
                 parts.append((pc,5 if load else 7))
                 continue
-            if load or (op==87 and f!=7):
+            if load or op==119 or (op==87 and f!=7):
                 check(vr or ' l0 ' in m[4],line)
                 expected.append((pc,word,rd,regs[rd]))
             print(line,file=scalar)
