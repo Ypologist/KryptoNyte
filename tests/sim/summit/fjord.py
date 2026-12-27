@@ -15,7 +15,8 @@ BODY = r"""
     la s0,fp_data
     # Scalar transfer widths, signed zero and a preserved NaN payload.
     flh f0,0(s0)
-    fmv.x.h t0,f0
+    # Check the entire NaN box, including all 48 high bits.
+    fmv.x.d t0,f0
     li t1,-32768
     bne t0,t1,fail
     flw f1,4(s0)
@@ -57,7 +58,7 @@ BODY = r"""
     bne t0,t1,fail
     fsh f0,40(s0)
     flh f7,40(s0)
-    fmv.x.h t0,f7
+    fmv.x.d t0,f7
     li t1,-32768
     bne t0,t1,fail
     fsw f1,44(s0)
