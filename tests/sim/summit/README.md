@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Estuary10](ESTUARY.md) lets a multiply launch before a late addend is ready
+in the shared scalar and vector units.
+
 [Inlet10](INLET.md) shares arithmetic slots with 128-bit groups and tests
 element restart on a load or store fault.
 
