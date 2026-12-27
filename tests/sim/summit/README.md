@@ -1,5 +1,9 @@
 # SummitNyte RV64GC verification
 
+[Rapids10](RAPIDS.md) separates the interval between dependent products from
+the number of independent starts. Check both launch budgets, the divider and
+the matched cold guests.
+
 [Basin10](BASIN.md) uses a 160-entry ring and independent admission credits to
 test window, branch and load/store pressure.
 
