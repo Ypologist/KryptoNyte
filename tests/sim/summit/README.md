@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Horizon10](HORIZON.md) compares a mandatory ahead descriptor with live block
+selection. Count repairs and empty-queue delays separately.
+
 [Rapids10](RAPIDS.md) separates the interval between dependent products from
 the number of independent starts. Check both launch budgets, the divider and
 the matched cold guests.
