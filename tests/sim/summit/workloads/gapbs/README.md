@@ -3,7 +3,7 @@
 The build includes the original DOBFS routine from the
 [Graph Algorithm Platform Benchmark Suite](https://github.com/sbeamer/gapbs/tree/941462c7c42e786e4e006a9211b0576ef78d23f7).
 Scott Beamer and contributors provide the upstream algorithm, graph
-structures and BFS verifier. Keep their checkout and LICENSE.txt together.
+structures and BFS verifier. Keep their checkout and LICENSE together.
 This directory contains the experiment driver, graph generator, small
 guest runtime and checkers. There is no bundled benchmark distribution.
 
