@@ -7,7 +7,8 @@ import chisel3.util._
 // A teaching TAGE-SC design. The 4 geometric histories, allocation rule,
 // thresholds and table geometry are our own choices, not vendor parameters.
 // The PC is halfword addressed. Only conditional outcomes enter history.
-case class GrovePlan(entries: Int = 1024, lengths: Seq[Int] = Seq(4,12,36,108)) {
+case class GrovePlan(entries: Int = 1024, lengths: Seq[Int] = Seq(4,12,36,108),
+                     cairn: Boolean = false) {
   require(isPow2(entries) && entries >= 128 && entries <= 4096)
   require(lengths.size == 4 && lengths.head > 0 && lengths == lengths.distinct.sorted)
   val bits = log2Ceil(entries)
@@ -92,9 +93,9 @@ class Grove(c: GrovePlan) {
     path.corrected := corrected
   }
 
-  // Recompute one oldest retiring branch's indices from its original
-  // history, using *current* table state. A younger retirement updates
-  // the history but cannot overwrite this edge's training port.
+  // Recompute one retiring branch's indices from its original prefix
+  // using current table state. All the other retiring conditionals
+  // still contribute to history. There is only one training port.
   def update(enable: Bool, pc: UInt, h: UInt, local: Bool, actual: Bool): Unit = {
     val l = new Lookup(pc,h,local)
     val wrong = l.guess =/= actual
@@ -134,7 +135,13 @@ class Grove(c: GrovePlan) {
   }
 }
 
+class CairnUpdate(c: GrovePlan, w: Int) extends Bundle {
+  val writer = UInt(w.W)
+  val before = UInt(c.width.W)
+}
+
 class GroveControl(c: GrovePlan, w: Int) extends Bundle {
+  val selection = if(c.cairn) Some(Input(new CairnUpdate(c,w))) else None
   val mode = Input(UInt(2.W)) // 0 local, 1 TAGE, 2 TAGE-SC
   val committed = Input(UInt(c.width.W))
   val restart = Input(UInt(c.width.W))

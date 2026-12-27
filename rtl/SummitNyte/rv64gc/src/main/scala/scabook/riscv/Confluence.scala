@@ -385,6 +385,8 @@ class SharedExecution(p: Summit) extends Module {
 class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = false,
                  grove: Option[GrovePlan] = None) extends Module {
   val direction = grove.map(_ => IO(Input(UInt(2.W))))
+  val preferError = grove.filter(_.cairn).map(_ => IO(Input(Bool())))
+  val trainingSlot = grove.filter(_.cairn).map(_ => IO(Output(Vec(2,UInt(p.width.dispatch.W)))))
   val observed = grove.map(_ => IO(Output(Vec(2,new GroveCount(p.width.dispatch)))))
   val translation = if(p.packing.exists(_.atlas)) Some(IO(Output(Vec(2,UInt(3.W))))) else None
   val mapped = if(p.packing.exists(_.atlas)) Some(IO(Output(Vec(2,Bool())))) else None
@@ -534,6 +536,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     windows(t).capacity.foreach(_ := limits.get)
     windows(t).usage.foreach(c => usage.get(t) := c)
     windows(t).direction.foreach(_ := direction.get)
+    windows(t).preferError.foreach(_ := preferError.get)
+    windows(t).trainingSlot.foreach(e => trainingSlot.get(t) := e)
     windows(t).observed.foreach(e => observed.get(t) := e)
     e.h <> ctrl.window.get
     translation.foreach(_(t) := Cat(c.walking,c.startWalk.get,c.secondHit.get))
