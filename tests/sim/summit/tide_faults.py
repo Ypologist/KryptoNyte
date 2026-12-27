@@ -126,6 +126,10 @@ def exercise(sim, out, name, program):
                    SUMMIT_WEAVE='1',SUMMIT_FOLD='0',SUMMIT_RELAY='0')
         for k in ('SUMMIT_DIRECT','SUMMIT_REREAD','TERRACE_GU'):
             env.pop(k,None)
+        # The RAM control has no L1D. Keep the selected Brook setting
+        # for the cache trial while explicitly disabling it on direct RAM.
+        if '--direct' in flags:
+            env['SUMMIT_BROOK']='0'
         with log.open('w') as f:
             sp.run(cmd,stdout=f,stderr=f,env=env,check=True,timeout=180)
         n = compare(ref,trace)
