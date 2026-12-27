@@ -57,7 +57,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
                    relay: Option[RelayPlan] = None, fold: Boolean = false,
                    grove: Option[GrovePlan] = None) extends Module {
   val direction = grove.map(_ => IO(Input(UInt(2.W))))
-  val observed = grove.map(_ => IO(Output(new GroveCount)))
+  val observed = grove.map(_ => IO(Output(new GroveCount(p.width.dispatch))))
   require(!fold || pooled)
   val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
   val removed = if(fold) Some(IO(Output(new FoldStats))) else None
@@ -88,9 +88,9 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val nb = p.pipes.branch / ways
   val nl = p.pipes.loads / ways
   val ns = p.pipes.stores.min(p.pipes.addresses) / ways
-  require((w==4 || w==8) && n>=2*w && regs==n+64 && p.fastFp && p.protectedMemory)
+  require((w==4 || w==8 || (w==10 && cfg.delivery.isDefined)) && n>=2*w && regs==n+64 && p.fastFp && p.protectedMemory)
   require(Seq(limit,iw,cw,nl,mul,nb,ns,nfp).forall(i => i>0 && i<=w))
-  require(iw <= (p.pipes.simple+p.pipes.complex)/ways && maxLoads>=w && depth>=w)
+  require((iw <= (p.pipes.simple+p.pipes.complex)/ways || cfg.delivery.isDefined) && maxLoads>=w && depth>=w)
   require(p.iq / ways >= n && p.checkpoints / ways >= n)
   val h = io.h
   val active = RegInit(false.B)
@@ -99,6 +99,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val abort = active && (h.interrupt || !io.enable)
   val run = active && !abort
   val front = Module(new PackedSupply(p,w,grove)).io
+  val transport = cfg.delivery.map(plan => IO(new DeliveryPort(plan,w,grove.get)))
+  transport.foreach(_ <> front.hub.get)
   front.fs := h.fs
   front.frm := h.frm
   io.fetch <> front.fetch
@@ -334,8 +336,12 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
         Mux(ctx.slot(j).blocked(i),mask,0.U(n.W))
       })
     }
-    val ordinary = remaining & candidates & ~blocked
-    val extra = if(j>=half && cfg.chain) remaining & bypass & ~blocked else 0.U(n.W)
+    // Extra issue positions service non-basic classes. No ninth or tenth
+    // basic ALU result can be produced, even when both harts have work.
+    val laneMask = if(j < (p.pipes.simple+p.pipes.complex)/ways) Fill(n,1.U(1.W))
+      else load | store | branch | complex | fp
+    val ordinary = remaining & candidates & ~blocked & laneMask
+    val extra = if(j>=half && cfg.chain) remaining & bypass & ~blocked & laneMask else 0.U(n.W)
     val grant = oldest(Mux(ordinary.orR,ordinary,extra))
     shared.foreach { ctx => ctx.slot(j).offer := run && (j<iw).B && grant.orR }
     selected(j) := Mux(shared.map(_.slot(j).grant).getOrElse(run && (j<iw).B),grant,0.U)

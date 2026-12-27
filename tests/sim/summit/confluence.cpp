@@ -5,6 +5,20 @@
 #include "terrace.h"
 #include "demand.h"
 
+#ifdef REACH
+static constexpr unsigned W=REACH, FETCH_WORDS=16;
+#else
+static constexpr unsigned W=8, FETCH_WORDS=8;
+#endif
+static constexpr unsigned FETCH_BYTES=4*FETCH_WORDS;
+#if REACH == 10
+using LaneBits=SData;
+#define FULL_SLOTS "all10"
+#else
+using LaneBits=CData;
+#define FULL_SLOTS "all8"
+#endif
+
 struct Bus {
     CData &valid,&size,&write,&ready,&error;
     QData &addr,&data,&read;
@@ -16,10 +30,11 @@ struct Request {
     bool sampled=false,hit=false;
     Word id=0;
 };
-struct Fetch { CData &valid,&ready; QData &address; VlWide<8>& bits; };
+struct Fetch { CData &valid,&ready; QData &address; VlWide<FETCH_WORDS>& bits; };
 struct Event { CData &valid,&mode,&fp,&rd; QData &pc,&data; IData &inst; CData &flags; };
 struct Status {
-    CData &issue,&dispatch,&fp,&mul,&br,&early,&forwarded,&retry,&redirect,&head,&precise;
+    LaneBits &issue,&dispatch,&fp,&mul,&br,&early,&forwarded,&retry;
+    CData &redirect,&head,&precise;
     SData &rows;
     CData &trap;
     QData &pc,&cause,&tval;
@@ -36,12 +51,17 @@ struct Status {
     d.io_stats_##h##_detail_forwarded,d.io_stats_##h##_detail_retry,d.io_stats_##h##_redirect, \
     d.io_stats_##h##_detail_head,d.io_stats_##h##_precise,d.io_stats_##h##_rows, \
     d.io_trap_##h##_valid,d.io_trap_##h##_pc,d.io_trap_##h##_cause,d.io_trap_##h##_tval}
+#if REACH == 10
+#define ROW(f,h) {f(h,0),f(h,1),f(h,2),f(h,3),f(h,4),f(h,5),f(h,6),f(h,7),f(h,8),f(h,9)}
+#else
 #define ROW(f,h) {f(h,0),f(h,1),f(h,2),f(h,3),f(h,4),f(h,5),f(h,6),f(h,7)}
+
+#endif
 
 static unsigned pop(unsigned n) { return __builtin_popcount(n); }
 
 struct Counts {
-    Word total=0,traps=0,issue=0,issued[9]={},commits[9]={},zero[9]={},idle=0,maxGap=0;
+    Word total=0,traps=0,issue=0,issued[W+1]={},commits[W+1]={},zero[9]={},idle=0,maxGap=0;
     Word above=0,raced=0,checked=0,retries=0,forwards=0,redirect=0,rows=0;
     void record(Status& s,unsigned n,bool replay,bool mixed) {
         auto k=pop(s.issue);
@@ -164,10 +184,17 @@ int main(int argc,char** argv) try {
     VConfluence d;
     Bus serial=BUS(io_serial),fetch[]={BUS(io_fetch_0),BUS(io_fetch_1)};
     Fetch block[]={FETCH(io_block_0),FETCH(io_block_1),FETCH(io_extra_0),FETCH(io_extra_1)};
-    Request ports[2][8]={ROW(REQ,0),ROW(REQ,1)};
-    Event commits[2][8]={ROW(EVENT,0),ROW(EVENT,1)};
+    Request ports[2][W]={ROW(REQ,0),ROW(REQ,1)};
+    Event commits[2][W]={ROW(EVENT,0),ROW(EVENT,1)};
     Status st[]={STATUS(0),STATUS(1)};
     Counts c[2];
+#ifdef REACH
+    Word incoming[17]={},occupancy[49]={},decoded[W+1]={},allocated[W+1]={};
+    Word targets[3]={},bothDecoded=0,words=0;
+    struct Pressure {
+        Word full=0,empty=0,lsq=0,miss=0,ready=0,iq=0,st=0,maxReady=0,checkpoints=0,peak=0;
+    } pressure[2];
+#endif
     DemandMeter meter;
     Interval roi[2];
     auto cache=direct?nullptr:std::make_unique<Terrace>(soc);
@@ -175,7 +202,7 @@ int main(int argc,char** argv) try {
     for(unsigned h=0;h<harts && timed;h++) {
         auto& a=roi[h];a.hart=h;a.firstPC=base+(Word(h)<<24)+0x16f4;a.lastPC=a.firstPC+6;
     }
-    Word cycle=0,exitval=0,mixed=0,all=0,fpMixed=0,fpFull=0,stall=0,occupied[9]={},issued[9]={};
+    Word cycle=0,exitval=0,mixed=0,all=0,fpMixed=0,fpFull=0,stall=0,occupied[W+1]={},issued[W+1]={};
     Word requests=0,stores=0,samples=0;
     unsigned random=1;
     auto allow=[&](){
@@ -235,9 +262,9 @@ int main(int argc,char** argv) try {
             f.ready=0;
             if(!f.valid || !allow())continue;
             ++blocks;
-            check(dram(f.address,32),"fetch range");
-            if(cache)f.ready=cache->fetch(f.address,32,f.bits.data());
-            else {memcpy(f.bits.data(),soc.ram.get()+(f.address-base),32);f.ready=1;}
+            check(dram(f.address,FETCH_BYTES),"fetch range");
+            if(cache)f.ready=cache->fetch(f.address,FETCH_BYTES,f.bits.data());
+            else {memcpy(f.bits.data(),soc.ram.get()+(f.address-base),FETCH_BYTES);f.ready=1;}
         }
         check(blocks<=2,"fetch width");
         serial.ready=serial.error=0;
@@ -254,7 +281,7 @@ int main(int argc,char** argv) try {
                 !(dram(sa,sn) || soc.device(sa) || (!serial.write && sa>=0x1000 && sa<=0x1028-sn)));
         }
         unsigned rd=0,wr=0;
-        for(unsigned j=0;j<8;j++)for(unsigned t=0;t<2;t++) {
+        for(unsigned j=0;j<W;j++)for(unsigned t=0;t<2;t++) {
             auto& a=ports[t^order][j];
             auto& b=a.pin;b.ready=b.error=0;
             a.sampled=false;
@@ -281,11 +308,30 @@ int main(int argc,char** argv) try {
         const bool together=st[0].issue && st[1].issue;
         unsigned fp=pop(st[0].fp)+pop(st[1].fp);
         unsigned issue=pop(st[0].issue)+pop(st[1].issue);
-        check(issue<=8 && !(st[0].issue & st[1].issue) &&
+        check(issue<=W && !(st[0].issue & st[1].issue) &&
               fp<=6 && pop(st[0].mul)+pop(st[1].mul)<=4 &&
               pop(st[0].br)+pop(st[1].br)<=4,"issue classes");
-        mixed+=together;all+=issue==8;fpMixed+=st[0].fp && st[1].fp;fpFull+=fp==6;
+        mixed+=together;all+=issue==W;fpMixed+=st[0].fp && st[1].fp;fpFull+=fp==6;
         ++issued[issue];
+#ifdef REACH
+        const auto delivered=d.delivery_admitted;
+        const unsigned alloc=pop(st[0].dispatch)+pop(st[1].dispatch);
+        check(delivered<=16 && d.delivery_buffered<=48 && d.delivery_decoded<=W &&
+              alloc<=d.delivery_decoded && d.delivery_turns<=2,"decode budgets");
+        ++incoming[delivered]; ++occupancy[d.delivery_buffered]; ++decoded[d.delivery_decoded];
+        ++allocated[alloc]; ++targets[d.delivery_turns]; bothDecoded+=d.delivery_decodedBoth;
+        for(auto& f:block)words+=f.valid && f.ready ? FETCH_WORDS : 0;
+#define PRESSURE(h) do { auto& t=pressure[h]; \
+        t.full+=d.io_stats_##h##_robFull; t.empty+=d.io_stats_##h##_starvation; \
+        t.lsq+=d.io_stats_##h##_lsqFull; t.miss+=d.io_stats_##h##_discard; \
+        t.ready+=d.io_stats_##h##_detail_ready; t.iq+=d.io_stats_##h##_detail_waiting; \
+        t.st+=d.io_stats_##h##_detail_stores; t.checkpoints+=d.io_stats_##h##_checkpoints; \
+        t.maxReady=std::max<Word>(t.maxReady,d.io_stats_##h##_detail_ready); \
+        t.peak=std::max<Word>(t.peak,d.io_stats_##h##_rows); } while(0)
+        PRESSURE(0);
+        if(harts==2){ PRESSURE(1); }
+#undef PRESSURE
+#endif
 #ifdef RELAY
 #ifdef FOLD
         TAKE_FOLD(0);
@@ -300,7 +346,7 @@ int main(int argc,char** argv) try {
             unsigned selected=0;
 #endif
             auto& s=st[h];
-            for(unsigned j=0;j<8;j++) {
+            for(unsigned j=0;j<W;j++) {
                 auto& a=ports[h][j];auto& b=a.pin;
                 const bool accepted=b.valid && b.ready;
                 if(a.sampled) {
@@ -342,7 +388,7 @@ int main(int argc,char** argv) try {
 #ifdef GROVE
             for(unsigned slice=0;slice<=unsigned(timed);slice++) {
                 auto& stats=dirs[h][slice];
-                unsigned mask=slice?selected:255;
+                unsigned mask=slice?selected:(1u<<W)-1;
                 if(h==0) { GROVE_EDGE(0); }
                 else { GROVE_EDGE(1); }
             }
@@ -353,7 +399,7 @@ int main(int argc,char** argv) try {
             c[h].record(s,n,(d.io_replay>>h)&1,together);
             ret+=n;
         }
-        check(ret<=8,"retirement width");
+        check(ret<=W,"retirement width");
         ++occupied[ret];
         if(slow && serial.ready && !serial.error) {
             if(cacheable)cache->accept(sa,sn,serial.write,serial.data);
@@ -372,13 +418,13 @@ int main(int argc,char** argv) try {
     if(ref.stream){fprintf(stderr,"matched=%lu\n",ref.count);fclose(ref.stream);}
     if(cache) {cache->totals.print("hierarchy");meter.report(harts);}
     for(unsigned h=0;h<harts;h++) {c[h].report(h,cycle);roi[h].report();}
-    fprintf(stderr,"shared mode=%s check=%d cycles=%lu retired=%lu,%lu issue=%lu,%lu mixed=%lu all8=%lu traps=%lu,%lu "
+    fprintf(stderr,"shared mode=%s check=%d cycles=%lu retired=%lu,%lu issue=%lu,%lu mixed=%lu " FULL_SLOTS "=%lu traps=%lu,%lu "
             "exit=%lx visible=%lx fpFull=%lu fpMixed=%lu stalls=%lu requests=%lu stores=%lu sampled=%lu\n",
             direct?"direct":"terrace",recheck,cycle,c[0].total,c[1].total,c[0].issue,c[1].issue,
             mixed,all,c[0].traps,c[1].traps,exitval,exitval,fpFull,fpMixed,stall,requests,stores,samples);
     for(auto h:{issued,occupied}) {
         fprintf(stderr,"%s",h==issued?"issueTotal":"commitTotal");
-        for(unsigned j=0;j<=8;j++)fprintf(stderr," %lu",h[j]);
+        for(unsigned j=0;j<=W;j++)fprintf(stderr," %lu",h[j]);
         fputc('\n',stderr);
     }
 #ifdef RELAY
@@ -391,6 +437,23 @@ int main(int argc,char** argv) try {
     for(unsigned h=0;h<harts;h++) {
         dirs[h][0].print(h,d.direction,false);
         if(timed)dirs[h][1].print(h,d.direction,true);
+    }
+#endif
+#ifdef REACH
+    auto printHist=[](const char* name,auto& hist) {
+        fprintf(stderr,"%s",name);
+        for(auto v:hist)fprintf(stderr," %lu",v);
+        fputc('\n',stderr);
+    };
+    printHist("admitted",incoming);printHist("buffered",occupancy);
+    printHist("decoded",decoded);printHist("allocated",allocated);
+    printHist("predictedTaken",targets);
+    fprintf(stderr,"delivery bytes=%lu sharedDecode=%lu width=%u\n",4*words,bothDecoded,W);
+    for(unsigned h=0;h<harts;h++) {
+        const auto& p=pressure[h];
+        fprintf(stderr,"window h=%u full=%lu empty=%lu lsq=%lu staleNext=%lu ready=%lu iq=%lu "
+            "sq=%lu peakReady=%lu branches=%lu peak=%lu\n",
+            h,p.full,p.empty,p.lsq,p.miss,p.ready,p.iq,p.st,p.maxReady,p.checkpoints,p.peak);
     }
 #endif
     d.final();return exitval==1?0:1;

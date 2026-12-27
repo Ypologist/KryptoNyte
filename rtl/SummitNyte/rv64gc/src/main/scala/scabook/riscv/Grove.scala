@@ -24,17 +24,17 @@ class GrovePath(c: GrovePlan) extends Bundle {
   val corrected = Bool()
 }
 
-class GroveCount extends Bundle {
-  val branches = UInt(8.W)
-  val taken = UInt(8.W)
-  val wrong = UInt(8.W)
-  val localWrong = UInt(8.W)
-  val tageWrong = UInt(8.W)
-  val scWrong = UInt(8.W)
-  val fixed = UInt(8.W)
-  val harmed = UInt(8.W)
-  val provider = UInt(8.W)
-  val alternate = UInt(8.W)
+class GroveCount(w: Int) extends Bundle {
+  val branches = UInt(w.W)
+  val taken = UInt(w.W)
+  val wrong = UInt(w.W)
+  val localWrong = UInt(w.W)
+  val tageWrong = UInt(w.W)
+  val scWrong = UInt(w.W)
+  val fixed = UInt(w.W)
+  val harmed = UInt(w.W)
+  val provider = UInt(w.W)
+  val alternate = UInt(w.W)
   val trained = Bool()
   val repaired = Bool()
 }

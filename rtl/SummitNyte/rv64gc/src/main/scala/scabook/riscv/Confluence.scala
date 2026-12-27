@@ -78,7 +78,7 @@ class SharedExecution(p: Summit) extends Module {
     val frm = UInt(3.W)
     val tag = UInt((rb+1).W)
   }))
-  require(w==8 && p.threads==1 && w==p.width.dispatch && w==p.width.retire)
+  require((w==8 || w==10) && p.threads==1 && w==p.width.dispatch && w==p.width.retire)
   require(p.pipes.stores==2 && nm>=nd)
   for(t <- 0 until 2) {
     val here = ctx(t)
@@ -215,7 +215,10 @@ class SharedExecution(p: Summit) extends Module {
 class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = false,
                  grove: Option[GrovePlan] = None) extends Module {
   val direction = grove.map(_ => IO(Input(UInt(2.W))))
-  val observed = grove.map(_ => IO(Output(Vec(2,new GroveCount))))
+  val observed = grove.map(_ => IO(Output(Vec(2,new GroveCount(p.width.dispatch)))))
+  val plan = p.packing.flatMap(_.delivery)
+  val scan = plan.map(_.scan).getOrElse(p.width.dispatch)
+  val delivery = plan.map(_ => IO(Output(new DecodeCounters)))
   val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
   val removed = if(fold) Some(IO(Output(Vec(2,new FoldStats)))) else None
   val policy = relay.map(_ => IO(Input(UInt(2.W))))
@@ -232,8 +235,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     val serial = new MemoryPort
     val owner = Output(Bool())
     val fetch = Vec(2,new MemoryPort)
-    val block = Vec(2,new FetchBlock(w))
-    val extra = Vec(2,new FetchBlock(w))
+    val block = Vec(2,new FetchBlock(scan))
+    val extra = Vec(2,new FetchBlock(scan))
     val data = Vec(2,Vec(w,new MemoryPort))
     val request = Output(Vec(2,Vec(w,new Probe)))
     val token = Output(Vec(2,Vec(w,UInt(50.W))))
@@ -253,6 +256,12 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val x = Module(new SharedExecution(p)).io
   val phase = RegInit(false.B)
   phase := !phase
+  plan.foreach { cfg =>
+    val pool = Module(new SharedDecode(cfg,w,grove.get))
+    pool.io.prefer := phase
+    for(t <- harts) pool.io.port(t) <> windows(t).transport.get
+    delivery.get := pool.io.stats
+  }
   x.prefer := phase
   io.phase := phase
   x.recheck := io.recheck
@@ -294,7 +303,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
       val retiring = todo & ~mask
       val live = Mux(retiring.orR,retiring,todo)
       val swap = phase ^ (i%2==1).B
-      val preferred = live & Mux(swap,"haaaa".U(16.W),"h5555".U(16.W))
+      val preferred = live & Mux(swap,Fill(w,2.U(2.W)),Fill(w,1.U(2.W)))
       val sel = PriorityEncoderOH(Mux(preferred.orR,preferred,live))
       winners = winners | sel
       todo = todo & ~sel
