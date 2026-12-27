@@ -55,7 +55,10 @@ def measure(text, hart, enabled):
     check(stats.pop('mode')==enabled and stats.pop('h')==hart,row)
     check(stats['enqueued']==stats['accepted']+stats['live']+stats['dropped'],row)
     check(stats['hits']<=stats['accepted'] and stats['repaired']<=stats['accepted'],row)
-    if enabled:
+    check(enabled==2 or not stats['fallback'],row)
+    if enabled==2:
+        check(stats['peak']<=4 and stats['fallback']+stats['accepted']>0,row)
+    elif enabled==1:
         check(0<stats['peak']<=4 and stats['bubbles'] and stats['accepted'],row)
     else:
         check(not any(stats.values()),row)
@@ -68,7 +71,7 @@ def probe(args, name, body, n):
     run('spike',f'-p{n}','-m256','--isa=rv64gc','--priv=msu','--log-commits',f'--log={ref}',elf)
     reference = intervals(golden(ref),elf,n)
     for service, delay, options in [('direct',0,['--direct']),('terrace',5,[])]:
-        for enabled in (0,1):
+        for enabled in (0,1,2):
             os.environ['SUMMIT_AHEAD']=str(enabled)
             key=f'{name}-{service}-{enabled}'
             text,events=execute(args.sim,elf,key,n,delay,*options)
@@ -84,14 +87,18 @@ def probe(args, name, body, n):
             if n==2:
                 check(int(re.search(r' mixed=(\d+)',summary)[1])>0,summary)
             stats=[measure(text,h,enabled) for h in range(n)]
-            if enabled and name=='turns':
+            if enabled==1 and name=='turns':
                 check(turns and stats[0]['hits']>0,(key,stats))
-            if enabled and name=='switch':
+            if enabled==1 and name=='switch':
                 check(all(s['repaired'] and s['dropped'] and s['hits'] for s in stats),(key,stats))
-            if enabled and name=='pressure':
+            if enabled==1 and name=='pressure':
                 check(stats[0]['full']>0,(key,stats))
+            if enabled==2 and name=='turns':
+                check(turns and stats[0]['fallback'],(key,stats))
+                if service=='terrace':
+                    check(stats[0]['hits'] and stats[0]['accepted'],(key,stats))
             print(key,[len(x) for x in reference],clocks,turns,
-                  [(s['accepted'],s['repaired'],s['dropped']) for s in stats],flush=True)
+                  [(s['accepted'],s['repaired'],s['dropped'],s['fallback']) for s in stats],flush=True)
 
 
 if __name__=='__main__':

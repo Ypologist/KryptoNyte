@@ -137,7 +137,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     s.actual.pc := pc
     s
   }
-  val permit = stream.map(s => !s.control.enable || s.offer.valid).getOrElse(true.B)
+  val permit = stream.map(s => !s.control.enable || s.offer.valid || s.control.bypass).getOrElse(true.B)
   val wants = running && permit
   io.hub.foreach(_.request := wants && fits(pc))
   val room = wants && io.hub.map(_.credit.orR).getOrElse(count <= (depth-w).U)
@@ -236,7 +236,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val key = index(pc)
     val guess = successor(key)
     val late = Mux(valid(key) && guess(127,64) === pc,guess(63,0),pc+(4*scan).U)
-    val addr = stream.map(s => Mux(s.control.enable,s.offer.bits.second,late)).getOrElse(late)
+    val addr = stream.map(s => Mux(s.control.enable && s.offer.valid,s.offer.bits.second,late)).getOrElse(late)
     port.valid := room && (cfg.delivery.nonEmpty.B || count <= (depth-2*w).U) && fits(addr)
     port.address := physical(addr)
     val check = first && !pause && port.valid && port.ready

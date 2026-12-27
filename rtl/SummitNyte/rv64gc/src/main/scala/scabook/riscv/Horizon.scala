@@ -16,6 +16,7 @@ class HorizonRoute extends Bundle {
 }
 
 class HorizonEvents extends Bundle {
+  val fallback = Bool()
   val ahead = Bool()
   val accept = Bool()
   val hit = Bool()
@@ -29,6 +30,7 @@ class HorizonEvents extends Bundle {
 
 class HorizonPort extends Bundle {
   val enable = Input(Bool())
+  val bypass = Input(Bool())
   val events = Output(new HorizonEvents)
 }
 
@@ -70,12 +72,18 @@ class Horizon(c: HorizonPlan) extends Module {
   val front = slots(head)
   io.offer.bits := front
   io.offer.valid := count.orR && front.pc === io.actual.pc
-  val take = active && io.accept
+  val consume = active && io.accept
+  // With no queued descriptor the original live lookup can serve this
+  // demand. Do not enqueue the same PC after it has already been read.
+  // In this mode the producer re-seeds on the first unserved demand.
+  val fallback = consume && !count.orR
+  val take = consume && count.orR
+  when(fallback) { assert(io.control.bypass) }
   val wrong = take && front.after =/= io.actual.after
   val purge = io.clear || wrong || !active
   // Do not reuse a just-freed slot when the array is full. This keeps
   // the producer's capacity decision independent of late consumption.
-  val enter = active && count < c.depth.U && !purge
+  val enter = active && count < c.depth.U && !purge && !fallback
   when(enter) {
     slots(tail) := next
     matched(tail) := hit
@@ -84,10 +92,12 @@ class Horizon(c: HorizonPlan) extends Module {
   }
   when(take) {
     assert(io.offer.valid)
+    head := head+1.U
+  }
+  when(consume) {
     val key = index(io.actual.pc)
     table(key) := io.actual
     valid := valid | UIntToOH(key,c.entries)
-    head := head+1.U
   }
   count := count + enter.asUInt - take.asUInt
   when(purge) { head := 0.U; tail := 0.U; count := 0.U }
@@ -95,6 +105,7 @@ class Horizon(c: HorizonPlan) extends Module {
   assert(count <= c.depth.U)
   assert((head+count)(log2Ceil(c.depth)-1,0) === tail)
   val e = io.control.events
+  e.fallback := fallback
   e.ahead := enter
   e.accept := take
   e.hit := take && matched(head)
