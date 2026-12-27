@@ -6,7 +6,7 @@ import chisel3.util._
 
 // Two independent speculative histories. Each can nominate work for every
 // physical slot. The winning thread is also the return route for that slot.
-class Nomination(rb: Int) extends Bundle {
+class Nomination(rb: Int, weave: Boolean) extends Bundle {
   val offer = Output(Bool())
   val grant = Input(Bool())
   val blocked = Input(UInt(6.W))
@@ -18,6 +18,8 @@ class Nomination(rb: Int) extends Bundle {
   val b = Output(UInt(64.W))
   val c = Output(UInt(64.W))
   val tag = Output(UInt(rb.W))
+  val field = if(weave) Some(Output(new FieldSelect)) else None
+  val extracted = if(weave) Some(Input(UInt(64.W))) else None
   val value = Input(UInt(64.W))
   val target = Input(UInt(64.W))
   val taken = Input(Bool())
@@ -31,7 +33,7 @@ class ReturnWord(rb: Int) extends Bundle {
 class ContextPort(p: Summit) extends Bundle {
   private val w = p.width.issue
   private val rb = log2Ceil(p.rob)
-  val slot = Vec(w,new Nomination(rb))
+  val slot = Vec(w,new Nomination(rb,p.packing.exists(_.weave)))
   val flush = Output(Bool())
   val frm = Output(UInt(3.W))
   val result = Input(Vec(p.packing.get.products+p.pipes.complex+p.pipes.floating,Valid(new ReturnWord(rb))))
@@ -120,6 +122,15 @@ class SharedExecution(p: Summit) extends Module {
     alu.i := a.inst
     alu.pc := pick(x.pc,y.pc)
     alu.fall := pick(x.fall,y.fall)
+    if(p.packing.exists(_.weave)) {
+      // The same eight shared basic slots own the intermediate and the
+      // low-field paths. Neither context has a hidden private shifter.
+      val field = Mux(owner(j),y.field.get,x.field.get)
+      val extracted = if(j<p.pipes.simple+p.pipes.complex)
+        Weave.extract(a.a,field) else 0.U(64.W)
+      x.extracted.get := extracted
+      y.extracted.get := extracted
+    }
     for(r <- Seq(x,y)) {
       r.value := alu.value
       r.target := alu.target
@@ -216,6 +227,9 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
                  grove: Option[GrovePlan] = None) extends Module {
   val direction = grove.map(_ => IO(Input(UInt(2.W))))
   val observed = grove.map(_ => IO(Output(Vec(2,new GroveCount(p.width.dispatch)))))
+  val weave = p.packing.exists(_.weave)
+  val combine = if(weave) Some(IO(Input(Bool()))) else None
+  val compound = if(weave) Some(IO(Output(Vec(2,new WeaveCount(p.width.dispatch))))) else None
   val plan = p.packing.flatMap(_.delivery)
   val scan = plan.map(_.scan).getOrElse(p.width.dispatch)
   val delivery = plan.map(_ => IO(Output(new DecodeCounters)))
@@ -324,6 +338,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     windows(t).events.foreach(e => events.get(t) := e)
     windows(t).erase.foreach(_ := erase.get)
     windows(t).removed.foreach(e => removed.get(t) := e)
+    windows(t).combine.foreach(_ := combine.get)
+    windows(t).compound.foreach(e => compound.get(t) := e)
     windows(t).direction.foreach(_ := direction.get)
     windows(t).observed.foreach(e => observed.get(t) := e)
     e.h <> ctrl.window.get

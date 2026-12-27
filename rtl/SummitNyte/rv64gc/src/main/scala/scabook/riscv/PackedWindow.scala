@@ -67,6 +67,9 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val shared = if(pooled) Some(IO(new ContextPort(p))) else None
   val io = IO(new WindowIO(p,measured))
   val cfg = p.packing.get
+  require(!cfg.weave || (pooled && cfg.delivery.isDefined))
+  val combine = if(cfg.weave) Some(IO(Input(Bool()))) else None
+  val compound = if(cfg.weave) Some(IO(Output(new WeaveCount(p.width.dispatch)))) else None
   val ways = p.threads
   val w = p.width.dispatch / ways
   val n = p.perHart
@@ -140,6 +143,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val sqBase = RegInit(0.U(qb.W))
   val sqTail = RegInit(0.U(qb.W))
   val sq = new StoreFile(depth,sqBase)
+  val pairs = if(cfg.weave) Some(new PairState(n,w)) else None
   val prediction = relay.map(c => new Relay(c,n,depth,tb,w))
   val ahead = Wire(Bool())
   val cut = Wire(UInt(rb.W))
@@ -300,7 +304,10 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val hasB = bits(names.map(x => sq.data(sq.low(x.ticket))))
   val normal = aReady & bReady & cReady & ~store
   val pieces = store & ((aReady & ~hasA) | (bReady & ~hasB))
-  val candidates = pending & (normal | pieces)
+  // A suffix remains pending until its prefix produces both results.
+  // Exclude it from *both* ordinary and same-cycle chained grants.
+  val schedulable = pairs.map(x => pending & ~x.tail).getOrElse(pending)
+  val candidates = schedulable & (normal | pieces)
   val freeDiv = if(pooled) 0.U(dividers.W) else bits(m.map(x => !x.dividing))
   val divCount = PopCount(freeDiv)
   val selected = Wire(Vec(w,UInt(n.W)))
@@ -321,7 +328,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     !(mulOps(j) || fpOps(j) || ldOps(j) || stOps(j)) && name(req(j)).orR)
   def linkedTo(t: UInt): Bool = any((0 until half).map(j => sources(j) && t === src(j).dst))
   if(cfg.chain) {
-    bypass := pending & ~(store | complex | fp | normal) & bits(slots.map { r =>
+    bypass := schedulable & ~(store | complex | fp | normal) & bits(slots.map { r =>
       (aReady(r) || linkedTo(names(r).a)) && (bReady(r) || linkedTo(names(r).b))
     })
   } else bypass := 0.U
@@ -493,6 +500,19 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       Mux(stOps(j),storeDone,!ldOps(j) || transfer(j)))
     val v = Mux(ldOps(j),extend(raw(j),req(j).func),result(j))
     record(complete(j),k,src(j).dst,v)
+    pairs.foreach { x =>
+      val peer = plus(k,1.U)
+      val pipe = shared.get.slot(j)
+      pipe.field.get := x.recipe(k)
+      x.issue(j) := keep(j) && x.head(k)
+      when(x.issue(j)) {
+        assert(complete(j) && !error(j) && pending(peer) && x.tail(peer))
+        assert(live(peer) && !squashed(peer) && Weave.matchPair(req(j),inst(peer)))
+        assert(names(peer).a === src(j).dst && names(peer).dst =/= src(j).dst)
+        next(peer) := X.next(inst(peer).pc,inst(peer).raw)
+      }
+      record(x.issue(j),peer,names(peer).dst,pipe.extracted.get)
+    }
     when(keep(j) && simple) {
       assert(shared.map(_.slot(j).legal).getOrElse(alu(j).legal) || stOps(j) || ldOps(j))
     }
@@ -770,6 +790,30 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   head := plus(head,consumed)
   tail := plus(tail,pushed)
   used := used + pushed - consumed
+  pairs.foreach { x =>
+    val joined = (0 until w-1).map(j => combine.get && alloc(j) && alloc(j+1) &&
+      Weave.matchPair(ins(j),ins(j+1)))
+    val first = union(joined.zipWithIndex.map { case (yes,j) =>
+      when(yes) { x.recipe(newSlots(j)) := Weave.recipe(ins(j),ins(j+1)) }
+      one(yes,newSlots(j))
+    })
+    val second = union(joined.zipWithIndex.map { case (yes,j) => one(yes,newSlots(j+1)) })
+    assert(!(first & second).orR && !(x.head & x.tail).orR)
+    when(resetWindow) { x.head := 0.U; x.tail := 0.U }
+      .otherwise { x.head := (x.head & stay) | first; x.tail := (x.tail & stay) | second }
+    val e = compound.get
+    e.allocated := count(joined)
+    e.issued := PopCount(x.issue)
+    e.retired := bits(lanes.map(j => pop(j) && x.tail(at(j))))
+    val partsA = setAddress.map(_.orR)
+    val partsD = setData.map(_.orR)
+    e.addresses := count(partsA)
+    e.data := count(partsD)
+    e.stores := count(lanes.map(j => keep(j) && stOps(j)))
+    e.together := count(lanes.map(j => partsA(j) && partsD(j)))
+    e.links := count(lanes.map(j => keep(j) && brOps(j) && req(j).rd.orR))
+    assert(e.addresses +& e.data === e.stores +& e.together)
+  }
   val bornDone = shortcut.map(_._1).getOrElse(0.U(n.W))
   val bornReady = shortcut.map(_._2).getOrElse(0.U(regs.W))
   done := (done | finished | bornDone) & stay
