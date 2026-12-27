@@ -9,9 +9,25 @@ _start:
     addi t0,t0,512
     srli t0,t0,2
     csrw pmpaddr0,t0
+#ifdef ATLAS_TOR
+    # A TOR entry for [scratch+512, scratch+520), with an OFF lower bound.
+    addi t0,t0,2
+    csrw pmpaddr1,t0
+    li t0,0x21ffffff
+    csrw pmpaddr2,t0
+#ifdef ATLAS_REVOKE
+    la t0,revoke
+    csrw mtvec,t0
+    li t0,0x1f0000                 # start with the ordinary RAM grant
+#else
+    li t0,0x1f0800
+#endif
+#else
+    # Entry zero is an eight-byte NAPOT region, denying reads and writes.
     li t0,0x21ffffff
     csrw pmpaddr1,t0
     li t0,0x1f18
+#endif
     csrw pmpcfg0,t0
     la t0,handler
     csrw stvec,t0
@@ -43,11 +59,30 @@ again:
     addi s1,s1,-1
     bnez s1,again
     sd s2,8(s0)
+#ifdef ATLAS_REVOKE
+    # The very same address must stop working after the change.
+    ld t2,512(s0)
+    bnez t2,fail
+    ecall
+#endif
     li t2,0x765
 denied:
     ld t2,512(s0)
     sd zero,8(s0)
     j fail
+#ifdef ATLAS_REVOKE
+revoke:
+    csrr t0,mcause
+    li t1,9
+    bne t0,t1,fail
+    li t0,0x1f0800
+    csrw pmpcfg0,t0
+    sfence.vma
+    csrr t0,mepc
+    addi t0,t0,4
+    csrw mepc,t0
+    mret
+#endif
 handler:
     csrr t0,scause
     li t1,5

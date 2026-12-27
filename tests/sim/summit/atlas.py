@@ -21,8 +21,15 @@ def build(out, name):
     obj = out / (name+'.o')
     elf = out / (name+'.elf')
     ref = elf.with_suffix('.spike')
+    flags=[]
+    source=name
+    if name in ('atlas-tor','atlas-revoke'):
+        source='atlas-pmp'
+        flags.append('-DATLAS_TOR')
+    if name=='atlas-revoke':
+        flags.append('-DATLAS_REVOKE')
     run('clang', '--target=riscv64-unknown-elf', '-march=rv64gc', '-mabi=lp64d',
-        '-c', FIXTURE/(name+'.S'), '-o', obj)
+        '-c', *flags, FIXTURE/(source+'.S'), '-o', obj)
     run('ld.lld', '-T', SIM/'workloads/link.ld', obj, '-o', elf)
     sp.run(['spike', '-m256', '--isa=rv64gc', '--priv=msu', '--log-commits',
             f'--log={ref}', elf], timeout=8, check=True)
@@ -66,7 +73,16 @@ def exercise(args, name, traps):
                     if priv=='0':
                         edges[cycle] = edges.get(cycle,0)+1
                 require(max(edges.values())==data['peakU'],row)
-            if name=='atlas-pmp':
+            if name=='atlas-remap':
+                require(n==1024 and data['peakS']>1 and data['reads']>100 and data['writes']>100,row)
+                require(re.search(r'^trap h0 .*?cause=f tval=40000008$',text,re.M),label)
+                # The ELF and the hart agree on the faulting instruction.
+                symbols=sp.check_output(['riscv64-unknown-elf-nm',elf],text=True)
+                pc=int(re.search(r'^(\w+) T fail_store$',symbols,re.M)[1],16)
+                require(f'pc={pc:x} cause=f tval=40000008' in text,label)
+            if name=='atlas-revoke':
+                require(data['reads']>0 and data['peakS']>1,row)
+            if name in ('atlas-pmp','atlas-tor'):
                 # The surrounding instructions may issue wide. No byte of the
                 # partially protected data page can use a translated fast port.
                 require(data['s']>0 and data['reads']==data['writes']==0,row)
@@ -83,6 +99,9 @@ def main():
     exercise(args,'sv48',['d','d'])
     exercise(args,'atlas-pmp',['5'])
     exercise(args,'atlas-alias',['f'])
+    exercise(args,'atlas-remap',['f'])
+    exercise(args,'atlas-tor',['5'])
+    exercise(args,'atlas-revoke',['9','5'])
 
 
 if __name__=='__main__':
