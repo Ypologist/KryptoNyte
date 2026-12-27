@@ -117,8 +117,8 @@ a change to instruction supply alone.
 | V | 34,352,963 | 6,932,924 | 6,935,179 | 6,687,244 | 5.137088 |
 
 Entries under machine names are inclusive timer clocks. All four Reach
-runs matched the reference streams and CRCs 988c and 844d. The instruction
-queue alone cost 7,760 and 2,255 clocks. Raising decode through retirement
+runs matched the reference streams and CRCs 988c and 844d. The revised instruction
+supply at the same width cost 7,760 and 2,255 clocks. Raising decode through retirement
 together saved 194,358 and 247,935 clocks. The latter change gives no
 isolated estimate of decoder speed, clock rate or elapsed time.
 
@@ -129,7 +129,7 @@ allocation can be blocked with some slots left. The pressure counter
 tests free window slots against the design's allocation width. It is
 not a count of clocks with all 128 entries occupied.
 
-Use the GU100 preparation in [the shared-hart lab](README.md), then
+Use the GU100 preparation in [the shared-hart lab](CONFLUENCE.md), then
 run the following from the same root with the original two images.
 
 ~~~sh
