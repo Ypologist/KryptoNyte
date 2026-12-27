@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Tide10](TIDE.md) validates early loads across unresolved stores and tests
+late fault, squash and cross-hart replay behavior.
+
 [Weave10](WEAVE.md) explores one issue decision for two adjacent shifts,
 including precise interrupts and separate issue and retirement counts.
 
