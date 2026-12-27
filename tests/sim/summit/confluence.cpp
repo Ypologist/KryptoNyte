@@ -10,6 +10,11 @@ static constexpr unsigned W=REACH, FETCH_WORDS=16;
 #else
 static constexpr unsigned W=8, FETCH_WORDS=8;
 #endif
+#ifdef RAPIDS
+static constexpr unsigned PRODUCT_BUDGET=RAPIDS;
+#else
+static constexpr unsigned PRODUCT_BUDGET=4;
+#endif
 static constexpr unsigned FETCH_BYTES=4*FETCH_WORDS;
 #if REACH == 10
 using LaneBits=SData;
@@ -429,7 +434,7 @@ int main(int argc,char** argv) try {
         unsigned fp=pop(st[0].fp)+pop(st[1].fp);
         unsigned issue=pop(st[0].issue)+pop(st[1].issue);
         check(issue<=W && !(st[0].issue & st[1].issue) &&
-              fp<=6 && pop(st[0].mul)+pop(st[1].mul)<=4 &&
+              fp<=6 && pop(st[0].mul)+pop(st[1].mul)<=PRODUCT_BUDGET &&
               pop(st[0].br)+pop(st[1].br)<=4,"issue classes");
 #ifdef INLET
         if(vtrace && fp) {

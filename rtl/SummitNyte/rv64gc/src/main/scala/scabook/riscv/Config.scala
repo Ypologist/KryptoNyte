@@ -33,7 +33,7 @@ case class Packing(stores: Int = 16, second: Boolean = true, chain: Boolean = tr
                    shared: Boolean = false, fallThrough: Boolean = true, products: Int = 4,
                    delivery: Option[DeliveryPlan] = None, weave: Boolean = false,
                    disambiguate: Boolean = false, brook: Boolean = false, atlas: Boolean = false, shoal: Boolean = false, inlet: Boolean = false, lateAcc: Boolean = false,
-                   basin: Boolean = false) {
+                   basin: Boolean = false, rapids: Boolean = false) {
   require(isPow2(stores) && stores >= 4)
 }
 case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: Int = 128,
@@ -98,6 +98,10 @@ object Summit {
   // during sensitivity runs. A smaller live budget is not a smaller die.
   val basin10 = estuary10.copy(rob=160,iq=160,checkpoints=160,prf=256,lsq=160,
     packing=Some(estuary10.packing.get.copy(stores=64,basin=true)))
+  def rapids(products: Int): Summit = {
+    require(products == 2 || products == 4)
+    basin10.copy(packing=Some(basin10.packing.get.copy(rapids=true,products=products)))
+  }
   val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
   val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))
   val terrace48Hart = terraceHart.copy(lookaside=Some(Lookaside(sv48=true)))

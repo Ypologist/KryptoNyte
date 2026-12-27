@@ -47,7 +47,8 @@ class ContextPort(p: Summit) extends Bundle {
     if(inlet) Inlet.times.size else if(shoal) Shoal.times.size else 0,inlet))
   // The issue-side bypass sees only registered arithmetic results, free
   // of any dependency on the redirect produced by this clock's winners.
-  val preview = if(shoal) Some(Input(Vec(p.pipes.floating,Valid(new ReturnWord(rb,inlet))))) else None
+  val previewCount = p.pipes.floating + p.packing.filter(_.rapids).map(_.products).getOrElse(0)
+  val preview = if(shoal) Some(Input(Vec(previewCount,Valid(new ReturnWord(rb,inlet))))) else None
   // A return reservation and ROB identity survive until the addend
   // arrives at the second registered FMA boundary.
   val lateRead = if(p.packing.exists(_.lateAcc))
@@ -84,7 +85,11 @@ class SharedExecution(p: Summit) extends Module {
     val updates = Input(Vec(2,Vec(p.pipes.stores,Valid(UInt(61.W)))))
   })
   val ctx = io.ctx
-  val divide = Seq.fill(nd)(Module(new QuotientLane).io)
+  private val rapids = p.packing.exists(_.rapids)
+  val divide = Seq.fill(nd) {
+    val lane: DivisionInterface = if(rapids) Module(new RapidsDivide) else Module(new QuotientLane)
+    lane.io
+  }
   val free = VecInit(divide.map(d => !d.busy)).asUInt
   val limits = Seq(p.pipes.loads.U,p.pipes.stores.U,p.pipes.branch.U,nm.U,nf.U,PopCount(free))
   val lanes = 0 until w
@@ -229,7 +234,9 @@ class SharedExecution(p: Summit) extends Module {
   }
   for(k <- 0 until nm) {
     val (valid,a) = send(grants.map(_(k)))
-    val prod = Module(new ProductLane(rb+1)).io
+    val lane: ProductInterface = if(rapids) Module(new RapidsProduct(rb+1))
+                                 else Module(new ProductLane(rb+1))
+    val prod = lane.io
     prod.valid := valid
     prod.kill := false.B
     prod.a := a.a
@@ -237,7 +244,21 @@ class SharedExecution(p: Summit) extends Module {
     prod.func := a.inst(13,12)
     prod.narrow := a.inst(3)
     prod.tag := a.tag
-    deliver(k,prod.out.valid,prod.dest,prod.out.bits,0.U,4)
+    if(rapids) {
+      // The low product is forwarded on the second edge, including
+      // sign extension for MULW. The high half is read after writeback.
+      // One return per pipe, even for back-to-back high and low products.
+      val low = ShiftRegister(!prod.func.orR,2)
+      for(t <- 0 until 2) {
+        val bypass = ctx(t).preview.get(nf+k)
+        bypass.valid := prod.out.valid && prod.dest(rb)===t.U && !history(t)(0) && low
+        bypass.bits.tag := prod.dest(rb-1,0)
+        bypass.bits.value := prod.out.bits
+        bypass.bits.flags := 0.U
+        bypass.bits.high.foreach(_ := 0.U)
+      }
+      deliver(k,prod.out.valid,prod.dest,prod.out.bits,0.U,2)
+    } else deliver(k,prod.out.valid,prod.dest,prod.out.bits,0.U,4)
   }
   for(k <- 0 until nd) {
     val (valid,a) = send(divides.map(_(k)))
