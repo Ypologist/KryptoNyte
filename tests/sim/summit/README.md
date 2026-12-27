@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Census](CENSUS.md) measures grants and concurrent transfers for one or two
+harts. Compare offered requests with accepted reads and writes.
+
 [Cove10](COVE.md) compares two and six positions for standard vector AES
 rounds within the same shared arithmetic pool.
 
