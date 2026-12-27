@@ -111,6 +111,13 @@ object Summit {
   }
   val delta10 = horizon10.copy(packing=Some(horizon10.packing.get.copy(binary16=true)))
   def cove10(n: Int) = delta10.copy(packing=Some(delta10.packing.get.copy(rounds=n)))
+  // Preserve Cove10 as the four-product alternative. Only the integer
+  // launch and return budget changes. The two dividers already arbitrate
+  // with these same launches. A 128-bit group occupies one shared FP slot.
+  val harbor10 = {
+    val base = cove10(2)
+    base.copy(packing=Some(base.packing.get.copy(products=base.pipes.complex)))
+  }
   val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
   val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))
   val terrace48Hart = terraceHart.copy(lookaside=Some(Lookaside(sv48=true)))
