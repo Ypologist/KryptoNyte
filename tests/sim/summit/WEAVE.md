@@ -68,3 +68,22 @@ shift of 0xc1 still visible and 0xc0 in memory. The cache trial interrupted
 at a different point and retired 319 of 328 issued pairs. These tests check
 the visible prefix. They do not assert a particular interrupted pair
 was itself combined.
+
+## Same cached GU100 runs
+
+Use one hart, ten positions, Grove mode 1, Fold and Relay disabled.
+Compare against Reach10 with the same cache and predictor settings.
+The guest validates its CRCs. Each complete run compares the ordered
+retirement stream to Spike. The table counts only the timer interval.
+
+| Input | Retired | Reach10 clocks | Weave10 clocks | IPC | Combined pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Performance | 34,359,338 | 6,811,430 | 6,651,503 | 5.165650 | 718,843 |
+| Validation | 34,352,963 | 6,687,244 | 6,553,156 | 5.242201 | 727,140 |
+
+The timer counts a combined pair with its second retirement. This
+captures 73.422% and 74.440% of the respective reference opportunities.
+On performance the complete job took 6,661,170 clocks and made
+38,997,552 issue grants. The difference in grants relative to Reach10
+also includes speculative work and repeats. It cannot be derived by
+subtracting the number of timed pairs. No physical timing is inferred.
