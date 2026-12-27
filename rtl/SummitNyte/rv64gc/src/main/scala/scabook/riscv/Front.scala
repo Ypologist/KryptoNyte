@@ -4,7 +4,8 @@ package scabook.riscv
 import chisel3._
 import chisel3.util._
 
-class WindowLink(w: Int, atlas: Boolean = false) extends Bundle {
+class WindowLink(w: Int, atlas: Boolean = false, inlet: Boolean = false) extends Bundle {
+  val vectors = if(inlet) Some(new VPort(w)) else None
   val pages = if(atlas) Some(Output(new PageViews)) else None
   val offer = Output(Bool())
   val interrupt = Output(Bool())

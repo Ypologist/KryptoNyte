@@ -6,7 +6,7 @@ import chisel3.util._
 
 // One precise CSR boundary per hart. Interrupts are sampled between
 // instructions, never in the middle of a store or page-table update.
-class Privilege(protectedMemory: Boolean = false, sv48: Boolean = false) extends Module {
+class Privilege(protectedMemory: Boolean = false, sv48: Boolean = false, inlet: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val hart = Input(UInt(64.W))
     val time = Input(UInt(64.W))
@@ -17,6 +17,7 @@ class Privilege(protectedMemory: Boolean = false, sv48: Boolean = false) extends
     val retired = Input(UInt(5.W))
     val trap = Input(new Trap)
     val dirty = Input(Bool())
+    val vectors = if(inlet) Some(new VStatePort) else None
     val flags = Input(UInt(5.W))
     val legal = Output(Bool())
     val csr = Output(UInt(64.W))
@@ -56,9 +57,10 @@ class Privilege(protectedMemory: Boolean = false, sv48: Boolean = false) extends
   val instret = RegInit(0.U(64.W))
   when(!inhibit(0)) { cycle := cycle + 1.U }
   when(!inhibit(2)) { instret := instret + io.retired }
-  val sMask = "h00000000000c6122".U(64.W)
-  val mMask = "h00000000007e79aa".U(64.W)
-  val status = mstatus | "h0000000a00000000".U | Cat(mstatus(14,13).andR,0.U(63.W))
+  val vm = if(inlet) "h600".U(64.W) else 0.U(64.W)
+  val sMask = "h00000000000c6122".U(64.W) | vm
+  val mMask = "h00000000007e79aa".U(64.W) | vm
+  val status = mstatus | "h0000000a00000000".U | Cat(mstatus(14,13).andR || (inlet.B && mstatus(10,9).andR),0.U(63.W))
   val mip = mipSoft | io.pending
   io.status := status
   io.mode := mode
@@ -104,7 +106,7 @@ class Privilege(protectedMemory: Boolean = false, sv48: Boolean = false) extends
   entry(1,fcsr(4,0))(v => fcsr := Cat(fcsr(7,5),v(4,0)))
   entry(2,fcsr(7,5))(v => fcsr := Cat(v(2,0),fcsr(4,0)))
   entry(3,fcsr)(v => fcsr := v(7,0))
-  entry(0x100,status & "h80000003000c6122".U)(v => mstatus := modify(mstatus,sMask,v))
+  entry(0x100,status & ("h80000003000c6122".U | vm))(v => mstatus := modify(mstatus,sMask,v))
   entry(0x104,mie & mideleg)(v => mie := modify(mie,mideleg,v))
   entry(0x105,stvec)(v => stvec := v & ~2.U(64.W))
   entry(0x106,scounteren)(v => scounteren := v & 7.U)
@@ -175,16 +177,39 @@ class Privilege(protectedMemory: Boolean = false, sv48: Boolean = false) extends
   val deniedCounter = idx(11,5) === "h60".U && mode =/= 3.U && (!mc || (mode === 0.U && !sc))
   val sAllowed = mode === 3.U || (mode === 1.U && !mstatus(20))
   val fpCsr = X.member(idx,1,2,3)
+  val vCsr = inlet.B && X.member(idx,8,9,10,15,0xc20,0xc21,0xc22)
+  val vDirty = WireDefault(false.B)
+  io.vectors.foreach { v =>
+    val state = Reg(new VConfig)
+    val vx = RegInit(0.U(3.W))
+    when(reset.asBool) {
+      state.start := 0.U
+      state.vl := 0.U
+      state.bits := (BigInt(1)<<63).U
+    }.elsewhen(v.set.valid) { state := v.set.bits }
+      .elsewhen(v.advance.valid) { state.start := v.advance.bits }
+    entry(8,state.start)(n => state.start := n(3,0))
+    entry(9,vx(0))(n => vx := Cat(vx(2,1),n(0)))
+    entry(10,vx(2,1))(n => vx := Cat(n(1,0),vx(0)))
+    entry(15,vx)(n => vx := n(2,0))
+    view(0xc20,state.vl)
+    view(0xc21,state.bits)
+    view(0xc22,16.U)
+    v.current := state
+    vDirty := v.set.valid || v.advance.valid || (update && vCsr)
+    assert(!v.set.valid || !v.advance.valid)
+  }
   io.legal := Mux(isCsr,readable && mode >= idx(9,8) && !(write && idx(11,10).andR) &&
-    !(fpCsr && !mstatus(14,13).orR) && !(idx === "h180".U && !sAllowed) && !deniedCounter,
+    !(vCsr && !mstatus(10,9).orR) && !(fpCsr && !mstatus(14,13).orR) && !(idx === "h180".U && !sAllowed) && !deniedCounter,
     (sret && (mode === 3.U || (mode === 1.U && !mstatus(22)))) ||
       (mret && mode === 3.U) || (wfi && (mode === 3.U || (mode === 1.U && !mstatus(21)))) ||
       (fence && sAllowed))
   io.epc := Mux(sret,sepc,mepc)
   io.csr := old
   io.invalidate := io.commit && (fence || (isCsr && idx === "h180".U && write))
-  when(io.dirty || (update && fpCsr)) {
-    mstatus := mstatus | "h6000".U
+  val fDirty = io.dirty || (update && fpCsr)
+  when(fDirty || vDirty) {
+    mstatus := mstatus | Mux(fDirty,"h6000".U,0.U) | Mux(vDirty,vm,0.U)
     when(io.dirty) { fcsr := fcsr | io.flags }
   }
   when(io.commit && sret) {
