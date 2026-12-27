@@ -9,17 +9,19 @@ import hardfloat._
 // of misa.V compliance. Vector and scalar names live in separate maps.
 class VShape extends Bundle {
   val wide = Bool()
-  val vl = UInt(3.W)
+  val half = Bool()
+  val vl = UInt(4.W)
   val start = UInt(4.W)
   def active(j: Int) = start <= j.U && j.U < vl
 }
 class VConfig extends Bundle {
   val bits = UInt(64.W)
-  val vl = UInt(3.W)
+  val vl = UInt(4.W)
   val start = UInt(4.W)
   def shape: VShape = {
     val v = Wire(new VShape)
-    v.wide := bits(3)
+    v.wide := bits(5,3) === 3.U
+    v.half := bits(5,3) === 1.U
     v.vl := vl
     v.start := start
     v
@@ -55,7 +57,8 @@ object Inlet {
       (X.member(f(i),0,2,36,44,32) || (sqrt(i) && !i(19,15).orR))
     arithmetic(i) && i(25) && (vv || vf)
   }
-  def memory(i: UInt) = X.member(i(6,0),7,39) && X.member(i(14,12),6,7) &&
+  def memory(i: UInt,binary16: Boolean) = X.member(i(6,0),7,39) &&
+    (X.member(i(14,12),6,7) || (binary16.B && i(14,12)===5.U)) &&
     i(31,20) === 32.U  // nf=0, mew=0, unit stride, vm=1, ordinary lumop/sumop
   def classes(op: Decoded,wide: Bool): UInt = {
     val i = op.inst
@@ -102,7 +105,7 @@ class InletAnswer(t: Int) extends Bundle {
 // One of six physical issue/return slots. The SAME low S/D arithmetic
 // element handles scalar and vector. Only the extra vector elements are
 // added. High FP32-only elements contain no FP64 datapath.
-class InletShort(t: Int, late: Boolean = false) extends Module {
+class InletShort(t: Int, late: Boolean = false, binary16: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val op = Input(Valid(new InletArgs(t)))
     val addend = if(late) Some(Input(UInt(128.W))) else None
@@ -117,7 +120,9 @@ class InletShort(t: Int, late: Boolean = false) extends Module {
   }
   low.valid := io.op.valid
   low.cancel := false.B
-  low.inst := i
+  // The ordinary low element supplies the common tag and output-valid
+  // pipeline. When H is selected it need only decode the operation type.
+  low.inst := (if(binary16) i.bitSet(26.U,false.B) else i)
   low.tag := q.tag
   low.frm := q.frm
   low.a := q.input(q.a,0)
@@ -134,6 +139,12 @@ class InletShort(t: Int, late: Boolean = false) extends Module {
     a.rm := q.frm
     a.result
   }
+  val half = if(binary16) {
+    val narrow = Module(new DeltaShort(t,late)).io
+    narrow.in := q
+    narrow.addend.foreach(_ := io.addend.get)
+    Some(narrow)
+  } else None
   val sp = (1 until 4).map(j => higher(j,8,24))
   val dp = higher(1,11,53)
   def simple(width: Int): UInt = Cat((0 until 128/width).reverse.map { j =>
@@ -142,6 +153,7 @@ class InletShort(t: Int, late: Boolean = false) extends Module {
     val b = field(q.b)
     MuxLookup(Inlet.f(q.inst),a+b)(Seq(2.U -> (a-b),9.U -> (a & b),10.U -> (a | b),11.U -> (a ^ b)))
   })
+  val halfLogic = if(binary16) Some(ShiftRegister(simple(16),2)) else None
   val logic = ShiftRegister(Mux(q.shape.wide,simple(64),simple(32)),2)
   for((d,k) <- Shoal.short.zipWithIndex) {
     val lowOut = low.result(k)
@@ -160,10 +172,21 @@ class InletShort(t: Int, late: Boolean = false) extends Module {
     }
     z.bits.data := Mux(vec,Inlet.merge(all,original,v),lowOut.bits.data)
     z.bits.flags := Mux(vec,Inlet.flags(exc,v),lowOut.bits.flags)
+    half.foreach { u =>
+      when(ShiftRegister(Mux(q.vector,q.shape.half,q.inst(26)),d)) {
+        z.bits.data := u.data(k)
+        z.bits.flags := u.flags(k)
+      }
+    }
     if(k==0) {
       when(vec && ShiftRegister(Inlet.integer(q.inst),d)) {
         z.bits.flags := 0.U
         z.bits.data := Inlet.merge((0 until 4).map(j => Inlet.part(logic,j,v.wide)),original,v)
+        halfLogic.foreach { bits =>
+          when(v.half) {
+            z.bits.data := Delta.merge((0 until 8).map(j => Delta.field(bits,j)),original,v)
+          }
+        }
       }
     }
   }
@@ -172,35 +195,45 @@ class InletShort(t: Int, late: Boolean = false) extends Module {
 // Two and only two root/digit streams. Double vectors occupy both on one
 // edge. Single vectors occupy both on two edges. Scalar divide and sqrt
 // may intermix on the two independent ports when there is no vector pair.
-class InletRoots(t: Int) extends Module {
+class InletRoots(t: Int, binary16: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val in = Input(Vec(2,Valid(new InletArgs(t))))
-    val scalar = Vec(2,Vec(2,Valid(new InletAnswer(t))))
-    val vector = Vec(2,Valid(new InletAnswer(t)))
+    val scalar = Vec(2,Vec(Delta.scalarTimes(binary16).size,Valid(new InletAnswer(t))))
+    val vector = Vec(Delta.vectorTimes(binary16).size,Valid(new InletAnswer(t)))
     val busy = Output(Bool())
   })
   val first = io.in(0)
   val pair = first.valid && first.bits.vector
-  val continuation = RegNext(pair && !first.bits.shape.wide,false.B)
+  // Keep both input ports occupied for every continuation. The first
+  // grant alone books the final return, even if the owner later flushes.
+  val phase = RegInit(0.U(2.W))
+  val continuation = phase.orR
   val hold = RegEnable(first.bits,pair)
+  when(pair && !first.bits.shape.wide) {
+    phase := 1.U
+  }.elsewhen(continuation) {
+    phase := Mux(hold.shape.half && binary16.B,phase+1.U,0.U)
+  }
   val group = Mux(continuation,hold,first.bits)
   val both = continuation || pair
   io.busy := continuation
   when(continuation) { assert(!io.in.map(_.valid).reduce(_ || _)) }
   when(pair) { assert(!io.in(1).valid) }
-  for(k <- 0 until 2) {
-    val d = Shoal.long(k)
-    val e = if(k==0) 8 else 11
-    val s = if(k==0) 24 else 53
-    val dbl = (k==1).B
+  for((d,k) <- Delta.scalarTimes(binary16).zipWithIndex) {
+    val e = Seq(8,11,5)(k)
+    val s = Seq(24,53,11)(k)
     val words = (0 until 2).map { j =>
       val u = io.in(j)
       val q = Mux(both,group,u.bits)
       val f = Module(new FractionPipe(e,s,d)).io
       def pack(x: UInt) = {
-        val base = q.input(x,j)
-        val operand = Mux(continuation,Inlet.boxed(x,j+2),base)
-        val bits = if(k==0) Mux(operand(63,32).andR,operand(31,0),Shoal.qnan(e,s)) else operand
+        val bits = if(k==2) {
+          val halves = VecInit((0 until 4).map(n => Delta.field(x,n*2+j)))
+          Mux(both,halves(phase),Delta.unpack(x))
+        } else {
+          val operand = Mux(continuation,Inlet.boxed(x,j+2),q.input(x,j))
+          if(k==0) Mux(operand(63,32).andR,operand(31,0),Shoal.qnan(e,s)) else operand
+        }
         rawFloatFromRecFN(e,s,recFNFromFN(e,s,bits))
       }
       f.a := pack(q.a)
@@ -208,24 +241,26 @@ class InletRoots(t: Int) extends Module {
       f.sqrt := q.code(31,27)===11.U
       f.rm := Mux(q.code(14,12)===7.U,q.frm,q.code(14,12))
       val z = io.scalar(j)(k)
-      val valid = u.valid && !u.bits.vector && u.bits.inst(25)===dbl
+      val valid = u.valid && !u.bits.vector && u.bits.inst(26,25)===k.U
       z.valid := ShiftRegister(valid,d,false.B,true.B)
       z.bits.tag := ShiftRegister(u.bits.tag,d)
-      z.bits.data := (if(k==0) Cat("hffffffff".U(32.W),f.result(31,0)) else f.result(63,0))
+      z.bits.data := (if(k==0) Cat("hffffffff".U(32.W),f.result(31,0)) else if(k==2) Delta.box(f.result) else f.result(63,0))
       z.bits.flags := f.result(e+s+4,e+s)
       f.result
     }
     val result = io.vector(k)
-    val delay = Inlet.times(5+k)
-    val firstWords = words.map(w => ShiftRegister(w,delay-d))
-    val packed = if(k==0) firstWords ++ words.map(w => ShiftRegister(w,delay-d-1)) else firstWords
+    val delay = Delta.vectorTimes(binary16)(k)
+    val beats = 128/(2*(e+s))
+    val packed = (0 until beats).flatMap(b => words.map(w => ShiftRegister(w,delay-d-b)))
     val shape = ShiftRegister(first.bits.shape,delay)
     val old = ShiftRegister(first.bits.c,delay)
     val data = packed.map(w => w(e+s-1,0).pad(64)).padTo(4,0.U(64.W))
     val flags = packed.map(w => w(e+s+4,e+s))
-    result.valid := ShiftRegister(pair && first.bits.shape.wide===dbl,delay,false.B,true.B)
+    val v = first.bits.shape
+    val same = Seq(!v.half && !v.wide,v.wide,v.half)(k)
+    result.valid := ShiftRegister(pair && same,delay,false.B,true.B)
     result.bits.tag := ShiftRegister(first.bits.tag,delay)
-    result.bits.data := Inlet.merge(data,old,shape)
+    result.bits.data := (if(k==2) Delta.merge(data,old,shape) else Inlet.merge(data,old,shape))
     result.bits.flags := Inlet.flags(flags,shape)
   }
 }

@@ -70,7 +70,7 @@ class DecodeCounters extends Bundle {
 // each thread preserves its order across peer stalls, squash and wrap.
 // Low and high free-slot priorities cannot overlap because the combined
 // admission budget is bounded by the free count at the start of the edge.
-class SharedDecode(plan: DeliveryPlan, w: Int, c: GrovePlan, shoal: Boolean = false, inlet: Boolean = false) extends Module {
+class SharedDecode(plan: DeliveryPlan, w: Int, c: GrovePlan, shoal: Boolean = false, inlet: Boolean = false, binary16: Boolean = false) extends Module {
   require(w==8 || w==10)
   val io = IO(new Bundle {
     val port = Flipped(Vec(2,new DeliveryPort(plan,w,c)))
@@ -169,7 +169,8 @@ class SharedDecode(plan: DeliveryPlan, w: Int, c: GrovePlan, shoal: Boolean = fa
     op.inst := Compressed(raw.raw)
     op.prediction := raw.target
     decoded.path := raw.path
-    decoded.allowed := op.supported || (f && op.fpLegal(frm,shoal)) ||
+    decoded.allowed := op.supported || (f && (op.fpLegal(frm,shoal) ||
+      (binary16.B && Delta.arithmetic(op.inst,frm)))) ||
       (inlet.B && Inlet.allowed(op.inst,f,frm))
     when((a || b) && op.control) { assert(op.inst === Steering(raw.raw)) }
     ports(0).decoded(j) := decoded
