@@ -436,6 +436,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "horizon10" =>
+      () => new Confluence(Summit.horizon10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case name @ ("rapids10" | "rapids10x4") =>
       () => new Confluence(Summit.rapids(if(name=="rapids10") 2 else 4),
         Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))

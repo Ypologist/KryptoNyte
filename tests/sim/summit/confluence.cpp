@@ -330,6 +330,25 @@ int main(int argc,char** argv) try {
     d.advanceAcc=Terrace::setting("SUMMIT_LATE",0,0,1);
     Word lateAcc[2]={};
 #endif
+#ifdef HORIZON
+    const unsigned stream=Terrace::setting("SUMMIT_AHEAD",0,0,1);
+    d.horizons_0_enable=stream;
+    d.horizons_1_enable=stream;
+    struct Look {
+        Word enqueued=0, accepted=0, hits=0, repaired=0, clears=0;
+        Word bubbles=0, full=0, peak=0, live=0, dropped=0;
+        void observe(bool push,bool pop,bool hit,bool repair,bool restart,
+                     bool empty,bool limit,unsigned before,unsigned removed) {
+            check(before==live && pop+removed<=before,"descriptor conservation");
+            check((!repair && !hit) || pop,"unconsumed prediction");
+            live=before+push-pop-removed;
+            peak=std::max(peak,live);
+            enqueued+=push; accepted+=pop; hits+=hit; repaired+=repair;
+            clears+=restart; bubbles+=empty; full+=limit; dropped+=removed;
+            check(enqueued==accepted+dropped+live,"fetch hints");
+        }
+    } ahead[2];
+#endif
 #ifdef BASIN
     d.limits_live=Terrace::setting("SUMMIT_WINDOW",160,1,160);
     d.limits_unfinished=Terrace::setting("SUMMIT_RESERVE",160,1,160);
@@ -568,6 +587,18 @@ int main(int argc,char** argv) try {
             if(h==0) { PAIR_EDGE(0); }
             else { PAIR_EDGE(1); }
 #endif
+#ifdef HORIZON
+            // Descriptor ownership spans the reset-to-exit job, including
+            // fetch before the first timed marker and past the last one.
+#define HFIELD(i,k) d.horizons_##i##_events_##k
+#define HSAMPLE(i) ahead[i].observe(HFIELD(i,ahead),HFIELD(i,accept),HFIELD(i,hit), \
+              HFIELD(i,repair),HFIELD(i,restart),HFIELD(i,bubble),HFIELD(i,full), \
+              HFIELD(i,saved),HFIELD(i,dropped))
+            if(h==0)HSAMPLE(0);
+            else HSAMPLE(1);
+#undef HSAMPLE
+#undef HFIELD
+#endif
 #ifdef BASIN
             // Sample pre-edge state once per clock, including the first and
             // last ROI edges and intervening clocks without retirement.
@@ -723,6 +754,15 @@ int main(int argc,char** argv) try {
         BASIN_PRINT(live); BASIN_PRINT(unfinished); BASIN_PRINT(controls);
         BASIN_PRINT(loads); BASIN_PRINT(stores);
 #undef BASIN_PRINT
+    }
+#endif
+#ifdef HORIZON
+    for(unsigned h=0;h<harts;h++) {
+        const auto& p=ahead[h];
+        fprintf(stderr,"ahead h=%u mode=%u enqueued=%lu accepted=%lu hits=%lu repaired=%lu "
+                "clears=%lu bubbles=%lu full=%lu peak=%lu live=%lu dropped=%lu\n",
+                h,stream,p.enqueued,p.accepted,p.hits,p.repaired,p.clears,
+                p.bubbles,p.full,p.peak,p.live,p.dropped);
     }
 #endif
     d.final();return (linuxBoot?soc.done:exitval==1)?0:1;
