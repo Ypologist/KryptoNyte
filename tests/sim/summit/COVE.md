@@ -49,3 +49,29 @@ clocks. The dependent interval has 64 in 127 clocks, giving exactly
 the next instructions can lengthen the observed gap without changing
 the recurrence of the execution unit. Both scalar and round operations
 receive positions on 27 direct and 28 cached edges.
+
+## Change the number of capable positions
+
+Both settings take their grants from the same pool of six. The table
+uses inclusive retirement spans for just the independent and dependent
+groups. The last column includes the entire first guest.
+
+| Memory | Capable | 192 independent | 64 dependent | All 570 |
+|---|---:|---:|---:|---:|
+| Direct | 2 | 96 | 127 | 716 |
+| Direct | 6 | 32 | 127 | 651 |
+| Cached, wait 5 | 2 | 540 | 174 | 3,354 |
+| Cached, wait 5 | 6 | 535 | 174 | 3,354 |
+
+The direct six-position run grants six rounds together on 32 clocks.
+The cached run does so on 24. Scalar and round operations share 14
+and 20 clocks respectively. Count the full program separately. Five
+clocks disappear from one cached interval while the start-to-stop time
+in clocks stays the same. No clock frequency is assumed.
+
+For each guest, all four runs have identical ELF bytes, architectural
+retirements and vector register results when clock labels are removed.
+Both settings also pass the disabled-state and overlap test in 157
+direct and 638 cached clocks. On the six-position build the separate
+two-context peer test matches 2,052 and 2,049 retirements with Spike,
+including 144 clocks with concurrent floating-point issue.
