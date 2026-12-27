@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Harbor10](HARBOR.md) shares two complex integer starts. Compare product
+rates, class budgets and completed transfers on the same machine.
+
 [Census](CENSUS.md) measures grants and concurrent transfers for one or two
 harts. Compare offered requests with accepted reads and writes.
 
