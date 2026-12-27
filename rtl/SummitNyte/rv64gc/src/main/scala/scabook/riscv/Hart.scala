@@ -28,7 +28,7 @@ class PlatformIO(terrace: Boolean=false) extends Bundle {
 class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) extends Module {
   import X._
   val io = IO(new PlatformIO(p.lookaside.nonEmpty))
-  val window = if (lanes > 0) Some(IO(new WindowLink(lanes,p.packing.exists(_.atlas)))) else None
+  val window = if (lanes > 0) Some(IO(new WindowLink(lanes,p.packing.exists(_.atlas),p.packing.exists(_.inlet)))) else None
   val invalidate = if (snoops>0) Some(IO(Input(Vec(snoops, Valid(UInt(64.W)))))) else None
   val held = window.map(_.hold).getOrElse(false.B)
   val boot :: fetch :: split :: execute :: memory :: product :: quotient :: floating :: fpCheck :: fpWrite :: Nil = Enum(10)
@@ -37,7 +37,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val raw = Reg(UInt(32.W))
   val x = RegInit(VecInit(Seq.fill(32)(0.U(64.W))))
   val fp = Reg(Vec(32,UInt(64.W)))
-  val priv = Module(new Privilege(p.protectedMemory,p.sv48)).io
+  val priv = Module(new Privilege(p.protectedMemory,p.sv48,p.packing.exists(_.inlet))).io
   val mmu = if (p.lookaside.nonEmpty) Module(new TerraceMmu(p,1)).io(0)
     else Module(new Sv39(p)).io
   io.secondHit.foreach(_ := mmu.secondHit.get)
@@ -61,11 +61,26 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val store = member(op,35,39) || (isA && !lr)
   val load = member(op,3,7)
   val fpEnabled = priv.status(14,13).orR
+  val vector = priv.vectors
+  val vr = vector.map(_ => RegInit(VecInit(Seq.fill(32)(0.U(128.W)))))
+  val vectorReadback = vr.map(regs => WireDefault(regs(rd)))
+  val vEnabled = vector.map(_ => priv.status(10,9).orR).getOrElse(false.B)
+  val vReady = vector.map(v => vEnabled && !v.current.bits(63)).getOrElse(false.B)
+  val vSingle = state === execute && vReady && Inlet.allowed(i,fpEnabled,priv.frm)
+  val vMemory = vector.map(v => vReady && Inlet.memory(i) && f(0)===v.current.bits(3)).getOrElse(false.B)
+  val vIndex = vector.map(_.current.start).getOrElse(0.U(4.W))
+  val vLength = vector.map(_.current.vl).getOrElse(0.U(3.W))
+  vector.foreach { v =>
+    v.advance.valid := false.B
+    v.advance.bits := 0.U
+    v.set.valid := false.B
+    v.set.bits := 0.U.asTypeOf(new VConfig)
+  }
   val access = (op === 3.U && f =/= 7.U) || (op === 35.U && !f(2)) ||
     (isFPmem && fpEnabled && member(f,2,3)) ||
     (isA && member(f,2,3) && member(amofn,0,1,2,3,4,8,12,16,20,24,28) && (!lr || !rs2.orR))
-  val addr = a + Mux(isA,0.U,Mux(store,immS(i),immI(i)))
   val size = f(1,0)
+  val addr = a + Mux(vMemory,vIndex << size,Mux(isA,0.U,Mux(store,immS(i),immI(i))))
   val misaligned = (addr(2,0) & VecInit(0.U,1.U,3.U,7.U)(size)).orR
   val fetching = (state === fetch && !held) || state === split
   val ifPC = Mux(state === split, pc + 2.U, pc)
@@ -176,7 +191,9 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   io.mem.valid := Mux(mmu.walking,mmu.mem.valid && walkOK,port)
   io.mem.address := Mux(mmu.walking,mmu.mem.address,mmu.addressOut)
   io.mem.size := Mux(mmu.walking,mmu.mem.size,size)
-  val storeValue = Mux(isFPmem,fp(rs2),Mux(isA && !sc,Atomic(amofn,old,b,size === 2.U),b))
+  val offset = (vIndex << size) << 3
+  val vStore = vr.map(regs => (regs(rd) >> offset)(63,0)).getOrElse(0.U)
+  val storeValue = Mux(vMemory,vStore,Mux(isFPmem,fp(rs2),Mux(isA && !sc,Atomic(amofn,old,b,size === 2.U),b)))
   io.mem.write := Mux(mmu.walking,mmu.mem.write && walkOK && walkWrite,port && store && (!sc || success))
   io.mem.data := Mux(mmu.walking,mmu.mem.data,storeValue)
   mmu.mem.ready := io.mem.ready || !walkOK
@@ -207,8 +224,16 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
       view.translated := !bare
       !bare && proof.fetch.resolve(pc).orR && pc(11,0) <= (4096-4*p.packing.get.delivery.get.scan).U
     }.getOrElse(false.B)
-    when(held) { assert((bare && grant) || (!bare && w.pages.isDefined.B)) }
-    w.offer := boundary && !interrupt && !pc(0) && !priv.status(17) && !reserved &&
+    when(held) { assert(vSingle || (bare && grant) || (!bare && w.pages.isDefined.B)) }
+    w.vectors.foreach { v =>
+      v.regs := vr.get
+      v.loaded := vectorReadback.get
+      v.config := vector.get.current.shape
+      v.enabled := vReady && !vIndex.orR
+      v.single.valid := vSingle
+      v.single.bits := i
+    }
+    w.offer := vSingle || boundary && !interrupt && !pc(0) && !priv.status(17) && !reserved &&
       ((bare && grant && pc(63,28) === 8.U) || certified)
     w.interrupt := interrupt
     w.x := x
@@ -218,7 +243,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
     w.mode := priv.mode
     w.pc := pc
     when(held) {
-      assert(boundary && !retired && !trap.valid)
+      assert((boundary || vSingle) && !retired && !trap.valid)
       priv.retired := PopCount(w.commit.map(_.valid))
       for (c <- w.commit) {
         when(c.valid && !c.fp && c.rd.orR) { x(c.rd) := c.data }
@@ -228,6 +253,21 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
         val retiredFp = w.commit.map(c => c.valid && c.fp)
         priv.dirty := retiredFp.reduce(_ || _)
         priv.flags := w.commit.map(c => Mux(c.valid && c.fp,c.flags,0.U)).reduce(_ | _)
+      }
+      w.vectors.foreach { v =>
+        val valid = w.commit.map(c => c.valid && Inlet.arithmetic(c.insn))
+        for(j <- valid.indices) {
+          when(valid(j)) { vr.get(w.commit(j).insn(11,7)) := v.data(j) }
+        }
+        when(valid.reduce(_ || _)) {
+          vector.get.advance.valid := true.B
+          when(vSingle) { state := fetch }
+        }
+        val vf = valid.indices.map(j => valid(j) && !Inlet.integer(w.commit(j).insn)).reduce(_ || _)
+        when(vf) {
+          priv.dirty := true.B
+          priv.flags := w.commit.map(c => Mux(c.valid && (c.fp || Inlet.arithmetic(c.insn)),c.flags,0.U)).reduce(_ | _)
+        }
       }
       when(w.commit.map(_.valid).reduce(_ || _)) { pc := w.resume }
     }.otherwise { assert(!w.commit.map(_.valid).reduce(_ || _)) }
@@ -260,8 +300,31 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
           }
       }
   }
-  when(state === execute) {
-    when(alu.legal) {
+  when(state === execute && !held) {
+    val setup = op===87.U && f===7.U && (!i(31) || i(30) || i(31,25)===64.U)
+    when(setup && vEnabled) {
+      vector.foreach { v =>
+        val immediate = i(31,30)===3.U
+        val typ = Mux(!i(31),i(30,20),Mux(immediate,i(29,20),b))
+        val fits = !typ(63,8).orR && typ(5,4)===1.U && !typ(2,0).orR
+        val count = Mux(typ(3),2.U,4.U)
+        val avl = Mux(immediate,rs1,Mux(rs1.orR,a,Mux(rd.orR,count,v.current.vl)))
+        val len = Mux(fits,Mux(avl<count,avl(2,0),count),0.U)
+        v.set.valid := true.B
+        v.set.bits.bits := Mux(fits,typ,(BigInt(1)<<63).U)
+        v.set.bits.start := 0.U
+        v.set.bits.vl := len
+        value := len
+        intWrite := true.B
+        retired := true.B
+      }
+    }.elsewhen(vMemory) {
+      when(vIndex >= vLength) {
+        retired := true.B
+        vector.foreach(_.advance.valid := true.B)
+      }.elsewhen(misaligned) { fault(Mux(store,6.U,4.U),addr) }
+        .otherwise { state := memory }
+    }.elsewhen(alu.legal) {
       nextPC := alu.target
       value := alu.value
       intWrite := op =/= 99.U
@@ -317,6 +380,20 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
     when(mmu.pageFault) { fault(Mux(store,15.U,13.U),addr) }
       .elsewhen(mmu.accessFault || !dataOK || (isA && !inRam) || (io.mem.ready && io.mem.error)) {
         fault(Mux(store,7.U,5.U),addr)
+      }.elsewhen(io.mem.ready && vMemory) {
+        vector.foreach { v =>
+          val last = vIndex+1.U >= vLength
+          v.advance.valid := true.B
+          v.advance.bits := Mux(last,0.U,vIndex+1.U)
+          when(load) {
+            val mask = Mux(size===2.U,"hffffffff".U,"hffffffffffffffff".U)
+            val original = vr.get(rd)
+            val assembled = ((original & ~(mask << offset)) | ((old & mask) << offset))(127,0)
+            vr.get(rd) := assembled
+            vectorReadback.get := assembled
+          }
+          retired := last
+        }
       }.elsewhen(io.mem.ready) {
         when(lr) {
           reserved := true.B
@@ -359,6 +436,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "inlet10" =>
+      () => new Confluence(Summit.inlet10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "shoal10" =>
       () => new Confluence(Summit.shoal10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "atlas10" =>
