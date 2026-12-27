@@ -61,7 +61,7 @@ def signatures(args):
         log = Path(str(base) + ".log")
         with log.open("w") as fd:
             result = sp.run([args.sim, "--elf", elf, "--wait", str(wait), "--cycles",
-                             "2000000", "--signature", sig], stderr=fd, timeout=90)
+                             "2000000", "--signature", sig], stderr=fd, timeout=args.signature_timeout)
         ok = result.returncode == 0 and sig.stat().st_size > 0 and (
             sig.read_bytes() == elf.with_suffix(".signature").read_bytes())
         return elf.stem, wait, "PASS" if ok else "FAIL"
@@ -96,8 +96,12 @@ if __name__ == "__main__":
     parser.add_argument("--pmp", action="store_true",
                         help="use guard.py's explicit supervisor grant and protection checks")
     parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--signature-timeout", type=int, default=90, metavar="SECONDS",
+                        help="host wait per signature, independent of the simulated cycle limit")
     parser.add_argument("--single-retire", action="store_true", help="check the protected single-retire hart with --pmp")
     args = parser.parse_args()
+    if args.signature_timeout <= 0:
+        parser.error("--signature-timeout must be positive")
     if args.single_retire and not args.pmp:
         parser.error("--single-retire needs --pmp")
     args.out.mkdir(parents=True, exist_ok=True)
