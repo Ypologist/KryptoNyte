@@ -85,3 +85,27 @@ before a separate probe. The test checks the trace order, both private
 outcomes and the visible shared result. A future scheduling change might
 require retuning the independent delay in this test. There is no claim
 that Spike chooses the same racing schedule.
+
+## Cached GU100 cost
+
+Use one hart and Weave10 with Grove 1, Relay 0 and Fold 0. The same
+performance and validation guests passed the complete architectural
+stream comparison with Spike and both sets of CRC checks.
+
+| Input | Timed retirements | Weave10 clocks | Tide10 clocks | Tide10 IPC | Extra clocks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Performance | 34,359,338 | 6,651,503 | 7,189,419 | 4.779154 | 537,916 |
+| Validation | 34,352,963 | 6,553,156 | 7,062,950 | 4.863826 | 509,794 |
+
+| Whole job | Started | Probe grants | Equal | Changed | Abandoned |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Performance | 761,851 | 630,211 | 589,443 | 40,228 | 132,180 |
+| Validation | 606,736 | 537,001 | 494,710 | 41,779 | 70,247 |
+
+No validation access fault occurred on either application input.
+The directed guest supplies that evidence. The whole performance
+interval including the wrapper was 7,199,145 clocks. Validation took
+7,073,213 whole-job clocks. A probe can occupy a real data port even
+when it eventually agrees. The changed count is a reason to recover.
+It cannot explain every extra clock. The measured general-purpose
+control therefore leaves this shortcut off.
