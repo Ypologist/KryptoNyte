@@ -198,6 +198,55 @@ fromhost: .dword 0
 '''
 
 
+# A source first written by a real load is ready after FENCE.I. The
+# long divides leave time to allocate copies below unresolved branches.
+# Only the wrong path contains copies. Check the replacement writer,
+# its dependent result, and the sentinel after exercising wraparound.
+PROGRAMS["killed_copy"] = r'''
+.option norelax
+.option norvc
+.section .text.init,"ax"
+.globl _start,tohost,fromhost
+_start:
+    la s0,pair
+    ld s1,0(s0)
+    li s2,7
+    li s3,11
+    li t2,55
+    fence.i
+    .rept 24
+    divu t0,s1,s2
+    beq t0,s3,1f
+    addi t2,s1,0
+    addi t3,t2,0
+    sd t3,8(s0)
+    j fail
+1:  addi t2,t0,30
+    addi t3,t2,1
+    li t4,42
+    bne t3,t4,fail
+    .endr
+    fence rw,rw
+    ld t5,8(s0)
+    bnez t5,fail
+    li a0,1
+    j publish
+fail:
+    li a0,3
+publish:
+    la t0,tohost
+    sd a0,0(t0)
+2:  j 2b
+.section .data,"aw"
+.balign 16
+pair: .dword 77,0
+.section .tohost,"aw"
+.balign 8
+tohost: .dword 0
+fromhost: .dword 0
+'''
+
+
 def exercise(sim, out, direct, name, text):
     asm, elf, ref = [out / (name + suffix) for suffix in ('.S', '.elf', '.ref')]
     asm.write_text(text)
@@ -227,6 +276,8 @@ def exercise(sim, out, direct, name, text):
             assert mode & 2 or v['literals'] == 0
             if name == 'fresh' and mode & 1:
                 assert v['keptMoves'] >= 128 and v['fresh'] + v['unready'] > 0, v
+            if name == 'killed_copy' and mode & 1:
+                assert v['moves'] > 0 and v['keptMoves'] == 0, v
             if name == 'word_sign' and mode & 2:
                 assert v['keptLiterals'] > 0
             print(key, n, 'matched', row, flush=True)
