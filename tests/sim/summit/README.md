@@ -1,5 +1,46 @@
 # SummitNyte RV64GC verification
 
+[Cove10](COVE.md) compares two and six positions for standard vector AES
+rounds within the same shared arithmetic pool.
+
+[Delta10](DELTA.md) adds binary16 to the six shared arithmetic paths. Check
+scalar and packed result bits, flags, rates and restart.
+
+[Horizon10 fallback](BYPASS.md) uses live selection when the route queue is
+empty. Compare the repairs and delays with the mandatory queue.
+
+[Horizon10](HORIZON.md) compares a mandatory ahead descriptor with live block
+selection. Count repairs and empty-queue delays separately.
+
+[Rapids10](RAPIDS.md) separates the interval between dependent products from
+the number of independent starts. Check both launch budgets, the divider and
+the matched cold guests.
+
+[Basin10](BASIN.md) uses a 160-entry ring and independent admission credits to
+test window, branch and load/store pressure.
+
+[Estuary10](ESTUARY.md) lets a multiply launch before a late addend is ready
+in the shared scalar and vector units.
+
+[Inlet10](INLET.md) shares arithmetic slots with 128-bit groups and tests
+element restart on a load or store fault.
+
+[Shoal10](SHOAL.md) reserves future result slots for shared scalar arithmetic
+and checks wrong-path exception flags.
+
+[Atlas10](ATLAS.md) checks wide translation, page permissions and the
+retirement boundary of a timer interrupt.
+
+[Brook10](BROOK.md) compares stride and indexed prefetch hints. The
+[serial graph lab](workloads/gapbs/README.md) verifies two sizes and separates
+traversal clocks from whole-guest activity.
+
+[Tide10](TIDE.md) validates early loads across unresolved stores and tests
+late fault, squash and cross-hart replay behavior.
+
+[Weave10](WEAVE.md) explores one issue decision for two adjacent shifts,
+including precise interrupts and separate issue and retirement counts.
+
 This is an independent educational RISC-V implementation. It uses the
 KryptoNyte layout and standard RV64GC encodings. The serialized hart is the
 architectural and operating system control. It executes one instruction at
