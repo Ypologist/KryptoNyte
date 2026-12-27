@@ -6,6 +6,9 @@ architectural and operating system control. It executes one instruction at
 a time, including its data access. Speculative bandwidth, cache and protected
 memory configurations have separate gates in the stacked changes.
 
+[Terrace48](SV48.md) adds optional four-level address translation to the
+precise hart and four-port walker. The default remains Sv39.
+
 See [Terrace](TERRACE.md) for the full-line hierarchy, four-walker test,
 fixed GU100 controls and Linux user-mode interval.
 
