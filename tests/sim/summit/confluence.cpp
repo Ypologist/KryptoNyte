@@ -167,11 +167,33 @@ struct Combined {
     pairs[h].timed+=pop(selected & d.compound_##h##_retired); } while(0)
 #endif
 
+#ifdef TIDE
+struct Disambiguation {
+    Word unknown=0,eligible=0,started=0,probes=0,clean=0,changed=0,faults=0,waiting=0;
+    void print(unsigned h,unsigned mode) const {
+        check(unknown>=eligible && eligible>=started && (mode || !started) &&
+              started>=clean+changed+faults && probes>=clean+changed+faults,
+              "selective validation accounting");
+        fprintf(stderr,"tide h=%u enabled=%u unknown=%lu eligible=%lu started=%lu probes=%lu "
+                "clean=%lu changed=%lu faults=%lu abandoned=%lu waiting=%lu\n",
+                h,mode,unknown,eligible,started,probes,clean,changed,faults,
+                started-clean-changed-faults,waiting);
+    }
+};
+#define ADD_TIDE(h,f) trials[h].f+=d.disambiguation_##h##_##f
+#define TIDE_EDGE(h) do { ADD_TIDE(h,unknown); ADD_TIDE(h,eligible); ADD_TIDE(h,started); \
+    ADD_TIDE(h,probes); ADD_TIDE(h,clean); ADD_TIDE(h,changed); ADD_TIDE(h,faults); \
+    ADD_TIDE(h,waiting); } while(0)
+#endif
+
 int main(int argc,char** argv) try {
     Platform soc;
     Reference ref;
     unsigned harts=1,wait=0,tick=1,traplog=20;
     Word limit=10000000,progress=0,deny=~Word(0);
+#ifdef TIDE
+    Word revoke=~Word(0);
+#endif
     bool direct=std::getenv("SUMMIT_DIRECT"),recheck=std::getenv("SUMMIT_REREAD");
     const bool replayLog=std::getenv("SUMMIT_REPLAY_LOG");
     const char *signature=nullptr;
@@ -186,6 +208,9 @@ int main(int argc,char** argv) try {
         else if(key=="--traps")traplog=num();
         else if(key=="--wait")wait=num();
         else if(key=="--deny-word")deny=num();
+#ifdef TIDE
+        else if(key=="--revoke-after-read")revoke=num();
+#endif
         else if(key=="--cycles")limit=num();
         else if(key=="--progress")progress=num();
         else if(key=="--spike")ref.start(arg());
@@ -198,6 +223,10 @@ int main(int argc,char** argv) try {
     check(harts>=1 && harts<=2 && tick && wait<1024 && soc.tohost,"bare platform parameters");
     check(!ref.stream || harts==1,"use duet.py for independent references");
     check(deny==~Word(0) || (dram(deny,8) && !(deny&7)),"denied address");
+#ifdef TIDE
+    check(revoke==~Word(0) || (harts==1 && deny==~Word(0) &&
+          dram(revoke,8) && !(revoke&7)),"revocation needs one aligned word and one hart");
+#endif
     Verilated::threadContextp()->threads(1);
     VConfluence d;
     Bus serial=BUS(io_serial),fetch[]={BUS(io_fetch_0),BUS(io_fetch_1)};
@@ -253,6 +282,12 @@ int main(int argc,char** argv) try {
     const char* weave=std::getenv("SUMMIT_WEAVE");
     check(!weave || ((weave[0]=='0' || weave[0]=='1') && !weave[1]),"SUMMIT_WEAVE must be 0 or 1");
     d.combine=weave?weave[0]-'0':0;
+#endif
+#ifdef TIDE
+    Disambiguation trials[2];
+    const char* tide=std::getenv("SUMMIT_TIDE");
+    check(!tide || ((tide[0]=='0' || tide[0]=='1') && !tide[1]),"SUMMIT_TIDE must be 0 or 1");
+    d.passUnknown=tide?tide[0]-'0':0;
 #endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
@@ -361,6 +396,10 @@ int main(int argc,char** argv) try {
         TAKE_FOLD(0);
         if(harts==2) { TAKE_FOLD(1); }
 #endif
+#ifdef TIDE
+        TIDE_EDGE(0);
+        if(harts==2) { TIDE_EDGE(1); }
+#endif
         RECORD(0);
         if(harts==2) { RECORD(1); }
 #endif
@@ -385,6 +424,15 @@ int main(int argc,char** argv) try {
                         fprintf(stderr,"replay cycle=%lu slot=%u addr=%lx write=%d\n",cycle,j,b.addr,b.write);
                     else {
                         ++requests;stores+=b.write;
+#ifdef TIDE
+                        // Fault-injection mode. A first accepted speculative
+                        // load succeeds. Deny this word beginning next edge,
+                        // including any serialized retry after rollback.
+                        if(!b.write && (b.addr>>3)==(revoke>>3) && deny!=revoke) {
+                            deny=revoke;
+                            fprintf(stderr,"revoked h=%u cycle=%lu word=%lx\n",h,cycle,deny);
+                        }
+#endif
                         if(cache)cache->accept(b.addr,1u<<b.size,b.write,b.data);
                         if(b.write) {
                             check(r.valid,"store before commit");
@@ -486,6 +534,9 @@ int main(int argc,char** argv) try {
 #endif
 #ifdef WEAVE
     for(unsigned h=0;h<harts;h++)pairs[h].print(h,d.combine);
+#endif
+#ifdef TIDE
+    for(unsigned h=0;h<harts;h++)trials[h].print(h,d.passUnknown);
 #endif
     d.final();return exitval==1?0:1;
 } catch(const std::exception& e) {

@@ -19,7 +19,7 @@ class StoreWord extends Bundle {
 }
 
 // A ticket covers exactly the older unretired stores. Unknown older addresses
-// block a load. A subword can use a wider store. For a partially covered load
+// normally block a load. A subword can use a wider store. For a partially covered load
 // wait for the overlap to drain instead of guessing the missing bytes.
 class StoreFile(depth: Int, base: UInt) {
   val bits = log2Ceil(depth)
@@ -29,7 +29,7 @@ class StoreFile(depth: Int, base: UInt) {
   def low(ticket: UInt) = ticket(bits-1,0)
   def bytes(size: UInt) = VecInit(1.U,3.U,15.U,255.U)(size)
   def mask(a: UInt, size: UInt) = (bytes(size) << a(2,0))(7,0)
-  def check(ticket: UInt, addr: UInt, size: UInt): (Bool,Bool,UInt) = {
+  def check(ticket: UInt, addr: UInt, size: UInt): (Bool,Bool,UInt,Bool,Bool) = {
     val count = ticket - base
     val need = mask(addr,size)
     val compare = cells.zipWithIndex.map { case (s,i) =>
@@ -46,7 +46,8 @@ class StoreFile(depth: Int, base: UInt) {
     val covered = (mask(s.address,s.size) & need) === need
     val forward = matchSet.orR && covered && data(k)
     val shifted = s.data >> Cat(addr(2,0)-s.address(2,0),0.U(3.W))
-    (!unknown && (!matchSet.orR || forward),forward,shifted)
+    // Keep unknown distinct from a known partial or incomplete alias.
+    (!unknown && (!matchSet.orR || forward),forward,shifted,unknown,unknown && !matchSet.orR)
   }
 }
 
@@ -143,6 +144,10 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val sqBase = RegInit(0.U(qb.W))
   val sqTail = RegInit(0.U(qb.W))
   val sq = new StoreFile(depth,sqBase)
+  require(!cfg.disambiguate || pooled)
+  val passUnknown = if(cfg.disambiguate) Some(IO(Input(Bool()))) else None
+  val disambiguation = if(cfg.disambiguate) Some(IO(Output(new TideCount))) else None
+  val tide = if(cfg.disambiguate) Some(new Tide(n,w)) else None
   val pairs = if(cfg.weave) Some(new PairState(n,w)) else None
   val prediction = relay.map(c => new Relay(c,n,depth,tb,w))
   val ahead = Wire(Bool())
@@ -211,7 +216,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     ctx.hasStore := any(lanes.map(j => eligible(j) && d(j).store))
   }
   def popCredit(j: Int) = shared.map(c => j.U < c.pop).getOrElse(true.B)
-  val binding = lanes.map(j => d(j).store || (ordered && d(j).load))
+  def reread(k: UInt): Bool = tide.map(x => ordered || x.owed(k)).getOrElse(ordered)
+  val binding = lanes.map(j => d(j).store || (reread(at(j)) && d(j).load))
   val addresses = lanes.map(j => Mux(d(j).store,wb(j).address,savedAddress(at(j))))
   var latest = prediction.map(_.prior)
   var prefix = run
@@ -242,7 +248,16 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       p.witness(j) := latest.get
       p.verify(j,k,b,savedAddress(k),raw)
     }
-    val retry = rejectedGuess.map(r => mismatch || r).getOrElse(mismatch)
+    // An older store cannot bind on the edge of this read. The global
+    // ordered control also rechecks every load. Preserve peer snoops.
+    val readChanged = tide.map { x =>
+      x.mismatch(j) := b.load && x.owed(k) && access && !failed && extend(port.read,b.func) =/= raw
+      when(pop(j) && b.load && x.owed(k)) {
+        assert(access && !x.mismatch(j) && !any(popStores.take(j)))
+      }
+      x.mismatch(j)
+    }.getOrElse(false.B)
+    val retry = rejectedGuess.map(r => mismatch || r).getOrElse(mismatch) || readChanged
     pop(j) := ok && !failed && !retry && (!binding(j) || access)
     replay(j) := ok && (failed || retry)
     latest = latest.map { prior =>
@@ -427,14 +442,18 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val error = Wire(Vec(w,Bool()))
   val raw = Wire(Vec(w,UInt(64.W)))
   val forwarded = Wire(Vec(w,Bool()))
-  // In a shared address space every load must validate at the head,
-  // including forwarded ones. These rereads consume actual read ports.
+  // The all-read control validates every load, including forwards.
+  // Tide adds a selective reread to the ordinary snoop-based policy.
   val reservedReads = count(lanes.map(j => reserve(j) && d(j).load))
   var ports = ~portMask
   for(j <- lanes) {
     val op = req(j)
-    val (ok,forward,data) = aliases(j)
-    val hit = ldOps(j) && legalMem(j) && ok
+    val (ok,forward,data,_,ambiguous) = aliases(j)
+    val tryEarly = tide.map { x =>
+      x.trial(j) := passUnknown.get && ambiguous && ldOps(j) && legalMem(j)
+      x.trial(j)
+    }.getOrElse(false.B)
+    val hit = ldOps(j) && legalMem(j) && (ok || tryEarly)
     val collisions = (0 until j).map(i => probe(i).orR && bank(addr(i)) === bank(addr(j)))
     val writer = any(lanes.map(k => reserve(k) && bank(addresses(k)) === bank(addr(j))))
     conflict(j) := hit && !forward && (writer || count(collisions) >= p.l1d.ports.U || !ports.orR)
@@ -739,6 +758,24 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val finished = union(updates.toSeq)
   val wrote = union(writes.toSeq)
   val stay = ~(squashed | released)
+  tide.foreach { x =>
+    val early = lanes.map(j => x.trial(j) && keep(j) && transfer(j) && !error(j))
+    val made = union(lanes.map(j => one(early(j),idx(j))))
+    x.owed := Mux(resetWindow,0.U,(x.owed | made) & stay)
+    assert(!(x.owed & ~(live & load & done)).orR)
+    val e = disambiguation.get
+    val attempts = lanes.map(j => keep(j) && ldOps(j) && legalMem(j))
+    def checkAt(j: Int) = bind(j) && d(j).load && x.owed(at(j))
+    e.unknown := count(lanes.map(j => attempts(j) && aliases(j)._4))
+    e.eligible := count(lanes.map(j => attempts(j) && aliases(j)._5))
+    e.started := count(early)
+    e.probes := count(lanes.map(checkAt))
+    e.clean := count(lanes.map(j => popLoads(j) && x.owed(at(j))))
+    e.changed := PopCount(x.mismatch)
+    e.faults := count(lanes.map(j => checkAt(j) && io.data(j).ready && io.data(j).error))
+    e.waiting := PopCount(x.owed)
+    assert(e.started <= e.eligible && e.eligible <= e.unknown)
+  }
   poisoned.foreach { state => state := Mux(resetWindow,0.U,stale & stay) }
   front.start.valid := start || ahead
   front.start.bits := Mux(start,h.pc,target)
