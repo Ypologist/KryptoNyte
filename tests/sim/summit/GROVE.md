@@ -139,3 +139,52 @@ timed branch outcomes were scored. Multiple retirements sharing one
 update opportunity, intervening updates between lookup and training,
 and wrong-path speculation can all contribute to the replay gap.
 The counters do not isolate the cost of each factor.
+
+The tagged-only policy takes fewer clocks for the pair of inputs.
+Apply it again with the earlier store-name prediction and both rename
+shortcuts under the original timer convention.
+
+~~~sh
+for image in gzu gzu-validation; do grove_gu 1 2 3 "$image"; done
+~~~
+
+| Input | Local with names and shortcuts | TAGE with names and shortcuts | Difference | IPC with TAGE |
+| --- | ---: | ---: | ---: | ---: |
+| Performance | 7,454,745 | 6,917,041 | −537,704 | 4.967346 |
+| Validation | 7,482,633 | 6,956,074 | −526,559 | 4.938556 |
+
+Relative to TAGE alone, jointly restoring the three earlier mechanisms
+saved 80,987 clocks on performance and cost 23,150 on validation. The
+two-input saving was 57,837. The group test does not isolate an
+individual contribution. The hardware runs use the branch outcomes
+at retirement. A full machine could also face additional clock or
+storage costs from predictor lookups. No physical frequency, privileged
+boot result or standardized benchmark score is implied.
+
+## Regression scope
+
+Mode zero reproduced the original 7,573,826 and 7,609,059 timed clocks
+and complete job counters. The primary simulations ran on the tree at
+c7d44314. The integration gate re-elaborated the hardware from a clean
+checkout, checked the generated source list and compared executables
+byte for byte. It repeated all 24 direction probes, 80 rename tests and
+96 data-prediction tests. The earlier fault, stress, dependence and
+interrupt probes also passed. The mode-2, Relay-3, Fold-3 regression
+included 318 cached signature comparisons with waits zero and five,
+the packed-retirement checks and 144 two-hart interleavings of 36 litmus
+programs. All observed outcomes were allowed under the pinned model.
+Coverage of these finite cases does not prove the memory model.
+
+~~~sh
+export SUMMIT_RELAY=3 SUMMIT_FOLD=3 SUMMIT_GROVE=2
+for suite in relay fold; do
+    python3 -B "$v/$suite.py" "$s" "$OUT/$suite-direct" --direct
+    python3 -B "$v/$suite.py" "$s" "$OUT/$suite-cached"
+done
+python3 -B "$v/packed.py" --sim "$s" --out "$OUT/packed"
+python3 -B "$v/smp.py" --sim "$s" --out "$OUT/smp"
+bash "$v/protection.sh" "$s" "$OUT/protection"
+python3 -B "$v/regression.py" --sim "$s" --pmp --jobs 1 --signature-timeout 1200 \
+    --act "$ACT" --out "$OUT/flat"
+python3 -B "$v/litmus.py" "$LITMUS" "$OUT/memory" "$s"
+~~~
