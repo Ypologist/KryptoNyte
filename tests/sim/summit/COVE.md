@@ -72,6 +72,12 @@ in clocks stays the same. No clock frequency is assumed.
 For each guest, all four runs have identical ELF bytes, architectural
 retirements and vector register results when clock labels are removed.
 Both settings also pass the disabled-state and overlap test in 157
-direct and 638 cached clocks. On the six-position build the separate
-two-context peer test matches 2,052 and 2,049 retirements with Spike,
-including 144 clocks with concurrent floating-point issue.
+direct and 638 cached clocks.
+
+The separate two-context peer test on the six-position build checks
+the interval from `_start` through the last instruction before
+`barrier` against Spike for each hart. It covers 2,052 and 2,049
+retirements. There are five startup instructions per hart before
+this interval and another 32 and 14 retirements from the barrier
+through termination. That gives whole-run totals of 2,089 and 2,068.
+The whole run includes 144 clocks with concurrent floating-point issue.
