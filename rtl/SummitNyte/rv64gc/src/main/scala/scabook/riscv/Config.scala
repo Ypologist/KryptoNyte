@@ -32,7 +32,7 @@ object Stages {
 case class Packing(stores: Int = 16, second: Boolean = true, chain: Boolean = true,
                    shared: Boolean = false, fallThrough: Boolean = true, products: Int = 4,
                    delivery: Option[DeliveryPlan] = None, weave: Boolean = false,
-                   disambiguate: Boolean = false, brook: Boolean = false, atlas: Boolean = false, shoal: Boolean = false, inlet: Boolean = false) {
+                   disambiguate: Boolean = false, brook: Boolean = false, atlas: Boolean = false, shoal: Boolean = false, inlet: Boolean = false, lateAcc: Boolean = false) {
   require(isPow2(stores) && stores >= 4)
 }
 case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: Int = 128,
@@ -92,6 +92,7 @@ object Summit {
     packing=Some(brook10.packing.get.copy(atlas=true)))
   val shoal10 = atlas10.copy(packing=Some(atlas10.packing.get.copy(shoal=true)))
   val inlet10 = shoal10.copy(prf=shoal10.rob+96,packing=Some(shoal10.packing.get.copy(inlet=true)))
+  val estuary10 = inlet10.copy(packing=Some(inlet10.packing.get.copy(lateAcc=true)))
   val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
   val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))
   val terrace48Hart = terraceHart.copy(lookaside=Some(Lookaside(sv48=true)))

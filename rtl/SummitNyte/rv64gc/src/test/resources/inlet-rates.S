@@ -59,6 +59,18 @@ correct:
     vsub.vv v1,v0,v0
     sample vfadd.vv,"v0,v1"
     sample vfmul.vv,"v0,v0"
+    # vfmacc also reads the old destination. Six accumulators revisit
+    # their inputs too soon to test six independent grants at latency 4.
+    # Initialize 24 streams explicitly, then keep the six-chain control.
+    .irp n,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    vxor.vv v\n,v0,v0
+    .endr
+    fence.i
+    .rept 4
+    .irp n,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    vfmacc.vv v\n,v0,v0
+    .endr
+    .endr
     sample vfmacc.vv,"v0,v0"
     sample vfdiv.vv,"v0,v0"
     sample vfsqrt.v,v0
