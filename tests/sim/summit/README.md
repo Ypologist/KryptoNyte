@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Inlet10](INLET.md) shares arithmetic slots with 128-bit groups and tests
+element restart on a load or store fault.
+
 [Shoal10](SHOAL.md) reserves future result slots for shared scalar arithmetic
 and checks wrong-path exception flags.
 
