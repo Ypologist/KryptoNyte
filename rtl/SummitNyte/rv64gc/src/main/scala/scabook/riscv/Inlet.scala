@@ -102,14 +102,19 @@ class InletAnswer(t: Int) extends Bundle {
 // One of six physical issue/return slots. The SAME low S/D arithmetic
 // element handles scalar and vector. Only the extra vector elements are
 // added. High FP32-only elements contain no FP64 datapath.
-class InletShort(t: Int) extends Module {
+class InletShort(t: Int, late: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val op = Input(Valid(new InletArgs(t)))
+    val addend = if(late) Some(Input(UInt(128.W))) else None
     val out = Vec(3,Valid(new InletAnswer(t)))
   })
   val q = io.op.bits
   val i = q.code
-  val low = Module(new ShoalElement(t,false)).io
+  val low = Module(new ShoalElement(t,false,late)).io
+  low.addend.foreach { x =>
+    val v = io.addend.get
+    x := Mux(ShiftRegister(q.vector,2),Inlet.part(v,0,ShiftRegister(q.shape.wide,2)),v(63,0))
+  }
   low.valid := io.op.valid
   low.cancel := false.B
   low.inst := i
@@ -119,11 +124,12 @@ class InletShort(t: Int) extends Module {
   low.b := q.input(q.b,0)
   low.c := q.input(q.c,0)
   def higher(j: Int,e: Int,s: Int) = {
-    val a = Module(new ArithmeticPipe(e,s)).io
+    val a = Module(new ArithmeticPipe(e,s,late)).io
     def pack(x: UInt) = recFNFromFN(e,s,x((e+s)*(j+1)-1,(e+s)*j))
     a.a := pack(q.a)
     a.b := pack(q.b)
     a.c := pack(q.c)
+    a.addend.foreach(_ := pack(io.addend.get))
     a.op := Mux(i(6,0)===83.U,Cat(false.B,i(27)),i(3,2))
     a.rm := q.frm
     a.result
@@ -142,7 +148,7 @@ class InletShort(t: Int) extends Module {
     val z = io.out(k)
     z.valid := lowOut.valid
     z.bits.tag := lowOut.bits.tag
-    val original = ShiftRegister(q.c,d)
+    val original = if(late && k==2) ShiftRegister(io.addend.get,2) else ShiftRegister(q.c,d)
     val v = ShiftRegister(q.shape,d)
     val vec = ShiftRegister(q.vector,d)
     val upper = sp.map(_(k))

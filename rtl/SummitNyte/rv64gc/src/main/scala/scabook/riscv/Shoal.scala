@@ -116,12 +116,13 @@ class FractionPipe(e: Int, s: Int, latency: Int) extends Module {
 
 // Short operations share an input grant but can finish together. Keep the
 // three result classes separate so a younger add cannot lose a prior FMA.
-class ArithmeticPipe(e: Int,s: Int) extends Module {
+class ArithmeticPipe(e: Int,s: Int,late: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val a = Input(UInt((e+s+1).W))
     val b = Input(UInt((e+s+1).W))
     val c = Input(UInt((e+s+1).W))
     val op = Input(UInt(2.W))
+    val addend = if(late) Some(Input(UInt((e+s+1).W))) else None
     val rm = Input(UInt(3.W))
     val result = Output(Vec(3,UInt((5+e+s).W)))
   })
@@ -136,14 +137,22 @@ class ArithmeticPipe(e: Int,s: Int) extends Module {
   mul.a := RegNext(a)
   mul.b := RegNext(b)
   val pre = Module(new MulAddRecFNToRaw_preMul(e,s)).io
-  pre.a := io.a
-  pre.b := io.b
-  pre.c := io.c
-  pre.op := io.op
+  pre.a := (if(late) ShiftRegister(io.a,2) else io.a)
+  pre.b := (if(late) ShiftRegister(io.b,2) else io.b)
+  pre.c := io.addend.getOrElse(io.c)
+  pre.op := (if(late) ShiftRegister(io.op,2) else io.op)
   val post = Module(new MulAddRecFNToRaw_postMul(e,s)).io
-  val sum = RegNext(pre.mulAddA) * RegNext(pre.mulAddB) +& RegNext(pre.mulAddC)
-  post.mulAddResult := RegNext(sum)
-  post.fromPreMul := ShiftRegister(pre.toPostMul,2)
+  if(late) {
+    // Berkeley HardFloat MulAddRecFNToRaw_preMul sources mulAddA/B
+    // directly from the two raw significands. Neither depends on C.
+    val product = RegNext(RegNext(a.sig(s-1,0)) * RegNext(b.sig(s-1,0)))
+    post.mulAddResult := product +& pre.mulAddC
+    post.fromPreMul := pre.toPostMul
+  } else {
+    val sum = RegNext(pre.mulAddA) * RegNext(pre.mulAddB) +& RegNext(pre.mulAddC)
+    post.mulAddResult := RegNext(sum)
+    post.fromPreMul := ShiftRegister(pre.toPostMul,2)
+  }
   post.roundingMode := ShiftRegister(io.rm,2)
   val paths = Seq((add.rawOut,add.invalidExc),(mul.rawOut,mul.invalidExc),(post.rawOut,post.invalidExc))
   for(((src,bad),j) <- paths.zipWithIndex) {
@@ -158,7 +167,7 @@ class ShoalAnswer(t: Int) extends Bundle {
   val tag = UInt(t.W)
 }
 
-class ShoalElement(t: Int, roots: Boolean = true) extends Module {
+class ShoalElement(t: Int, roots: Boolean = true, late: Boolean = false) extends Module {
   val delays = if(roots) Shoal.short ++ Shoal.long else Shoal.short
   val io = IO(new Bundle {
     val valid = Input(Bool())
@@ -169,6 +178,7 @@ class ShoalElement(t: Int, roots: Boolean = true) extends Module {
     val a = Input(UInt(64.W))
     val b = Input(UInt(64.W))
     val c = Input(UInt(64.W))
+    val addend = if(late) Some(Input(UInt(64.W))) else None
     val result = Vec(delays.size,Valid(new ShoalAnswer(t)))
   })
   val i = io.inst
@@ -183,7 +193,8 @@ class ShoalElement(t: Int, roots: Boolean = true) extends Module {
   def precision(e: Int,s: Int): Seq[UInt] = {
     def pack(x: UInt) = recFNFromFN(e,s,if(e==8)
       Mux(x(63,32).andR,x(31,0),Shoal.qnan(e,s)) else x)
-    val f = Module(new ArithmeticPipe(e,s)).io
+    val f = Module(new ArithmeticPipe(e,s,late)).io
+    f.addend.foreach(_ := pack(io.addend.get))
     val a = pack(io.a)
     val b = pack(io.b)
     f.a := a

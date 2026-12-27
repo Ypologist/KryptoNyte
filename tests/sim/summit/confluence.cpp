@@ -321,6 +321,10 @@ int main(int argc,char** argv) try {
     check(!cache || !cache->prefetch,"use separate next-line control");
     bool turn=false;
 #endif
+#ifdef ESTUARY
+    d.advanceAcc=Terrace::setting("SUMMIT_LATE",0,0,1);
+    Word lateAcc[2]={};
+#endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
     while(cycle<limit && !exitval && !soc.done) {
@@ -414,6 +418,10 @@ int main(int argc,char** argv) try {
             check(vv<=fp && fp<=6,"shared arithmetic issue");
             fprintf(vtrace,"G %lu %u %u\n",cycle,vv,fp-vv);
         }
+#endif
+#ifdef ESTUARY
+        lateAcc[0]+=pop(d.fastAcc_0);
+        lateAcc[1]+=pop(d.fastAcc_1);
 #endif
         mixed+=together;all+=issue==W;fpMixed+=st[0].fp && st[1].fp;fpFull+=fp==6;
         ++issued[issue];
@@ -612,6 +620,12 @@ int main(int argc,char** argv) try {
         if(cache)cache->region.print("region");
         check(userWide && userPeak>1,"no translated wide user interval");
     }
+#endif
+#ifdef INLET
+    if(vtrace)check(!fclose(vtrace),"vector trace close");
+#endif
+#ifdef ESTUARY
+    fprintf(stderr,"estuary mode=%d late=%lu,%lu\n",d.advanceAcc,lateAcc[0],lateAcc[1]);
 #endif
     if(trace)check(!fclose(trace),"trace close");
     if(signature)soc.signature(signature);

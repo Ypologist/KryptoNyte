@@ -342,7 +342,21 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   // separately. M and FP pipes are assigned by grant rank, not ROB index.
   val aReady = bits(names.map(x => awakeNow(x.a)))
   val bReady = bits(names.map(x => awakeNow(x.b)))
-  val cReady = bits(names.map(x => awakeNow(x.c)))
+  val advanceAcc = if(cfg.lateAcc) Some(IO(Input(Bool()))) else None
+  val fastAcc = advanceAcc.map(_ => IO(Output(UInt(w.W))))
+  val opportunity = advanceAcc.map { enable =>
+    // Only a guaranteed fixed-latency MUL or FMA writer can promise a
+    // late addend. Reset both age stages on any context kill. A stale
+    // ROB slot must never wake a new owner of the physical register.
+    val issued = Wire(UInt(regs.W))
+    val prior = RegInit(0.U(regs.W))
+    val promised = RegInit(0.U(regs.W))
+    prior := Mux(flush,0.U,issued)
+    promised := Mux(flush,0.U,prior)
+    val eligible = bits(slots.map(i => enable && classes(i)(8) && promised(names(i).c)))
+    (issued,eligible)
+  }
+  val cReady = bits(names.map(x => awakeNow(x.c))) | opportunity.map(_._2).getOrElse(0.U)
   val hasA = bits(names.map(x => sq.address(sq.low(x.ticket))))
   val hasB = bits(names.map(x => sq.data(sq.low(x.ticket))))
   val normal = aReady & bReady & cReady & ~store
@@ -623,6 +637,14 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     g | divRoutes(j)
   }
   val mulIssued = union(lanes.map(j => Mux(mulOps(j) || fpOps(j),selected(j),0.U)))
+  opportunity.foreach { case (issued,eligible) =>
+    val producers = lanes.map { j =>
+      val launches = fpOps(j) && (classes(idx(j))(7) || classes(idx(j))(8))
+      one(launches,src(j).dst,regs)
+    }
+    issued := union(producers)
+    fastAcc.get := bits(lanes.map(j => (selected(j) & eligible).orR && !awakeNow(src(j).c) && !flush))
+  }
   for(k <- m.indices) {
     val sel = routes.map(_(k))
     val unit = m(k)
@@ -676,6 +698,17 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
 
   shared.foreach { ctx =>
     ctx.flush := flush
+    ctx.lateRead.foreach { queries =>
+      for((q,k) <- queries.zipWithIndex) {
+        val index = q.bits
+        val source = names(index).c
+        ctx.addend.get(k) := Cat(high(source),operand(source))
+        when(q.valid) {
+          assert(live(index) && waiting(index) && classes(index)(8))
+          assert(awakeNow(source))
+        }
+      }
+    }
     ctx.frm := h.frm
     for((reply,k) <- ctx.result.zipWithIndex) {
       val r = reply.bits.tag

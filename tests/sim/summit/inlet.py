@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Cross-check scalar, FP and 128-bit vector retirement through tohost."""
 from argparse import ArgumentParser
+from collections import Counter
+from itertools import groupby
 from pathlib import Path
 import os
 import re
@@ -54,6 +56,33 @@ def gold(root, name, traps):
     return elf,ref,expected,parts
 
 
+def intervals(trace):
+    """Same-instruction payloads separated by the fixture's fence.i."""
+    rows = [line.split() for line in trace.read_text().splitlines()]
+    def supported(r):
+        op = int(r[4],16)
+        return op&0x707f == 0x1057
+    groups = [list(g) for is_fp, g in groupby(rows, supported) if is_fp]
+    bodies = [g for g in groups if len(g) in (96,32)]
+    check(len(bodies)==22, list(map(len, groups)))
+    layout = [('add',0), ('mul',36), ('acc',44), ('div',32), ('sqrt',19)]
+    tests = layout[:2] + [('acc24',44),('acc6',44)] + layout[3:] + layout
+    for idx, rows in enumerate(bodies):
+        precision = ('S','D')[idx//len(tests)]
+        op, f6 = tests[idx % len(tests)]
+        grouped = idx % len(tests) < 6
+        words = [int(r[4],16) for r in rows]
+        check(len(rows)==(96 if grouped else 32) and {w>>26 for w in words}=={f6},
+              (idx,op,len(rows)))
+        if f6==44 and grouped:
+            streams = int(op[3:])
+            check([w>>7&31 for w in words]==[8+i%streams for i in range(96)],op)
+        times = [int(r[0]) for r in rows]
+        gaps = dict(sorted(Counter(t-s for s,t in zip(times,times[1:])).items()))
+        kind = ('interleaved' if f6==44 else 'independent') if grouped else 'dependent'
+        print(precision,op,kind,len(rows), 'retire span',times[-1]-times[0]+1,'gaps',gaps)
+
+
 def test(args,name,traps):
     elf,ref,expected,parts = gold(args.out,name,traps)
     if args.reference_only:
@@ -94,6 +123,7 @@ def test(args,name,traps):
         mixed = sum(v>0 and f>0 for v,f in grants)
         if name=='inlet-rates' and mode=='direct':
             check(peak==6 and mixed>0,(base,peak,mixed))
+            intervals(trace)
         print(base,count,'retires',len(events),'vector results, peak',peak,'mixed',mixed)
 
 
