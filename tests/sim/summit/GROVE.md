@@ -1,0 +1,112 @@
+# Grove8 and conditional branch direction
+
+Grove8 keeps [Fold8](FOLD.md), [Relay8](RELAY.md), the [Confluence](CONFLUENCE.md)
+eight-slot pool and [Terrace](TERRACE.md) memory. Set SUMMIT_GROVE once
+before reset. The input is a configuration strap. Changing predictors in
+flight is unsupported. SUMMIT_RELAY and SUMMIT_FOLD remain independent.
+
+| SUMMIT_GROVE | Source of the direction bit |
+| --- | --- |
+| 0 | Original local predictor and legacy target-change training |
+| 1 | Local fallback plus tagged geometric histories (TAGE) |
+| 2 | TAGE plus a signed statistical corrector (SC) |
+
+The hardware is an educational design. The general techniques are
+described by [Seznec](https://jilp.org/cbp2016/paper/AndreSeznecLimited.pdf)
+and [XiangShan](https://docs.xiangshan.cc/projects/design/en/kunminghu-v2r2a/frontend/BPU/TAGE-SC/).
+Table sizes, hashes, thresholds and update rules here are design choices.
+
+## Lookup, recovery and training
+
+[Grove.scala](../../../rtl/SummitNyte/rv64gc/src/main/scala/scabook/riscv/Grove.scala)
+allocates independent tables for each hart. Each tagged table has 1,024
+entries, a valid bit, ten tag bits, a three-bit direction counter and a
+usefulness bit. A folded halfword PC and the last 4, 12, 36 or 108 conditional
+outcomes select each table. The longest matching history wins. A weak
+unproven provider defers to the next shorter match or the local direction.
+A miss in the prediction may allocate a longer entry or clear usefulness
+on longer candidates if none is replaceable.
+
+Three tables of 1,024 signed five-bit counters use the three shorter
+histories and the TAGE prediction. Each counter has its own initialized
+bit. The sum starts with a signed weight of 2 or 8 in favor of TAGE. An
+absolute sum of at least 5 selects the sign of the sum. A wrong corrected
+prediction or magnitude below 12 trains the counters. Tagged and corrector
+storage totals 4 × 1,024 × 15 + 3 × 1,024 × 6 = 79,872 bits per hart,
+excluding the base predictor, history, checkpoints and physical port costs.
+
+In PackedSupply.scala a predicted taken instruction ends its block.
+All the earlier accepted conditionals in that block therefore contribute
+zeros to a lookup's history. The next block can inherit a final one.
+The predictor computes all three answers in parallel. A FIFO entry and
+then its window slot carry the lookup results and the preceding history.
+
+In PackedWindow.scala, a redirect restores that prefix, appends the
+resolved outcome for a conditional and drops descendants. The tagged
+variants repair a wrong direction even if both outcomes lead to the same
+address. On retirement, assertions compare every conditional's saved
+prefix with committed history, including older outcomes from the same
+group. All committed conditionals advance history. Only the oldest per
+edge trains the tagged tables and SC. That lookup recomputes the provider
+with current table values and the committed prefix. Fetch can therefore
+use a different provider from the one trained later. The model below
+trains immediately for every branch.
+
+Mode 0 deliberately keeps the previous training and restoration rule
+based on a change of PC. A taken branch to its fall-through trains a zero
+there. Dormant shadow tables inherit this convention in mode 0. All modes
+score actual outcomes with the ALU comparison bit. The distinction is
+covered by two cases in grove.py. A first implementation matched all
+2,376 retirement events but counted 157 taken branches instead of 159.
+The revised test checks all 488 conditional outcomes by count, including
+a compressed taken branch to its successor, the final sentinel and the
+complete architectural stream.
+
+## Reproduce the comparison
+
+Use an empty OUT directory, the repository root and the exact GU100 image
+root IMAGES from [Crest](CREST.md).
+
+~~~sh
+v=tests/sim/summit
+s=rtl/SummitNyte/rv64gc/build/grove/terrace/VConfluence
+JOBS=2 bash "$v/build-terrace.sh" grove terrace
+for mask in 0 3; do
+    python3 -B "$v/grove.py" "$s" "$OUT/cached-$mask" --relay "$mask" --fold "$mask"
+    python3 -B "$v/grove.py" "$s" "$OUT/direct-$mask" --direct --relay "$mask" --fold "$mask"
+done
+bash "$v/workloads/grove-model.sh" "$IMAGES" "$OUT/model"
+grove_gu() {
+    SUMMIT_GROVE="$1" SUMMIT_RELAY="$2" SUMMIT_FOLD="$3" TERRACE_GU=1 \
+        python3 -B "$v/duet.py" --images "$IMAGES" --case "$4" --harts 1 \
+        --out "$OUT/g$1-r$2-f$3/1-$4" --sim "$s" --host-timeout 86400
+}
+for image in gzu gzu-validation; do
+    for policy in 0 1 2; do grove_gu "$policy" 0 0 "$image"; done
+done
+~~~
+
+The replay checks both ELF hashes. For these two images a conditional's
+next PC determines its outcome unambiguously. Each has 794 static conditional
+instructions and none branches to its own successor. This inference does
+not hold for arbitrary code. The eight replay configurations start cold
+and include the setup history. Only events between the same two GU
+markers count toward direction error. No speculative execution, memory
+service or simulated clocks enter the replay.
+
+In the RTL log, timed=1 counts conditional retirement slots strictly
+inside the driver's timer envelope, including partial groups. Only
+timed=0 includes the two edge-wide counters trained and repaired. Ignore
+their placeholder zeros in the timed row. A repair can involve a
+different control transfer or a branch eventually squashed by an older
+instruction. Direction errors, redirects and lost clocks measure
+different events.
+
+Use tageWrong and scWrong within one row to check
+tageWrong + harmed = scWrong + fixed. On the short cold 405,020-instruction
+program, SC fixed 169 and harmed 269. It made 3,495 errors against 3,395
+for its TAGE shadow. A separate TAGE-only execution made 3,242 errors.
+It took 94,735 clocks versus 95,412 with SC and 98,850 with local prediction.
+Changing which path supplies the next block also changes when branches
+train. The complete 36,696-instruction FIR program took 17,662 clocks
+with local direction and 17,373 with either tagged choice.

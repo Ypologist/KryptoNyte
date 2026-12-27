@@ -115,7 +115,7 @@ complete:
     print('harts',n,'image',sha(out/'both.elf'),flush=True)
 
 
-def measure(sim,out,n,key):
+def measure(sim,out,n,key,host_timeout=21600):
     jobs = []
     try:
         run(out, 'c++', '-O2', '-std=c++17', HERE/'bound.cpp', '-o', 'bound')
@@ -132,7 +132,7 @@ def measure(sim,out,n,key):
             for job in jobs[:-1]:
                 job.stdout.close()
             for job in reversed(jobs):
-                status = job.wait(timeout=21600)
+                status = job.wait(timeout=host_timeout)
                 require(status==0, f'{job.args} returned {status}')
     finally:
         for job in jobs:
@@ -157,11 +157,15 @@ if __name__=='__main__':
     p.add_argument('--out',required=True,type=Path)
     p.add_argument('--harts',required=True,type=int,choices=(1,2))
     p.add_argument('--sim',type=Path)
+    p.add_argument('--host-timeout',type=int,default=21600,metavar='SECONDS',
+                   help='wall time per child wait (default 21600), independent of simulated clocks')
     args = p.parse_args()
+    if args.host_timeout <= 0:
+        p.error('--host-timeout must be positive')
     root = args.images.resolve()/args.case
     require(sha(root/'code.elf')==CASES[args.case][0],'unrecognized reference')
     folder = args.out.resolve()
     folder.mkdir(exist_ok=True,parents=True)
     assemble(root,folder,args.harts)
     if args.sim:
-        measure(args.sim.resolve(),folder,args.harts,args.case)
+        measure(args.sim.resolve(),folder,args.harts,args.case,args.host_timeout)
