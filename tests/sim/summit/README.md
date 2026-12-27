@@ -15,6 +15,10 @@ between two hardware threads and retains Crest Twin as a fixed-split control.
 [Fold8](FOLD.md) tests ready-source copies and integer constants
 at rename, including recovery after speculative work.
 
+[Grove8](GROVE.md) compares the original local predictor, tagged geometric
+histories and a statistical corrector on the same eight-slot machine.
+
+
 ## Build from the repository root
 
 ```sh

@@ -20,6 +20,7 @@ class Nomination(rb: Int) extends Bundle {
   val tag = Output(UInt(rb.W))
   val value = Input(UInt(64.W))
   val target = Input(UInt(64.W))
+  val taken = Input(Bool())
   val legal = Input(Bool())
 }
 class ReturnWord(rb: Int) extends Bundle {
@@ -122,6 +123,7 @@ class SharedExecution(p: Summit) extends Module {
     for(r <- Seq(x,y)) {
       r.value := alu.value
       r.target := alu.target
+      r.taken := alu.taken
       r.legal := alu.legal
     }
   }
@@ -210,7 +212,10 @@ class SharedExecution(p: Summit) extends Module {
 // Two full-size, private Crest8 scheduling windows arbitrate into one
 // physical core. Two primary fetches can share the two-block supply.
 // A sole requester can take both. Enable is a reset-time population mask.
-class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = false) extends Module {
+class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = false,
+                 grove: Option[GrovePlan] = None) extends Module {
+  val direction = grove.map(_ => IO(Input(UInt(2.W))))
+  val observed = grove.map(_ => IO(Output(Vec(2,new GroveCount))))
   val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
   val removed = if(fold) Some(IO(Output(Vec(2,new FoldStats)))) else None
   val policy = relay.map(_ => IO(Input(UInt(2.W))))
@@ -243,7 +248,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     Module(new SummitHart(p,w,2))
   })
   val windows = harts.map(t => withReset(reset.asBool || !io.enable(t)) {
-    Module(new PackedWindow(p,measured=true,pooled=true,relay=relay,fold=fold))
+    Module(new PackedWindow(p,measured=true,pooled=true,relay=relay,fold=fold,grove=grove))
   })
   val x = Module(new SharedExecution(p)).io
   val phase = RegInit(false.B)
@@ -310,6 +315,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     windows(t).events.foreach(e => events.get(t) := e)
     windows(t).erase.foreach(_ := erase.get)
     windows(t).removed.foreach(e => removed.get(t) := e)
+    windows(t).direction.foreach(_ := direction.get)
+    windows(t).observed.foreach(e => observed.get(t) := e)
     e.h <> ctrl.window.get
     x.serial(t) := c.retire.valid
     e.enable := io.enable(t)

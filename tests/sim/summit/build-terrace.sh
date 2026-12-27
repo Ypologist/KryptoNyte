@@ -12,6 +12,7 @@ case "$core" in
  terrace-hart) top=SummitHart ;;
  confluence) top=Confluence; driver=confluence.cpp; [[ "$bank" = terrace ]] || exit 2 ;;
  relay) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY"; [[ "$bank" = terrace ]] || exit 2 ;;
+ grove) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD -DGROVE"; [[ "$bank" = terrace ]] || exit 2 ;;
  fold) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD"; [[ "$bank" = terrace ]] || exit 2 ;;
  *) exit 2 ;;
 esac
