@@ -73,10 +73,11 @@ struct Counts {
         raced+=replay;retries+=pop(s.retry);
         forwards+=pop(s.forwarded);redirect+=s.redirect;rows+=s.rows;
     }
-    void report(unsigned h,Word clocks) {
+    void report(unsigned h,Word clocks,bool boot=false,bool stopped=false) {
         fprintf(stderr,"hart=%u cycles=%lu retired=%lu issue=%lu traps=%lu mixedAbove4=%lu "
-                "maxGap=%lu replay=%lu probes=%lu retries=%lu forwards=%lu redirects=%lu rows=%lu\n",
-                h,clocks,total,issue,traps,above,maxGap,raced,checked,retries,forwards,redirect,rows);
+                "maxGap=%lu replay=%lu probes=%lu retries=%lu forwards=%lu redirects=%lu rows=%lu%s\n",
+                h,clocks,total,issue,traps,above,maxGap,raced,checked,retries,forwards,redirect,rows,
+                boot?(stopped?" stopped=1":" stopped=0"):"");
         auto hist=[h](const char* s,auto& row){
             fprintf(stderr,"%s%u",s,h);
             for(auto x:row)fprintf(stderr," %lu",x);
@@ -188,6 +189,13 @@ struct Disambiguation {
 
 int main(int argc,char** argv) try {
     Platform soc;
+    bool linuxBoot=false;
+#ifdef ATLAS
+    Interval user;
+    Word userWide=0,userPeak=0;
+    Word translated[2][2]={},occupiedVM[2][2]={},peakVM[2][2]={};
+    Word translatedReads[2]={},translatedWrites[2]={};
+#endif
     Reference ref;
     unsigned harts=1,wait=0,tick=1,traplog=20;
     Word limit=10000000,progress=0,deny=~Word(0);
@@ -203,6 +211,17 @@ int main(int argc,char** argv) try {
         auto arg=[&](){check(++i<argc,key+" needs value");return argv[i];};
         auto num=[&](){return strtoul(arg(),nullptr,0);};
         if(key=="--elf")soc.elf(arg());
+#ifdef ATLAS
+        else if(key=="--boot") {
+            const auto fw=arg();const auto image=arg();const auto dt=arg();
+            soc.boot(fw,image,dt);linuxBoot=true;
+        }
+        else if(key=="--initrd")soc.raw(arg(),base+0x8000000);
+        else if(key=="--until")soc.stop=arg();
+        else if(key=="--input")soc.input=arg();
+        else if(key=="--on"){soc.trigger=arg();soc.script=arg();}
+        else if(key=="--user-region"){user.users=true;user.firstPC=num();user.lastPC=num();}
+#endif
         else if(key=="--harts")harts=num();
         else if(key=="--tick")tick=num();
         else if(key=="--traps")traplog=num();
@@ -220,7 +239,8 @@ int main(int argc,char** argv) try {
         else if(key=="--reread")recheck=true;
         else check(false,"unexpected option "+key);
     }
-    check(harts>=1 && harts<=2 && tick && wait<1024 && soc.tohost,"bare platform parameters");
+    check(harts>=1 && harts<=2 && tick && wait<1024 &&
+          (linuxBoot?(!soc.tohost && !soc.stop.empty()):bool(soc.tohost)),"platform parameters");
     check(!ref.stream || harts==1,"use duet.py for independent references");
     check(deny==~Word(0) || (dram(deny,8) && !(deny&7)),"denied address");
 #ifdef TIDE
@@ -297,7 +317,13 @@ int main(int argc,char** argv) try {
 #endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
-    while(cycle<limit && !exitval) {
+    while(cycle<limit && !exitval && !soc.done) {
+#ifdef ATLAS
+        const bool measuring=user.live;
+        const Word oldUser=user.count;
+        Terrace::Stats prior{};
+        if(user.users && cache && !measuring && !user.done)prior=cache->totals;
+#endif
         soc.mtime=cycle/tick;
         const unsigned next0=soc.pending(0),next1=soc.pending(1);
         const bool changed=cycle==0 || next0!=d.io_pending_0 || next1!=d.io_pending_1;
@@ -415,6 +441,10 @@ int main(int argc,char** argv) try {
             unsigned selected=0;
 #endif
             auto& s=st[h];
+#ifdef ATLAS
+            const bool mapped=h?d.mapped_1:d.mapped_0;
+            unsigned mode=0;
+#endif
             for(unsigned j=0;j<W;j++) {
                 auto& a=ports[h][j];auto& b=a.pin;
                 const bool accepted=b.valid && b.ready;
@@ -429,6 +459,9 @@ int main(int argc,char** argv) try {
                     if(b.error)
                         fprintf(stderr,"replay cycle=%lu slot=%u addr=%lx write=%d\n",cycle,j,b.addr,b.write);
                     else {
+#ifdef ATLAS
+                        if(mapped)++(b.write?translatedWrites[h]:translatedReads[h]);
+#endif
                         ++requests;stores+=b.write;
 #ifdef TIDE
                         // Fault-injection mode. A first accepted speculative
@@ -456,6 +489,12 @@ int main(int argc,char** argv) try {
                 const auto previous=roi[h].count;
 #endif
                 roi[h].event(cycle,h,r.mode,r.pc);
+#ifdef ATLAS
+                mode=r.mode;
+                const auto current=user.count;
+                user.event(cycle,h,mode,r.pc);
+                userWide+=(user.count!=current && mapped);
+#endif
 #ifdef GROVE
                 if(roi[h].count!=previous)selected|=1u<<j;
 #endif
@@ -473,6 +512,14 @@ int main(int argc,char** argv) try {
                 unsigned mask=slice?selected:(1u<<W)-1;
                 if(h==0) { GROVE_EDGE(0); }
                 else { GROVE_EDGE(1); }
+            }
+#endif
+#ifdef ATLAS
+            if(mapped && n) {
+                check(mode<=1,"wrong translation mode");
+                translated[h][mode]+=n;
+                ++occupiedVM[h][mode];
+                peakVM[h][mode]=std::max<Word>(peakVM[h][mode],n);
             }
 #endif
             if(replayLog && !h && s.precise)fprintf(stderr,"step h0 cycle=%lu\n",cycle);
@@ -503,16 +550,45 @@ int main(int argc,char** argv) try {
             if(both) {++b.lost[!turn];turn=!turn;}
         }
 #endif
+#ifdef ATLAS
+        if(user.users && (measuring || user.count!=oldUser)) {
+            userPeak=std::max<Word>(userPeak,user.count-oldUser);
+            if(cache) {
+                cache->track=true;
+                if(!measuring)cache->region.edgeDelta(prior,cache->totals);
+            }
+            const auto translation=(user.hart?d.translation_1:d.translation_0);
+            user.miss+=translation&1;
+            user.walk+=translation>>1&1;
+            user.steps+=translation>>2&1;
+        }
+#endif
         if(cache)cache->finish(fence);
+#ifdef ATLAS
+        if(cache)cache->track=user.live;
+#endif
         if(progress && !(cycle%progress))fprintf(stderr,"cycle %lu retired %lu,%lu traps %lu,%lu pc %lx,%lx\n",
               cycle,c[0].total,c[1].total,c[0].traps,c[1].traps,d.io_pc_0,d.io_pc_1);
         d.clock=1;d.eval();++cycle;
     }
+#ifdef ATLAS
+    for(unsigned h=0;h<harts;h++)
+        fprintf(stderr,"atlas h=%u u=%lu s=%lu activeU=%lu activeS=%lu peakU=%lu peakS=%lu "
+                "reads=%lu writes=%lu\n",h,translated[h][0],translated[h][1],
+                occupiedVM[h][0],occupiedVM[h][1],peakVM[h][0],peakVM[h][1],
+                translatedReads[h],translatedWrites[h]);
+    if(user.users) {
+        user.report();
+        fprintf(stderr,"atlas-user wide=%lu total=%lu peak=%lu\n",userWide,user.count,userPeak);
+        if(cache)cache->region.print("region");
+        check(userWide && userPeak>1,"no translated wide user interval");
+    }
+#endif
     if(trace)check(!fclose(trace),"trace close");
     if(signature)soc.signature(signature);
     if(ref.stream){fprintf(stderr,"matched=%lu\n",ref.count);fclose(ref.stream);}
     if(cache) {cache->totals.print("hierarchy");meter.report(harts);}
-    for(unsigned h=0;h<harts;h++) {c[h].report(h,cycle);roi[h].report();}
+    for(unsigned h=0;h<harts;h++) {c[h].report(h,cycle,linuxBoot,soc.done);roi[h].report();}
     fprintf(stderr,"shared mode=%s check=%d cycles=%lu retired=%lu,%lu issue=%lu,%lu mixed=%lu " FULL_SLOTS "=%lu traps=%lu,%lu "
             "exit=%lx visible=%lx fpFull=%lu fpMixed=%lu stalls=%lu requests=%lu stores=%lu sampled=%lu\n",
             direct?"direct":"terrace",recheck,cycle,c[0].total,c[1].total,c[0].issue,c[1].issue,
@@ -560,7 +636,7 @@ int main(int argc,char** argv) try {
 #ifdef BROOK
     if(cache) cache->brook.print(d.anticipate,cache->totals.pref);
 #endif
-    d.final();return exitval==1?0:1;
+    d.final();return (linuxBoot?soc.done:exitval==1)?0:1;
 } catch(const std::exception& e) {
     fprintf(stderr,"error %s\n",e.what());return 2;
 }
