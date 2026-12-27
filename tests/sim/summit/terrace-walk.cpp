@@ -189,8 +189,89 @@ void exercise(bool banked) {
     printf("PASS memory=%s concurrent=%u walks=%u pteBeats=%u adWrites=%u l2Hits=%u\n",
       banked?"terrace":"direct",b.overlap,b.started,b.reads,b.writes,b.l2);
 }
+#ifdef SV48
+// Same VPN[2:0] with different VPN[3], including both sign extensions.
+// Only page-table beats go to memory here. A terapage physical translation
+// outside the DRAM fixture checks PPN composition, not installed DRAM size.
+void exercise48(bool banked) {
+    Fixture b;
+    for(auto& x:b.p)x.satp=(U(9)<<60)|(root>>12);
+    constexpr U low=(U(36)<<30)|(U(26)<<21)|(U(9)<<12)|0x18;
+    auto va=[](U prefix) {
+        return ((prefix&256)?(U(0xffff)<<48):0) | (prefix<<39) | low;
+    };
+    auto put=[&](unsigned index,U prefix,unsigned level,U target,U flags) {
+        U table=root;
+        for(unsigned k=3;;--k) {
+            U slot=table+((va(prefix)>>(12+9*k))&511)*8;
+            if(k==level) {
+                b.ram[slot]=(target>>2)|flags|1;
+                return slot;
+            }
+            table=0x81800000+index*0x4000+(3-k)*0x1000;
+            b.ram[slot]=(table>>2)|1;
+        }
+    };
+    constexpr U vpn3[]={1,2,256,511};
+    for(unsigned j=0;j<4;j++)put(j,vpn3[j],0,0x82800000+j*4096,R|W|X|A|D);
+    put(4,3,3,U(5)<<39,R|A);
+    put(5,4,3,(U(5)<<39)+4096,R|A);
+    put(6,5,2,U(3)<<30,R|A);
+    put(7,6,1,U(7)<<21,R|A);
+    put(8,7,0,0x82c00000,R|X|User|A);
+    U ad=put(9,8,0,0x82d00000,R|W);
+    put(10,9,0,0x82e00000,R|A);
+    put(11,10,0,0x82f00000,R|W|A|D);
+    if(banked)b.connect();
+    for(unsigned i=0;i<4;i++){
+        b.issue(i,va(vpn3[i]));
+        b.p[i].expect=0x82800018+i*4096;
+    }
+    b.drain();
+    check(b.overlap==4 && b.started==4 && b.reads==16,"four four-level walks");
+    // One refill can win per clock. Populate every alias before checking.
+    for(unsigned t=0;t<2;t++) {
+        unsigned before=b.reads;
+        for(unsigned j=0;j<4;j++) {
+            b.issue(0,va(vpn3[j]));
+            b.p[0].expect=0x82800018+j*4096;
+            b.drain();
+        }
+        if(t)check(b.reads==before,"lost cached VPN3");
+    }
+    auto leaf=[&](unsigned prefix,U expect,unsigned beats) {
+        auto old=b.reads;
+        b.issue(0,va(prefix));b.p[0].expect=expect;b.drain();
+        check(b.reads==old+beats,"leaf walk depth");
+    };
+    leaf(3,(U(5)<<39)|low,1);
+    b.get(0,va(4),false,false,0,true);
+    leaf(5,(U(3)<<30)|(low&((U(1)<<30)-1)),2);
+    leaf(6,(U(7)<<21)|(low&((U(1)<<21)-1)),3);
+    b.get(0,va(7),false,false,0,true);
+    b.issue(0,va(7),false,false,U(1)<<18);b.p[0].expect=0x82c00018;b.drain();
+    b.get(0,va(7),true,false,U(1)<<18,true);
+    b.get(0,va(8),false,true,0,true,false,false);
+    check(!(b.ram[ad]&(A|D)),"A/D fault modified leaf");
+    b.issue(0,va(8),false,true);b.p[0].expect=0x82d00018;b.drain();
+    check((b.ram[ad]&(A|D))==(A|D),"Sv48 A/D lost");
+    b.get(0,va(9),false,true,0,true);
+    b.get(0,va(10),false,false,0,false,true);
+    unsigned before=b.reads;
+    b.get(0,U(1)<<47,false,false,0,true);
+    b.get(0,(U(1)<<48)|va(1),true,false,0,true);
+    check(b.reads==before,"noncanonical lookup read memory");
+    b.fence();
+    leaf(1,0x82800018,4);
+    printf("PASS Sv48 memory=%s concurrent=%u walks=%u pteBeats=%u adWrites=%u l2Hits=%u\n",
+           banked?"terrace":"direct",b.overlap,b.started,b.reads,b.writes,b.l2);
+}
+#endif
 int main() try {
     Verilated::threadContextp()->threads(1);
     exercise(false);exercise(true);
+#ifdef SV48
+    exercise48(false);exercise48(true);
+#endif
     return 0;
 } catch(const std::exception& e) {fprintf(stderr,"%s\n",e.what());return 2;}

@@ -9,7 +9,7 @@ flags="-DTERRACE -std=c++17"
 driver=main.cpp
 case "$core" in
  terrace4|terrace8) top=SummitSystem;flags+=" -DPARALLEL -DPACKED -DPAIRED -DSUMMIT_LANES=${core#terrace}" ;;
- terrace-hart) top=SummitHart ;;
+ terrace-hart|terrace48-hart) top=SummitHart ;;
  confluence) top=Confluence; driver=confluence.cpp; [[ "$bank" = terrace ]] || exit 2 ;;
  relay) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY"; [[ "$bank" = terrace ]] || exit 2 ;;
  reach8|reach10) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY -DFOLD -DGROVE -DREACH=${core#reach}"; [[ "$bank" = terrace ]] || exit 2 ;;

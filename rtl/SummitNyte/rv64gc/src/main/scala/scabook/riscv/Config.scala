@@ -48,6 +48,8 @@ case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: 
   require(Seq(iTlb, dTlb, history).forall(isPow2(_)) && checkpoints > 0 && blocks > 0)
   require(prf >= threads * 32 + width.rename && rob >= width.retire.max(width.dispatch))
   val perHart = rob / threads
+  val sv48 = lookaside.exists(_.sv48)
+  require(!sv48 || protectedMemory)
 }
 object Summit {
   def scale(n: Int, harts: Int = 1): Summit =
@@ -81,6 +83,7 @@ object Summit {
   }
   val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
   val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))
+  val terrace48Hart = terraceHart.copy(lookaside=Some(Lookaside(sv48=true)))
   // Same aggregate window and ports, two architectural namespaces.
   val crestTwin = crest8.copy(threads=2,prf=2*(64+64),
     packing=Some(Packing(stores=16,shared=true)))

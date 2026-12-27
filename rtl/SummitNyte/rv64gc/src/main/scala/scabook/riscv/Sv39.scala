@@ -18,8 +18,18 @@ class MemoryPort extends Bundle {
   val error = Input(Bool())
 }
 
-class Translation extends Bundle {
-  val vpn = UInt(27.W)
+// The Sv48 option adds one root lookup. Keep all VPN bits through
+// the L1/L2 TLBs and the walk result. Changes of satp are full barriers.
+object VirtualPage {
+  def key(p: Summit,a: UInt) = if(p.sv48) a(47,12) else a(38,12)
+  def four(satp: UInt) = satp(63,60) === 9.U
+  def canonical(p: Summit,a: UInt,satp: UInt): Bool = {
+    val short = a(63,39) === Fill(25,a(38))
+    if(p.sv48) Mux(four(satp),a(63,48) === Fill(16,a(47)),short) else short
+  }
+}
+class Translation(p: Summit) extends Bundle {
+  val vpn = UInt((if(p.sv48) 36 else 27).W)
   val ppn = UInt(44.W)
   val flags = UInt(8.W)
 }
@@ -48,13 +58,13 @@ class MmuPort(p: Summit) extends Bundle {
 }
 class Sv39(p: Summit, walkOnly: Boolean = false) extends Module {
   val io = IO(new MmuPort(p))
-  val result = if(walkOnly) Some(IO(Output(new Translation))) else None
+  val result = if(walkOnly) Some(IO(Output(new Translation(p)))) else None
   io.secondHit.foreach(_ := false.B)
   io.startWalk.foreach(_ := io.miss)
-  val vpn = io.address(38,12)
+  val vpn = VirtualPage.key(p,io.address)
   val offset = io.address(11,0)
   val enabled = io.satp(63) && io.mode =/= 3.U
-  val canonical = io.address(63,39) === Fill(25,io.address(38))
+  val canonical = VirtualPage.canonical(p,io.address,io.satp)
   val active = RegInit(false.B)
   val fault = RegInit(false.B)
   val access = RegInit(false.B)
@@ -63,9 +73,11 @@ class Sv39(p: Summit, walkOnly: Boolean = false) extends Module {
   val pte = io.mem.read
   val leaf = pte(1) || pte(3)
   val ppn = pte(53,10)
-  val mapped = Mux(level === 2.U,Cat(ppn(43,18),vpn(17,0)),
+  val shortMap = Mux(level === 2.U,Cat(ppn(43,18),vpn(17,0)),
     Mux(level === 1.U,Cat(ppn(43,9),vpn(8,0)),ppn))
-  val badAlign = (level === 2.U && ppn(17,0).orR) || (level === 1.U && ppn(8,0).orR)
+  val mapped = if(p.sv48) Mux(level === 3.U,Cat(ppn(43,27),vpn(26,0)),shortMap) else shortMap
+  val badRoot = if(p.sv48) level === 3.U && ppn(26,0).orR else false.B
+  val badAlign = badRoot || (level === 2.U && ppn(17,0).orR) || (level === 1.U && ppn(8,0).orR)
   def permit(bits: UInt): Bool = {
     val user = bits(4)
     val priv = Mux(io.mode === 0.U,user,!user || (io.status(18) && !io.exec))
@@ -84,7 +96,7 @@ class Sv39(p: Summit, walkOnly: Boolean = false) extends Module {
   val fill = active && io.mem.ready && !io.mem.error && !invalid && leaf
   def tlb(n: Int, isFetch: Boolean): (Bool,Translation) = {
     val idx = if (n == 1) 0.U else vpn(log2Ceil(n)-1,0)
-    val arr = Reg(Vec(n,new Translation))
+    val arr = Reg(Vec(n,new Translation(p)))
     val mask = RegInit(0.U(n.W))
     val line = arr(idx)
     when(fill && io.exec === isFetch.B) {
@@ -97,7 +109,7 @@ class Sv39(p: Summit, walkOnly: Boolean = false) extends Module {
     (mask(idx) && line.vpn === vpn,line)
   }
   val (hit,line) = if (walkOnly) {
-    val r = Reg(new Translation)
+    val r = Reg(new Translation(p))
     when(fill) { r.vpn := vpn; r.ppn := mapped; r.flags := updated(7,0) }
     result.get := r
     (RegNext(fill,false.B),r)
@@ -117,8 +129,10 @@ class Sv39(p: Summit, walkOnly: Boolean = false) extends Module {
   fault := false.B
   access := false.B
   when(io.miss) {
-    at := Cat(io.satp(43,0),vpn(26,18),0.U(3.W))
-    level := 2.U
+    val four = VirtualPage.four(io.satp)
+    val root = if(p.sv48) Mux(four,vpn(35,27),vpn(26,18)) else vpn(26,18)
+    at := Cat(io.satp(43,0),root,0.U(3.W))
+    level := (if(p.sv48) Mux(four,3.U,2.U) else 2.U)
     active := true.B
   }
   when(active) {
@@ -129,7 +143,8 @@ class Sv39(p: Summit, walkOnly: Boolean = false) extends Module {
         fault := !io.mem.error && invalid
         access := io.mem.error
       }.otherwise {
-        val index = Mux(level === 2.U,vpn(17,9),vpn(8,0))
+        val lower = Mux(level === 2.U,vpn(17,9),vpn(8,0))
+        val index = if(p.sv48) Mux(level === 3.U,vpn(26,18),lower) else lower
         at := Cat(ppn,index,0.U(3.W))
         level := level - 1.U
       }
