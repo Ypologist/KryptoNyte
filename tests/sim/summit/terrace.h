@@ -21,7 +21,24 @@
 #define TERRACE_LINE 64
 #endif
 
+#ifdef BROOK
+#include "brook.h"
+#endif
 struct Terrace {
+#ifdef BROOK
+    BrookMeter brook;
+    // Only idle slices after all demand arbitration. No bypass of ongoing
+    // refills, no reservation of a load port or change to architectural RAM.
+    void suggest(Word a,bool graph) {
+        check(!prefetch && a%L==0 && dram(a,L) && a/L!=soc.tohost/L,"invalid Brook hint");
+        if(active & (1u<<bank(a))) { brook.request(a,graph,true,false);return; }
+        auto& x=*use(bank(a));
+        x.io_d_valid=1;x.io_d_bits=key(a);x.eval();
+        check((x.io_allocate^x.io_dHit)==1,"unexpected idle hint response");
+        brook.request(a,graph,false,x.io_dHit);
+        if(x.io_allocate)count(&Stats::pref);
+    }
+#endif
     static constexpr unsigned B=TERRACE_BANKS, L=TERRACE_LINE;
     static_assert(B<=16 && B>=2 && !(B&(B-1)) && (L==32||L==64||L==128));
     static unsigned setting(const char *name, unsigned def, unsigned lo, unsigned hi) {
@@ -163,6 +180,9 @@ struct Terrace {
         }
         if(!x->io_d_valid) {x->io_d_valid=1;x->io_d_bits=key(a);g.written=store;x->eval();}
         else if(other) {x->io_other_valid=1;x->io_other_bits=key(a);x->eval();}
+#ifdef BROOK
+        brook.demand(a-a%L,store);
+#endif
         count(&Stats::dc);
         if(!(other ? x->io_second : x->io_dHit)) {count(&Stats::back);return false;}
         count(&Stats::dh);
@@ -226,6 +246,10 @@ struct Terrace {
                     bus=true;rotate=(k+1)%B;x.io_busReady=1;x.eval();
                 }
             }
+#ifdef BROOK
+            if(x.changeD_fill)brook.fill(addr(k,x.changeD_arriving),x.changeD_replaced,
+                                        addr(k,x.changeD_leaving),x.changeD_dirty);
+#endif
             if(x.io_fill) {
                 ++totals.src[x.io_source];if(track)++region.src[x.io_source];
             }

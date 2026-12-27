@@ -227,6 +227,9 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
                  grove: Option[GrovePlan] = None) extends Module {
   val direction = grove.map(_ => IO(Input(UInt(2.W))))
   val observed = grove.map(_ => IO(Output(Vec(2,new GroveCount(p.width.dispatch)))))
+  val brook = p.packing.exists(_.brook)
+  val hints = if(brook) Some(IO(Output(Vec(2,new BrookHint)))) else None
+  val anticipate = if(brook) Some(IO(Input(UInt(2.W)))) else None
   val tide = p.packing.exists(_.disambiguate)
   val passUnknown = if(tide) Some(IO(Input(Bool()))) else None
   val disambiguation = if(tide) Some(IO(Output(Vec(2,new TideCount)))) else None
@@ -341,6 +344,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     windows(t).events.foreach(e => events.get(t) := e)
     windows(t).erase.foreach(_ := erase.get)
     windows(t).removed.foreach(e => removed.get(t) := e)
+    windows(t).anticipate.foreach(_ := anticipate.get)
+    windows(t).hint.foreach(h => hints.get(t) := h)
     windows(t).passUnknown.foreach(_ := passUnknown.get)
     windows(t).disambiguation.foreach(e => disambiguation.get(t) := e)
     windows(t).combine.foreach(_ := combine.get)

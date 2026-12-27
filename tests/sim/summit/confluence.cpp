@@ -289,6 +289,12 @@ int main(int argc,char** argv) try {
     check(!tide || ((tide[0]=='0' || tide[0]=='1') && !tide[1]),"SUMMIT_TIDE must be 0 or 1");
     d.passUnknown=tide?tide[0]-'0':0;
 #endif
+#ifdef BROOK
+    d.anticipate=Terrace::setting("SUMMIT_BROOK",0,0,3);
+    check(!d.anticipate || cache,"Brook requires actual L1D");
+    check(!cache || !cache->prefetch,"use separate next-line control");
+    bool turn=false;
+#endif
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
     while(cycle<limit && !exitval) {
@@ -484,6 +490,19 @@ int main(int argc,char** argv) try {
             soc.accept(sa,sn,serial.write,serial.data);
             if(serial.write && sa==soc.tohost)exitval=soc.load(sa,8);
         }
+#ifdef BROOK
+        if(cache) {
+            auto& b=cache->brook;
+            b.suppressed[0]+=d.hints_0_guarded;b.collision[0]+=d.hints_0_collision;
+            b.suppressed[1]+=d.hints_1_guarded;b.collision[1]+=d.hints_1_collision;
+            const bool both=d.hints_0_valid && d.hints_1_valid;
+            if(d.hints_1_valid && (turn || !both))
+                cache->suggest(d.hints_1_address,d.hints_1_graph);
+            else if(d.hints_0_valid)
+                cache->suggest(d.hints_0_address,d.hints_0_graph);
+            if(both) {++b.lost[!turn];turn=!turn;}
+        }
+#endif
         if(cache)cache->finish(fence);
         if(progress && !(cycle%progress))fprintf(stderr,"cycle %lu retired %lu,%lu traps %lu,%lu pc %lx,%lx\n",
               cycle,c[0].total,c[1].total,c[0].traps,c[1].traps,d.io_pc_0,d.io_pc_1);
@@ -537,6 +556,9 @@ int main(int argc,char** argv) try {
 #endif
 #ifdef TIDE
     for(unsigned h=0;h<harts;h++)trials[h].print(h,d.passUnknown);
+#endif
+#ifdef BROOK
+    if(cache) cache->brook.print(d.anticipate,cache->totals.pref);
 #endif
     d.final();return exitval==1?0:1;
 } catch(const std::exception& e) {
