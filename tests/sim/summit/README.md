@@ -19,6 +19,9 @@ at rename, including recovery after speculative work.
 histories and a statistical corrector on the same eight-slot machine.
 
 
+[Reach8 and Reach10](REACH.md) share a 48-entry raw instruction queue
+and test intake, decoder and retirement widths separately.
+
 ## Build from the repository root
 
 ```sh
