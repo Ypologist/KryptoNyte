@@ -6,7 +6,7 @@ import chisel3.util._
 
 // One precise CSR boundary per hart. Interrupts are sampled between
 // instructions, never in the middle of a store or page-table update.
-class Privilege(protectedMemory: Boolean = false) extends Module {
+class Privilege(protectedMemory: Boolean = false, sv48: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val hart = Input(UInt(64.W))
     val time = Input(UInt(64.W))
@@ -113,7 +113,7 @@ class Privilege(protectedMemory: Boolean = false) extends Module {
   rw(0x142,scause)
   rw(0x143,stval)
   entry(0x144,mip & mideleg)(v => mipSoft := modify(mipSoft,mideleg & 2.U,v))
-  entry(0x180,satp)(v => when(v(63,60) === 0.U || v(63,60) === 8.U) {
+  entry(0x180,satp)(v => when(v(63,60) === 0.U || v(63,60) === 8.U || (sv48.B && v(63,60) === 9.U)) {
     // Match Spike readback of ASID/PPN for Bare (unspecified fields).
     satp := (if (protectedMemory) v else Mux(v(63),v,0.U))
   })
