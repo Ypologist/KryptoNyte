@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Weave10](WEAVE.md) explores one issue decision for two adjacent shifts,
+including precise interrupts and separate issue and retirement counts.
+
 This is an independent educational RISC-V implementation. It uses the
 KryptoNyte layout and standard RV64GC encodings. The serialized hart is the
 architectural and operating system control. It executes one instruction at
