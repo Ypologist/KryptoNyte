@@ -62,9 +62,7 @@ class IntegerLane extends Module {
     Mux(op === 23.U,io.pc + immU(i),Mux(wordOp,word(result),result))))
 }
 
-// Four registered cuts, one new product per cycle. All partial products
-// are unsigned. Correct the upper word modulo 2^64 for each signed input.
-class ProductLane(tagBits: Int) extends Module {
+abstract class ProductInterface(tagBits: Int) extends Module {
   val io = IO(new Bundle {
     val valid = Input(Bool())
     val kill = Input(Bool())
@@ -76,6 +74,11 @@ class ProductLane(tagBits: Int) extends Module {
     val out = Output(Valid(UInt(64.W)))
     val dest = Output(UInt(tagBits.W))
   })
+}
+
+// Four registered cuts, one new product per cycle. All partial products
+// are unsigned. Correct the upper word modulo 2^64 for each signed input.
+class ProductLane(tagBits: Int) extends ProductInterface(tagBits) {
   def delay[T <: Data](v: T, n: Int): T = if (n == 0) v else delay(RegNext(v), n-1)
   val a = RegNext(io.a)
   val b = RegNext(io.b)
@@ -94,9 +97,7 @@ class ProductLane(tagBits: Int) extends Module {
     Mux(delay(io.func,4).orR,result(127,64),result(63,0)))
 }
 
-// Restoring division. Magnitudes fit even for MIN_INT. Divide by zero
-// and MIN_INT/-1 return the specified ISA results without taking traps.
-class QuotientLane extends Module {
+abstract class DivisionInterface extends Module {
   val io = IO(new Bundle {
     val start = Input(Bool())
     val kill = Input(Bool())
@@ -108,6 +109,11 @@ class QuotientLane extends Module {
     val busy = Output(Bool())
     val out = Output(Valid(UInt(64.W)))
   })
+}
+
+// Restoring division. Magnitudes fit even for MIN_INT. Divide by zero
+// and MIN_INT/-1 return the specified ISA results without taking traps.
+class QuotientLane extends DivisionInterface {
   val count = RegInit(0.U(7.W))
   val x = Reg(UInt(64.W))
   val y = Reg(UInt(64.W))
