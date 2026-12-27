@@ -79,7 +79,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val slots = 0 until n
   val lanes = 0 until w
   val mapped = if(cfg.inlet) 96 else 64
-  val fpTimes = if(cfg.inlet) Inlet.times else Shoal.times
+  val fpTimes = if(cfg.inlet) Delta.times(cfg.binary16) else Shoal.times
   val regs = p.prf / ways
   val rb = log2Ceil(n)
   val tb = log2Ceil(regs)
@@ -129,7 +129,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   def isFp(d: Decoded) = d.arithmeticFp(cfg.shoal)
   def isV(d: Decoded) = if(cfg.inlet) Inlet.arithmetic(d.inst) else false.B
   def name(d: Decoded) = if(cfg.inlet) Cat(isV(d),isFp(d),d.rd) else Cat(isFp(d),d.rd)
-  def fpClass(d: Decoded) = if(cfg.inlet) Inlet.classes(d,h.vectors.get.config.wide) else Shoal.classes(d)
+  def fpClass(d: Decoded) = if(cfg.binary16) Delta.classes(d,h.vectors.get.config)
+    else if(cfg.inlet) Inlet.classes(d,h.vectors.get.config.wide) else Shoal.classes(d)
   def group(x: UInt) = if(cfg.inlet) x.pad(7) else x
   val head = RegInit(0.U(rb.W))
   val tail = RegInit(0.U(rb.W))
@@ -813,7 +814,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       // The old vd supplies a fused accumulator and any preserved elements.
       // A full-width nonaccumulating op has no false vd dependence.
       val preserve = h.vectors.map(v => v.config.start.orR ||
-        v.config.vl =/= Mux(v.config.wide,2.U,4.U) || Inlet.accumulate(op.inst)).getOrElse(false.B)
+        v.config.vl =/= Mux(v.config.half,8.U,Mux(v.config.wide,2.U,4.U)) || Inlet.accumulate(op.inst)).getOrElse(false.B)
       r.c := ratNext(Mux(vec && !preserve,0.U,vectorName(op.rd,Mux(op.fusion,Cat(true.B,op.inst(31,27)),0.U))))
       r.dst := t
       r.old := Mux(rd.orR,ratNext(rd),t)

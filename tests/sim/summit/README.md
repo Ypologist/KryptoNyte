@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Delta10](DELTA.md) adds binary16 to the six shared arithmetic paths. Check
+scalar and packed result bits, flags, rates and restart.
+
 [Horizon10 fallback](BYPASS.md) uses live selection when the route queue is
 empty. Compare the repairs and delays with the mandatory queue.
 

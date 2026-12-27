@@ -61,13 +61,19 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
   val store = member(op,35,39) || (isA && !lr)
   val load = member(op,3,7)
   val fpEnabled = priv.status(14,13).orR
+  private val binary16 = p.packing.exists(_.binary16)
   val vector = priv.vectors
   val vr = vector.map(_ => RegInit(VecInit(Seq.fill(32)(0.U(128.W)))))
   val vectorReadback = vr.map(regs => WireDefault(regs(rd)))
   val vEnabled = vector.map(_ => priv.status(10,9).orR).getOrElse(false.B)
   val vReady = vector.map(v => vEnabled && !v.current.bits(63)).getOrElse(false.B)
-  val vSingle = state === execute && vReady && Inlet.allowed(i,fpEnabled,priv.frm)
-  val vMemory = vector.map(v => vReady && Inlet.memory(i) && f(0)===v.current.bits(3)).getOrElse(false.B)
+  // A scalar half result at a translation boundary also needs a single
+  // trip through the shared pipes. FS, not vector state, authorizes it.
+  val borrowHalf = binary16.B && fpEnabled && Delta.arithmetic(i,priv.frm)
+  val vSingle = state === execute && ((vReady && Inlet.allowed(i,fpEnabled,priv.frm)) || borrowHalf)
+  val vMemory = vector.map { v =>
+    vReady && Inlet.memory(i,binary16) && f(1,0) === v.current.bits(4,3)
+  }.getOrElse(false.B)
   val vIndex = vector.map(_.current.start).getOrElse(0.U(4.W))
   val vLength = vector.map(_.current.vl).getOrElse(0.U(3.W))
   vector.foreach { v =>
@@ -77,7 +83,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
     v.set.bits := 0.U.asTypeOf(new VConfig)
   }
   val access = (op === 3.U && f =/= 7.U) || (op === 35.U && !f(2)) ||
-    (isFPmem && fpEnabled && member(f,2,3)) ||
+    (isFPmem && fpEnabled && (member(f,2,3) || (binary16.B && f === 1.U))) ||
     (isA && member(f,2,3) && member(amofn,0,1,2,3,4,8,12,16,20,24,28) && (!lr || !rs2.orR))
   val size = f(1,0)
   val addr = a + Mux(vMemory,vIndex << size,Mux(isA,0.U,Mux(store,immS(i),immI(i))))
@@ -261,8 +267,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
         }
         when(valid.reduce(_ || _)) {
           vector.get.advance.valid := true.B
-          when(vSingle) { state := fetch }
         }
+        when(vSingle && w.commit(0).valid) { state := fetch }
         val vf = valid.indices.map(j => valid(j) && !Inlet.integer(w.commit(j).insn)).reduce(_ || _)
         when(vf) {
           priv.dirty := true.B
@@ -306,10 +312,11 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
       vector.foreach { v =>
         val immediate = i(31,30)===3.U
         val typ = Mux(!i(31),i(30,20),Mux(immediate,i(29,20),b))
-        val fits = !typ(63,8).orR && typ(5,4)===1.U && !typ(2,0).orR
-        val count = Mux(typ(3),2.U,4.U)
+        val halfGroup = binary16.B && typ(5,3)===1.U
+        val fits = !typ(63,8).orR && (typ(5,4)===1.U || halfGroup) && !typ(2,0).orR
+        val count = Mux(halfGroup,8.U,Mux(typ(3),2.U,4.U))
         val avl = Mux(immediate,rs1,Mux(rs1.orR,a,Mux(rd.orR,count,v.current.vl)))
-        val len = Mux(fits,Mux(avl<count,avl(2,0),count),0.U)
+        val len = Mux(fits,Mux(avl<count,avl(3,0),count),0.U)
         v.set.valid := true.B
         v.set.bits.bits := Mux(fits,typ,(BigInt(1)<<63).U)
         v.set.bits.start := 0.U
@@ -386,7 +393,7 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
           v.advance.valid := true.B
           v.advance.bits := Mux(last,0.U,vIndex+1.U)
           when(load) {
-            val mask = Mux(size===2.U,"hffffffff".U,"hffffffffffffffff".U)
+            val mask = Mux(size===1.U,"hffff".U,Mux(size===2.U,"hffffffff".U,"hffffffffffffffff".U))
             val original = vr.get(rd)
             val assembled = ((original & ~(mask << offset)) | ((old & mask) << offset))(127,0)
             vr.get(rd) := assembled
@@ -404,7 +411,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
         intWrite := (load && !isFPmem) || isA
         floatWrite := load && isFPmem
         value := Mux(sc,(!success).asUInt,Mux(isFPmem && size === 2.U,
-          Cat("hffffffff".U(32.W),old(31,0)),loadData))
+          Cat("hffffffff".U(32.W),old(31,0)),
+          Mux(isFPmem && size===1.U,Delta.box(old(15,0)),loadData)))
         retired := true.B
       }
   }
@@ -436,6 +444,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "delta10" =>
+      () => new Confluence(Summit.delta10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "horizon10" =>
       () => new Confluence(Summit.horizon10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case name @ ("rapids10" | "rapids10x4") =>
