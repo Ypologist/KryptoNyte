@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Atlas10](ATLAS.md) checks wide translation, page permissions and the
+retirement boundary of a timer interrupt.
+
 [Brook10](BROOK.md) compares stride and indexed prefetch hints. The
 [serial graph lab](workloads/gapbs/README.md) verifies two sizes and separates
 traversal clocks from whole-guest activity.
