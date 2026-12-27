@@ -112,8 +112,8 @@ inputs in the previous study. This additional run tests their interaction.
 
 ## Cached signature checks
 
-The protected RV64GC signature directory contains paired ELF and
-reference files. Under host contention a correct execution can outlast
+Set `ACT` to the protected RV64GC test directory containing paired
+`.elf` and `.signature` files. Under host contention a correct execution can outlast
 the default 90-second subprocess timeout. Run the full set with a
 larger host allowance when needed.
 
@@ -126,3 +126,39 @@ The per-test simulation cap is still 2,000,000 clocks. For longer GU100
 tests, the independent `duet.py --host-timeout` option sets the host
 wait for each child. It defaults to 21,600 seconds. It has no effect
 on the guest timer, simulated limit or reference comparison.
+
+## Measured controls
+
+Nine one-hart GU100 launches checked the complete retirement stream
+against Spike and the original CRCs. The control validation and the
+two rows with only store-name prediction use the preceding study.
+The new performance run with both policies off reproduced the earlier
+timer endpoints and all counters common to both designs. The numerator
+is fixed at 34,359,338 for performance (988c) and 34,352,963 for
+validation (844d).
+
+| Relay | Fold | Performance clocks | IPC | Validation clocks | IPC |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 7,573,826 | 4.53659 | 7,609,059 | 4.51475 |
+| 0 | 1 | 7,562,971 | 4.54310 | 7,595,716 | 4.52268 |
+| 0 | 2 | 7,465,532 | 4.60240 | 7,493,084 | 4.58462 |
+| 0 | 3 | 7,455,390 | 4.60866 | 7,482,840 | 4.59090 |
+| 2 | 0 | 7,573,255 | 4.53693 | 7,608,341 | 4.51517 |
+| 2 | 3 | 7,454,745 | 4.60906 | 7,482,633 | 4.59103 |
+
+The literal test saved 108,294 clocks on performance. Adding copies
+saved another 10,142. Adding store-name prediction to those two
+shortcuts saved a further 645. Each effect depends on the starting
+configuration. The 36,696-instruction FIR image took 17,662 clocks
+with every Fold setting. Only two of its 1,031 copy candidates
+succeeded when both shortcuts were enabled.
+
+With both switches and both memory policies enabled, eight of 144
+two-hart observations differed from the original Confluence run.
+All fell within their respective pinned herd sets. The regression
+compared 318 cached signatures across waits 0 and 5 and repeated the
+earlier directed fault, alias and shared-ownership tests. The first
+cached run hit the original host timeout after 210 passes. A new run
+checked the other 108 with the extended watchdog. No simulation cap
+or expected bytes changed. The 2,544 direct signature checks reported
+in the Relay study belong to that earlier CPU revision.
