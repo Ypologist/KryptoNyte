@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Shoal10](SHOAL.md) reserves future result slots for shared scalar arithmetic
+and checks wrong-path exception flags.
+
 [Atlas10](ATLAS.md) checks wide translation, page permissions and the
 retirement boundary of a timer interrupt.
 
