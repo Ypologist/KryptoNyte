@@ -39,6 +39,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   val depth = cfg.delivery.map(_.depth).getOrElse(4*w)
   val ib = log2Ceil(depth)
   val io = IO(new Bundle {
+    val pages = if(cfg.atlas) Some(Input(new PageViews)) else None
     val predictorBus = grove.map(new GroveControl(_,w))
     val hub = cfg.delivery.map(plan => new DeliveryPort(plan,w,grove.get))
     val fetch = new FetchBlock(scan)
@@ -116,12 +117,20 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   learned := learned | union(writes.map(_._1))
   trained := trained | union(writes.map(_._2))
   tagged := tagged | union(writes.map(_._3))
-  def fits(a: UInt) = a(63,28) === 8.U && !a(0) && a(27,0) <= ((1 << 28) - 4*scan).U
+  // Control flow, prediction and all retire PCs stay virtual. A packet
+  // cannot straddle two translations. Leave the final bytes to the hart,
+  // including a 32-bit instruction that straddles a page.
+  def physical(a: UInt) = io.pages.map(v => Mux(v.translated,v.fetch.resolve(a),a)).getOrElse(a)
+  def fits(a: UInt) = {
+    val inPage = io.pages.map(v => !v.translated || a(11,0) <= (4096-4*scan).U).getOrElse(true.B)
+    val pa = physical(a)
+    pa(63,28) === 8.U && !a(0) && pa(27,0) <= ((1 << 28)-4*scan).U && inPage
+  }
   val wants = active && !kill
   io.hub.foreach(_.request := wants && fits(pc))
   val room = wants && io.hub.map(_.credit.orR).getOrElse(count <= (depth-w).U)
   io.fetch.valid := room && fits(pc)
-  io.fetch.address := pc
+  io.fetch.address := physical(pc)
   val first = io.fetch.valid && io.fetch.ready
   val updates = collection.mutable.ArrayBuffer.empty[UInt]
   // Visible instructions before candidate i in a block cannot have taken
@@ -216,7 +225,7 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
     val guess = successor(key)
     val addr = Mux(valid(key) && guess(127,64) === pc,guess(63,0),pc+(4*scan).U)
     port.valid := room && (cfg.delivery.nonEmpty.B || count <= (depth-2*w).U) && fits(addr)
-    port.address := addr
+    port.address := physical(addr)
     val check = first && !pause && port.valid && port.ready
     when(first && !pause) {
       successor(key) := Cat(pc,following)
