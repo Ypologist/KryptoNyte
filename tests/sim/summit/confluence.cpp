@@ -191,6 +191,9 @@ int main(int argc,char** argv) try {
     Reference ref;
     unsigned harts=1,wait=0,tick=1,traplog=20;
     Word limit=10000000,progress=0,deny=~Word(0);
+#ifdef TIDE
+    Word revoke=~Word(0);
+#endif
     bool direct=std::getenv("SUMMIT_DIRECT"),recheck=std::getenv("SUMMIT_REREAD");
     const bool replayLog=std::getenv("SUMMIT_REPLAY_LOG");
     const char *signature=nullptr;
@@ -205,6 +208,9 @@ int main(int argc,char** argv) try {
         else if(key=="--traps")traplog=num();
         else if(key=="--wait")wait=num();
         else if(key=="--deny-word")deny=num();
+#ifdef TIDE
+        else if(key=="--revoke-after-read")revoke=num();
+#endif
         else if(key=="--cycles")limit=num();
         else if(key=="--progress")progress=num();
         else if(key=="--spike")ref.start(arg());
@@ -217,6 +223,10 @@ int main(int argc,char** argv) try {
     check(harts>=1 && harts<=2 && tick && wait<1024 && soc.tohost,"bare platform parameters");
     check(!ref.stream || harts==1,"use duet.py for independent references");
     check(deny==~Word(0) || (dram(deny,8) && !(deny&7)),"denied address");
+#ifdef TIDE
+    check(revoke==~Word(0) || (harts==1 && deny==~Word(0) &&
+          dram(revoke,8) && !(revoke&7)),"revocation needs one aligned word and one hart");
+#endif
     Verilated::threadContextp()->threads(1);
     VConfluence d;
     Bus serial=BUS(io_serial),fetch[]={BUS(io_fetch_0),BUS(io_fetch_1)};
@@ -414,6 +424,15 @@ int main(int argc,char** argv) try {
                         fprintf(stderr,"replay cycle=%lu slot=%u addr=%lx write=%d\n",cycle,j,b.addr,b.write);
                     else {
                         ++requests;stores+=b.write;
+#ifdef TIDE
+                        // Fault-injection mode. A first accepted speculative
+                        // load succeeds. Deny this word beginning next edge,
+                        // including any serialized retry after rollback.
+                        if(!b.write && (b.addr>>3)==(revoke>>3) && deny!=revoke) {
+                            deny=revoke;
+                            fprintf(stderr,"revoked h=%u cycle=%lu word=%lx\n",h,cycle,deny);
+                        }
+#endif
                         if(cache)cache->accept(b.addr,1u<<b.size,b.write,b.data);
                         if(b.write) {
                             check(r.valid,"store before commit");
