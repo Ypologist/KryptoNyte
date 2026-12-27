@@ -58,7 +58,7 @@ flight at a kill. Each surviving result and tag was checked.
 In the integrated arithmetic guest both configurations match 1,810
 Spike retirements. The direct runs take 930 and 929 clocks and the
 cached runs with wait five both take 5,891. The independent groups
-each have four products. Their final retirements are separated by
+each have four products. Their first retirements are separated by
 two clocks with two starts and one with four. In a dependent chain
 both designs show two clocks for MUL and MULW, three for high halves.
 The small operands in the divide chain give five clocks. Use the
