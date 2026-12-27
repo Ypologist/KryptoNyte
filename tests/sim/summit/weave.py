@@ -70,13 +70,19 @@ def body(positive, dual=False):
 def expected_log(log, enabled, require_pairs, name, harts):
     rows = re.findall(r'^weave h=(\d+) enabled=(\d+) allocated=(\d+) issued=(\d+) retired=(\d+) ',
                       log, re.M)
-    check(len(rows)==harts, f'{name}: missing per-hart weave counters')
+    check(sorted(int(row[0]) for row in rows) == list(range(harts)),
+          f'{name}: missing or duplicated per-hart weave counters')
     for hart, flag, allocated, issued, retired in rows:
         flag, allocated, issued, retired = map(int, (flag, allocated, issued, retired))
         check(flag == enabled, f'{name}: h{hart} enabled={flag}, expected {enabled}')
         if require_pairs:
-            check(min(allocated, issued, retired) > 0,
-                  f'{name}: h{hart} no fused pair {allocated}/{issued}/{retired}')
+            # There are 40 eligible patterns, or 96 for the cooperating
+            # owner. Prefix boundaries can leave some pairs separate.
+            # The positive programs never squash an issued pair. A timer
+            # or a misprediction in a different program may do so.
+            candidates = 96 if harts == 2 and hart == '0' else 40
+            check(allocated >= issued == retired and 3*candidates//4 <= retired <= candidates,
+                  f'{name}: h{hart} pair coverage {allocated}/{issued}/{retired} of {candidates}')
         else:
             check(allocated == issued == retired == 0,
                   f'{name}: h{hart} near miss fused {allocated}/{issued}/{retired}')
