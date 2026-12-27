@@ -359,6 +359,8 @@ class SummitHart(p: Summit = Summit.bringup, lanes: Int = 0, snoops: Int = 0) ex
 object GenerateSummit extends App {
   val name = args.headOption.getOrElse("hart")
   val dut: () => RawModule = name match {
+    case "shoal10" =>
+      () => new Confluence(Summit.shoal10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "atlas10" =>
       () => new Confluence(Summit.atlas10,Some(RelayPlan()),fold=true,grove=Some(GrovePlan()))
     case "brook10" =>
@@ -404,6 +406,7 @@ object GenerateSummit extends App {
     case "flight-hart" => () => new SummitHart(Summit.bringup.copy(fastFp=true,stages=Stages.flight))
     case "twin" => () => new Spatial(Summit.spatial.copy(fastFp=true,stages=Stages.flight))
     case "six" => () => new SummitSystem(Summit.six)
+    case "shoal-element" => () => new ShoalElement(12)
     case "fma" => () => new FmaPipe(9)
     case "protected" => () => new SummitHart(Summit.bringup.copy(protectedMemory=true))
     case "hart" => () => new SummitHart()

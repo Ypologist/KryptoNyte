@@ -119,7 +119,9 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   def count(s: Seq[Bool]): UInt = if(s.isEmpty) 0.U else PopCount(s)
   def one(v: Bool, idx: UInt, size: Int = n) = Mux(v,UIntToOH(idx,size),0.U(size.W))
   def plus(a: UInt,b: UInt) = Ring.add(a,b,n)
-  def name(d: Decoded) = Cat(d.floating,d.rd)
+  require(!cfg.shoal || pooled)
+  def isFp(d: Decoded) = d.arithmeticFp(cfg.shoal)
+  def name(d: Decoded) = Cat(isFp(d),d.rd)
   val head = RegInit(0.U(rb.W))
   val tail = RegInit(0.U(rb.W))
   val used = RegInit(0.U(log2Ceil(n+1).W))
@@ -133,7 +135,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val next = Mem(n,UInt(64.W))
   val flags = Mem(n,UInt(5.W))
   val bad = RegInit(0.U(n.W))
-  val classes = Reg(Vec(n,UInt(6.W)))
+  val classes = Reg(Vec(n,UInt((if(cfg.shoal) 6+Shoal.times.size else 6).W)))
   val maps = Mem(n,Vec(64,UInt(tb.W)))
   val stacks = Mem(n,new Links)
   val committed = RegInit(0.U.asTypeOf(new Links))
@@ -160,7 +162,15 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val resetWindow = start || stop
   val flush = resetWindow || ahead
   val busy = used.orR
-  def operand(a: UInt) = Mux(written(a),value(a),Mux(a(5),h.f(a(4,0)),h.x(a(4,0))))
+  private val recent = shared.flatMap(_.preview).map(_.map { r =>
+    (one(r.valid,names(r.bits.tag).dst,regs),r.bits.value)
+  })
+  private val incoming = recent.map(xs => union(xs.map(_._1)))
+  val awakeNow = incoming.map(ready | _).getOrElse(ready)
+  def operand(a: UInt) = {
+    val saved = Mux(written(a),value(a),Mux(a(5),h.f(a(4,0)),h.x(a(4,0))))
+    recent.map(xs => Mux(incoming.get(a),Mux1H(xs.map(z => z._1(a) -> z._2)),saved)).getOrElse(saved)
+  }
   def distance(i: UInt) = Ring.distance(head,i,n)
   def older(a: UInt,b: UInt) = (a < head) === (b < head) && a < b || (a >= head && b < head)
   val afterHead = ~((UIntToOH(head,n))-1.U)
@@ -277,12 +287,12 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val c = h.commit(j)
     c.valid := pop(j)
     c.rd := b.rd
-    c.fp := b.floating
+    c.fp := isFp(b)
     c.pc := b.pc
     c.insn := b.raw
     c.mode := h.mode
     c.data := Mux(name(b).orR,raw,0.U)
-    c.flags := Mux(b.floating,flags(k),0.U)
+    c.flags := Mux(isFp(b),flags(k),0.U)
     val pc = next(k)
     val train = front.train(j)
     train.valid := pop(j) && b.control && b.op =/= 111.U
@@ -315,9 +325,9 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
 
   // One pool, oldest eligible first. Stores can present address and data
   // separately. M and FP pipes are assigned by grant rank, not ROB index.
-  val aReady = bits(names.map(x => ready(x.a)))
-  val bReady = bits(names.map(x => ready(x.b)))
-  val cReady = bits(names.map(x => ready(x.c)))
+  val aReady = bits(names.map(x => awakeNow(x.a)))
+  val bReady = bits(names.map(x => awakeNow(x.b)))
+  val cReady = bits(names.map(x => awakeNow(x.c)))
   val hasA = bits(names.map(x => sq.address(sq.low(x.ticket))))
   val hasB = bits(names.map(x => sq.data(sq.low(x.ticket))))
   val normal = aReady & bReady & cReady & ~store
@@ -355,9 +365,11 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     def open(group: Seq[Bool], cap: Int) = if (j<cap) true.B else count(group.take(j)) < cap.U
     val ports = Seq((load,open(ldOps,nl)),(store,open(stOps,ns)),(branch,open(brOps,nb)),
       (complex,open(mulOps,mul)),(fp,open(fpOps,nfp)),(divide,count(divOps.take(j)) < divCount))
+    val resources = if(cfg.shoal) ports ++ Shoal.times.indices.map(i =>
+      (bits(classes.map(_(6+i))),true.B)) else ports
     val blocked = shared match {
       case None => union(ports.map { case (mask,ok) => Mux(ok,0.U(n.W),mask) })
-      case Some(ctx) => union(ports.zipWithIndex.map { case ((mask,_),i) =>
+      case Some(ctx) => union(resources.zipWithIndex.map { case ((mask,_),i) =>
         Mux(ctx.slot(j).blocked(i),mask,0.U(n.W))
       })
     }
@@ -405,7 +417,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     if(pooled) {
       val fall = X.next(op.pc,op.raw)
       val a = shared.get.slot(j)
-      a.kind := Cat(divOps(j),fpOps(j),mulOps(j),brOps(j),stOps(j),ldOps(j))
+      val kind = Cat(divOps(j),fpOps(j),mulOps(j),brOps(j),stOps(j),ldOps(j))
+      a.kind := (if(cfg.shoal) Cat(Mux(fpOps(j),Shoal.classes(op),0.U),kind) else kind)
       a.inst := op.inst
       a.a := left(j)
       a.b := right(j)
@@ -693,14 +706,17 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     stackNext = Links.step(stackNext,op,alloc(j))
     when(alloc(j)) {
       val r = names(k)
-      r.a := ratNext(Cat(op.floating,op.r1))
-      r.b := ratNext(Cat(op.floating,Mux(op.floating,op.inst(24,20),op.r2)))
+      val fop = isFp(op)
+      r.a := ratNext(Cat(fop,op.r1))
+      val second = Cat(fop,Mux(fop,op.inst(24,20),op.r2))
+      r.b := ratNext(if(cfg.shoal) Mux(op.root,0.U,second) else second)
       r.c := ratNext(Mux(op.fusion,Cat(true.B,op.inst(31,27)),0.U))
       r.dst := t
       r.old := Mux(rd.orR,ratNext(rd),t)
       r.ticket := ticket(j)
       inst(k) := op
-      classes(k) := Cat(op.complex && op.func(2),op.floating,op.complex,op.control,op.store,op.load)
+      val kind = Cat(op.complex && op.func(2),fop,op.complex,op.control,op.store,op.load)
+      classes(k) := (if(cfg.shoal) Cat(Shoal.classes(op),kind) else kind)
       when(op.control) { maps(k) := nextMap; stacks(k) := stackNext }
       assert(t.orR)
     }

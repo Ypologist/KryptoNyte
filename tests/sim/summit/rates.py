@@ -21,7 +21,7 @@ integers = {
 floating = ['fadd','fsub','fmul','fmadd','fmsub','fnmadd','fnmsub','fdiv','fsqrt']
 
 
-def body(op, products=2):
+def body(op, products=2, roots=1):
     if op in integers:
         a,b,answer = integers[op]
         slots = 8 if op == 'add' else products if op.startswith('mul') else 2
@@ -31,7 +31,7 @@ def body(op, products=2):
         chain = f'{op} s0,s0,s1'
     else:
         fn,fmt = op.split('.')
-        slots = 1 if fn in ('fdiv','fsqrt') else 6
+        slots = roots if fn in ('fdiv','fsqrt') else 6
         init = ['li s0,1',f'fcvt.{fmt}.w f0,s0',f'fcvt.{fmt}.w f1,s0',f'fcvt.{fmt}.w f2,zero']
         # Absolute value remains one. The two negated operations alternate signs.
         args = {'fadd':'f0,f2','fsub':'f0,f2','fmul':'f0,f1','fdiv':'f0,f1',
@@ -57,8 +57,8 @@ def intervals(points):
     return ' '.join(f'{n}x{k}' for k,n in sorted(Counter(b-a for a,b in zip(points,points[1:])).items()))
 
 
-def measure(op, sim, out, pooled=False):
-    source,slots,words = body(op, 4 if pooled else 2)
+def measure(op, sim, out, pooled=False, shoal=False):
+    source,slots,words = body(op, 4 if pooled else 2, 2 if shoal else 1)
     asm,elf,ref,trace,log = [out/(op+'.'+ext) for ext in ('S','elf','ref','trace','log')]
     asm.write_text(source)
     run('clang','--target=riscv64-unknown-elf','-march=rv64gc','-mabi=lp64d',
@@ -69,9 +69,17 @@ def measure(op, sim, out, pooled=False):
         if pooled:
             cmd.append('--direct')
         sp.run(cmd,stderr=f,check=True,timeout=90)
+    stats = log.read_text()
     if pooled:
-        assert 'shared mode=direct check=0' in log.read_text()
-    info = dict(re.findall(r'(\w+)=(\d+)',log.read_text()))
+        # Weave and later accounting groups have their own retired
+        # field. Never replace architectural instret with a subset.
+        total, = re.findall(r'^shared mode=direct check=0 .*$',stats,re.M)
+        matched, = re.findall(r'^matched=\d+$',stats,re.M)
+        hart, = re.findall(r'^hart=0 .*$',stats,re.M)
+        stats = matched+' '+hart+' '+total
+        assert re.search(r' retired=\d+,0 ',total)
+        assert re.search(r' traps=0,0 ',total)
+    info = dict(re.findall(r'(\w+)=(\d+)',stats))
     assert int(info['matched']) == int(info['retired']) == compare(ref,trace)
     assert info['traps']=='0' and info['exit']=='1'
     names = sp.check_output(['riscv64-unknown-elf-nm',elf],text=True)
@@ -106,11 +114,14 @@ def main():
     p.add_argument('sim',type=Path,help='single-hart six-pipe RV64GC simulator')
     p.add_argument('--pooled',action='store_true',
                    help='one active Confluence hart, direct RAM and four products per group')
+    p.add_argument('--shoal',action='store_true',
+                   help='one active Shoal hart, pooled, two shared divide/sqrt starts')
     a=p.parse_args()
+    a.pooled |= a.shoal
     a.out.mkdir(parents=True,exist_ok=True)
     rows=[]
     for op in list(integers)+[f'{fn}.{fmt}' for fmt in ['s','d'] for fn in floating]:
-        rows.append(measure(op,a.sim,a.out,a.pooled))
+        rows.append(measure(op,a.sim,a.out,a.pooled,a.shoal))
         print(op,rows[-1]['group_gaps'],rows[-1]['chain_gaps'],flush=True)
     with (a.out/'rates.csv').open('w',newline='') as f:
         writer=csv.DictWriter(f,fieldnames=rows[0],lineterminator='\n')

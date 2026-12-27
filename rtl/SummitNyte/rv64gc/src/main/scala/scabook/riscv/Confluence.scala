@@ -6,11 +6,11 @@ import chisel3.util._
 
 // Two independent speculative histories. Each can nominate work for every
 // physical slot. The winning thread is also the return route for that slot.
-class Nomination(rb: Int, weave: Boolean) extends Bundle {
+class Nomination(rb: Int, weave: Boolean, extra: Int) extends Bundle {
   val offer = Output(Bool())
   val grant = Input(Bool())
-  val blocked = Input(UInt(6.W))
-  val kind = Output(UInt(6.W)) // divide, FP, M, branch, store, load
+  val blocked = Input(UInt((6+extra).W))
+  val kind = Output(UInt((6+extra).W)) // divide, FP, M, branch, store, load
   val inst = Output(UInt(32.W))
   val pc = Output(UInt(64.W))
   val fall = Output(UInt(64.W))
@@ -33,7 +33,11 @@ class ReturnWord(rb: Int) extends Bundle {
 class ContextPort(p: Summit) extends Bundle {
   private val w = p.width.issue
   private val rb = log2Ceil(p.rob)
-  val slot = Vec(w,new Nomination(rb,p.packing.exists(_.weave)))
+  private val shoal = p.packing.exists(_.shoal)
+  val slot = Vec(w,new Nomination(rb,p.packing.exists(_.weave),if(shoal) Shoal.times.size else 0))
+  // The issue-side bypass sees only registered arithmetic results, free
+  // of any dependency on the redirect produced by this clock's winners.
+  val preview = if(shoal) Some(Input(Vec(p.pipes.floating,Valid(new ReturnWord(rb))))) else None
   val flush = Output(Bool())
   val frm = Output(UInt(3.W))
   val result = Input(Vec(p.packing.get.products+p.pipes.complex+p.pipes.floating,Valid(new ReturnWord(rb))))
@@ -69,7 +73,9 @@ class SharedExecution(p: Summit) extends Module {
   val free = VecInit(divide.map(d => !d.busy)).asUInt
   val limits = Seq(p.pipes.loads.U,p.pipes.stores.U,p.pipes.branch.U,nm.U,nf.U,PopCount(free))
   val lanes = 0 until w
-  val kind = Wire(Vec(w,UInt(6.W)))
+  val shoal = p.packing.exists(_.shoal)
+  val details = if(shoal) Shoal.times else Seq.empty[Int]
+  val kind = Wire(Vec(w,UInt((6+details.size).W)))
   val owner = Wire(Vec(w,Bool()))
   val selected = Wire(Vec(w,Bool()))
   val args = Wire(Vec(w,new Bundle {
@@ -92,13 +98,33 @@ class SharedExecution(p: Summit) extends Module {
     here.peerStore := peer.hasStore
     here.recheck := io.recheck
   }
+  // A physical pipe accepts one instruction and has one write port.
+  // due[k](d-1) means that edge now+d is reserved. Canceled cohorts
+  // age out normally. They can cost a slot, never corrupt a new owner.
+  private val due = if(shoal) Seq.fill(nf)(RegInit(0.U(Shoal.times.max.W))) else Seq.empty
+  val assigned = if(shoal) Some(Wire(Vec(w,UInt(nf.W)))) else None
+  var available = Fill(nf,1.U(1.W))
   for(j <- lanes) {
     val x = ctx(0).slot(j)
     val y = ctx(1).slot(j)
-    val blocked = VecInit(limits.indices.map { k =>
+    val basic = VecInit(limits.indices.map { k =>
       val used = if(j==0) 0.U else PopCount((0 until j).map(i => kind(i)(k)))
       used >= limits(k)
     }).asUInt
+    val blocked = if(shoal) {
+      require(nf==6)
+      // Place short operations on the first four pipes preferentially.
+      // The two high-numbered pipes can also start divide and sqrt.
+      val choices = details.map { d =>
+        available & VecInit(due.indices.map(k => (d <= 4 || k >= nf-2).B && !due(k)(d-1))).asUInt
+      }
+      val wanted = kind(j)(details.size+5,6)
+      val route = PriorityEncoderOH(Mux1H(wanted.asBools,choices))
+      assigned.get(j) := route
+      available = available & ~route
+      assert(PopCount(wanted) === kind(j)(4) && route.orR === kind(j)(4))
+      Cat(VecInit(choices.map(m => !m.orR)).asUInt,basic)
+    } else basic
     x.blocked := blocked
     y.blocked := blocked
     val first = io.prefer ^ (j%2==1).B
@@ -143,8 +169,9 @@ class SharedExecution(p: Summit) extends Module {
   // pre-redirect result even when the same slot number is reused.
   val flush = ctx.map(_.flush)
   val history = flush.map { kill =>
-    val past = RegInit(0.U(6.W))
-    past := Cat(past(4,0),kill)
+    val depth = if(shoal) Shoal.times.max-1 else 6
+    val past = RegInit(0.U(depth.W))
+    past := Cat(past(depth-2,0),kill)
     past
   }
   def deliver(port: Int, valid: Bool, tag: UInt, v: UInt, flags: UInt, latency: Int): Unit = {
@@ -201,7 +228,39 @@ class SharedExecution(p: Summit) extends Module {
     assert(!(d.busy && valid))
     deliver(nm+k,d.out.valid,dest,d.out.bits,0.U,1)
   }
-  for(k <- 0 until nf) {
+  if(shoal) for(k <- 0 until nf) {
+    val route = assigned.get.map(_(k))
+    val (valid,a) = send(route)
+    val booking = Mux1H(route,kind.map(bits => bits(details.size+5,6)))
+    val dates = Mux1H(booking.asBools,details.map(d => (BigInt(1) << (d-1)).U(Shoal.times.max.W)))
+    assert(!(due(k) & dates).orR)
+    due(k) := (due(k) | dates) >> 1
+    val unit = Module(new ShoalElement(rb+1,k >= nf-2))
+    val fp = unit.io
+    fp.valid := valid
+    fp.cancel := false.B
+    fp.a := a.a
+    fp.b := a.b
+    fp.c := a.c
+    fp.inst := a.inst
+    fp.frm := a.frm
+    fp.tag := a.tag
+    assert(PopCount(fp.result.map(_.valid)) <= 1.U)
+    val ret = Mux1H(fp.result.map(_.valid),fp.result.map(_.bits))
+    for(t <- 0 until 2) {
+      val preview = ctx(t).preview.get(k)
+      val fire = fp.result.zip(unit.delays).map { case (r,d) =>
+        r.valid && !history(t)(d-2,0).orR && r.bits.tag(rb)===t.U
+      }.reduce(_ || _)
+      preview.valid := fire
+      preview.bits.tag := ret.tag(rb-1,0)
+      preview.bits.value := ret.data
+      preview.bits.flags := ret.flags
+      val out = ctx(t).result(nm+nd+k)
+      out := preview
+      out.valid := fire && !flush(t)
+    }
+  } else for(k <- 0 until nf) {
     val (valid,a) = send(lanes.map { j =>
       val n = if(j==0) 0.U else PopCount((0 until j).map(i => kind(i)(4)))
       kind(j)(4) && n===k.U
@@ -279,7 +338,7 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val phase = RegInit(false.B)
   phase := !phase
   plan.foreach { cfg =>
-    val pool = Module(new SharedDecode(cfg,w,grove.get))
+    val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal)))
     pool.io.prefer := phase
     for(t <- harts) pool.io.port(t) <> windows(t).transport.get
     delivery.get := pool.io.stats

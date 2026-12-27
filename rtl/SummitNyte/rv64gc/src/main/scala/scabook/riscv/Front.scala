@@ -42,7 +42,10 @@ class Decoded extends Bundle {
   def func = inst(14,12)
   def fusion = X.member(op,67,71,75,79)
   def floating = fusion || (op === 83.U && inst(31,27) <= 2.U)
-  def fpLegal(frm: UInt): Bool = floating && !inst(26) &&
+  def root = op === 83.U && inst(31,27) === 11.U && !inst(24,20).orR
+  def arithmeticFp(extended: Boolean) = if(extended)
+    floating || (op === 83.U && inst(31,27) === 3.U) || root else floating
+  def fpLegal(frm: UInt, extended: Boolean = false): Bool = arithmeticFp(extended) && !inst(26) &&
     Mux(func === 7.U,frm <= 4.U,func <= 4.U)
   def supported: Bool = {
     val shift = X.member(func,1,5)
