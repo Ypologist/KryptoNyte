@@ -211,6 +211,7 @@ int main(int argc,char** argv) try {
     const bool replayLog=std::getenv("SUMMIT_REPLAY_LOG");
     const char *signature=nullptr;
     FILE* trace=nullptr;
+    FILE* grants=nullptr;
 #ifdef INLET
     FILE* vtrace=nullptr;
 #endif
@@ -240,6 +241,12 @@ int main(int argc,char** argv) try {
 #endif
         else if(key=="--cycles")limit=num();
         else if(key=="--progress")progress=num();
+        else if(key=="--grant-log") {
+            check(!grants,"second grant log");
+            grants=fopen(arg(),"wx");
+            check(grants,"new grant log");
+            fprintf(grants,"cycle,h0,h1,branches,complex,fp,readOffer,writeOffer,read,write,retired\n");
+        }
         else if(key=="--spike")ref.start(arg());
         else if(key=="--signature")signature=arg();
 #ifdef INLET
@@ -373,6 +380,7 @@ int main(int argc,char** argv) try {
     d.io_deviceWord=soc.tohost>>3;
     d.reset=1;d.clock=0;d.eval();d.clock=1;d.eval();d.reset=0;
     while(cycle<limit && !exitval && !soc.done) {
+        const Word previousRequests=requests,previousStores=stores;
 #ifdef ATLAS
         const bool measuring=user.live;
         const Word oldUser=user.count;
@@ -637,6 +645,16 @@ int main(int argc,char** argv) try {
         }
         check(ret<=W,"retirement width");
         ++occupied[ret];
+        if(grants) {
+            // Only successful packed transfers. Serial access, discarded
+            // offers, faults and SQ hits do not use a successful data port.
+            const Word writes=stores-previousStores;
+            const Word reads=requests-previousRequests-writes;
+            check(reads<=rd && writes<=wr,"transfer without a matching offer");
+            fprintf(grants,"%lu,%u,%u,%u,%u,%u,%u,%u,%lu,%lu,%u\n",cycle,
+                pop(st[0].issue),pop(st[1].issue),pop(st[0].br)+pop(st[1].br),
+                pop(st[0].mul)+pop(st[1].mul),fp,rd,wr,reads,writes,ret);
+        }
         if(slow && serial.ready && !serial.error) {
             if(cacheable)cache->accept(sa,sn,serial.write,serial.data);
             if(replayLog && !d.io_owner && !serial.write)
@@ -698,6 +716,7 @@ int main(int argc,char** argv) try {
     fprintf(stderr,"estuary mode=%d late=%lu,%lu\n",d.advanceAcc,lateAcc[0],lateAcc[1]);
 #endif
     if(trace)check(!fclose(trace),"trace close");
+    if(grants)check(!fclose(grants),"grant log close");
     if(signature)soc.signature(signature);
     if(ref.stream){fprintf(stderr,"matched=%lu\n",ref.count);fclose(ref.stream);}
     if(cache) {cache->totals.print("hierarchy");meter.report(harts);}
