@@ -44,7 +44,7 @@ class ContextPort(p: Summit) extends Bundle {
   private val shoal = p.packing.exists(_.shoal)
   private val inlet = p.packing.exists(_.inlet)
   val slot = Vec(w,new Nomination(rb,p.packing.exists(_.weave),
-    if(inlet) Inlet.times.size else if(shoal) Shoal.times.size else 0,inlet))
+    if(inlet) Delta.times(p.packing.exists(_.binary16)).size else if(shoal) Shoal.times.size else 0,inlet))
   // The issue-side bypass sees only registered arithmetic results, free
   // of any dependency on the redirect produced by this clock's winners.
   val previewCount = p.pipes.floating + p.packing.filter(_.rapids).map(_.products).getOrElse(0)
@@ -96,8 +96,9 @@ class SharedExecution(p: Summit) extends Module {
   val shoal = p.packing.exists(_.shoal)
   private val inlet = p.packing.exists(_.inlet)
   require(!inlet || shoal)
-  private val roots = if(inlet) Some(Module(new InletRoots(rb+1)).io) else None
-  val details = if(inlet) Inlet.times else if(shoal) Shoal.times else Seq.empty[Int]
+  private val binary16 = p.packing.exists(_.binary16)
+  private val roots = if(inlet) Some(Module(new InletRoots(rb+1,binary16)).io) else None
+  val details = if(inlet) Delta.times(binary16) else if(shoal) Shoal.times else Seq.empty[Int]
   val kind = Wire(Vec(w,UInt((6+details.size).W)))
   val owner = Wire(Vec(w,Bool()))
   val selected = Wire(Vec(w,Bool()))
@@ -140,15 +141,18 @@ class SharedExecution(p: Summit) extends Module {
       require(nf==6)
       // Place short operations on the first four pipes preferentially.
       // The two high-numbered pipes can also start divide and sqrt.
-      val choices = details.map { d =>
-        if(d==11 || d==14)
+      // Scalar D and packed H both take 13 clocks. Reserve by class,
+      // never by delay alone, since only the latter needs both starts.
+      val choices = details.zipWithIndex.map { case (d,index) =>
+        if(Delta.paired(index))
           Mux((available & pairMask) === pairMask && !due(nf-2)(d-1),16.U(nf.W),0.U(nf.W))
         else available & VecInit(due.indices.map(k => (d <= 4 || k >= nf-2).B && !due(k)(d-1))).asUInt
       }
       val wanted = kind(j)(details.size+5,6)
       val route = PriorityEncoderOH(Mux1H(wanted.asBools,choices))
       assigned.get(j) := route
-      val occupied = if(inlet) Mux(wanted(6,5).orR,pairMask,route) else route
+      val paired = if(inlet) details.indices.filter(Delta.paired).map(i => wanted(i)).reduce(_ || _) else false.B
+      val occupied = Mux(paired,pairMask,route)
       available = available & ~occupied
       assert(PopCount(wanted) === kind(j)(4) && route.orR === kind(j)(4))
       Cat(VecInit(choices.map(m => !m.orR)).asUInt,basic)
@@ -291,7 +295,7 @@ class SharedExecution(p: Summit) extends Module {
       q.frm := a.frm
       q.shape := ext.shape
       q.tag := a.tag
-      val short = Module(new InletShort(rb+1,p.packing.exists(_.lateAcc))).io
+      val short = Module(new InletShort(rb+1,p.packing.exists(_.lateAcc),binary16)).io
       short.addend.foreach { x =>
         val launched = ShiftRegister(valid && booking(2),2,false.B,true.B)
         val dest = ShiftRegister(a.tag,2)
@@ -308,10 +312,10 @@ class SharedExecution(p: Summit) extends Module {
       if(k<4) normal else {
         val root = roots.get
         val pair = root.in(k-4)
-        pair.valid := valid && booking(6,3).orR
+        pair.valid := valid && booking(details.size-1,3).orR
         pair.bits := q
-        val scalar = normal ++ root.scalar(k-4).toSeq.zip(Shoal.long)
-        if(k==4) scalar ++ root.vector.toSeq.zip(Inlet.times.drop(5)) else scalar
+        val scalar = normal ++ root.scalar(k-4).toSeq.zip(Delta.scalarTimes(binary16))
+        if(k==4) scalar ++ root.vector.toSeq.zip(Delta.vectorTimes(binary16)) else scalar
       }
     } else {
       val unit = Module(new ShoalElement(rb+1,k >= nf-2))
@@ -436,7 +440,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val phase = RegInit(false.B)
   phase := !phase
   plan.foreach { cfg =>
-    val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal),p.packing.exists(_.inlet)))
+    val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal),
+      p.packing.exists(_.inlet),p.packing.exists(_.binary16)))
     pool.io.prefer := phase
     for(t <- harts) pool.io.port(t) <> windows(t).transport.get
     pool.io.precise.foreach { v =>

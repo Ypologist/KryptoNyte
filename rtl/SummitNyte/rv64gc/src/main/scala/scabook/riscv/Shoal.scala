@@ -41,7 +41,7 @@ object Shoal {
 // operand pair every clock, including a change from divide to square root.
 // There is no per-input early exit, including zero, infinity and NaN.
 class FractionPipe(e: Int, s: Int, latency: Int) extends Module {
-  require((e==8 && s==24 && latency==8) || (e==11 && s==53 && latency==13))
+  require((e==5 && s==11 && latency==6) || (e==8 && s==24 && latency==8) || (e==11 && s==53 && latency==13))
   val io = IO(new Bundle {
     val a = Input(new RawFloat(e,s))
     val b = Input(new RawFloat(e,s))

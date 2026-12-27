@@ -19,13 +19,13 @@ def check(condition, detail):
         raise ValueError(detail)
 
 
-def gold(root, name, traps):
+def gold(root, name, traps, isa='rv64gcv'):
     obj, elf, log, ref = [root/f'{name}.{ext}' for ext in ('o','elf','spike','ref')]
-    run('clang','--target=riscv64-unknown-elf','-march=rv64gcv','-mabi=lp64d',
+    run('clang','--target=riscv64-unknown-elf',f'-march={isa}','-mabi=lp64d',
         '-c',FIX/(name+'.S'),'-o',obj)
     run('ld.lld','-m','elf64lriscv','-T',Path(__file__).resolve().parent/'workloads/link.ld',
         '--no-relax',obj,'-o',elf)
-    run('spike','--isa=rv64gcv','--priv=msu','-m256','--log-commits',f'--log={log}',elf)
+    run('spike',f'--isa={isa}','--priv=msu','-m256','--log-commits',f'--log={log}',elf)
     # Spike emits a *partial* memory event per interrupted vector operation.
     # It updates vstart and the prefix but does not retire the instruction.
     # Keep these records in .spike and require both matching subsequent PCs.
@@ -37,14 +37,15 @@ def gold(root, name, traps):
                 continue
             pc, word = (int(m[j],16) for j in (2,3))
             op, f, rd = word&127, word>>12&7, word>>7&31
-            load, store = op==7 and f in (6,7), op==39 and f in (6,7)
+            load, store = op==7 and f in (5,6,7), op==39 and f in (5,6,7)
             vr = re.search(r'\bv(\d+)\s+0x(\w+)',m[4])
             if vr:
                 check(len(vr[2])==32 and rd==int(vr[1]),line)
                 regs[rd] = int(vr[2],16)
             start = re.search(r'c8_vstart 0x(\w+)',m[4])
             if (load or store) and start and int(start[1],16):
-                check(int(start[1],16)==2 and m[4].count(' mem ')==2,line)
+                completed = 4 if f==5 else 2
+                check(int(start[1],16)==completed and m[4].count(' mem ')==completed,line)
                 parts.append((pc,5 if load else 7))
                 continue
             if load or (op==87 and f!=7):
@@ -83,8 +84,8 @@ def intervals(trace):
         print(precision,op,kind,len(rows), 'retire span',times[-1]-times[0]+1,'gaps',gaps)
 
 
-def test(args,name,traps):
-    elf,ref,expected,parts = gold(args.out,name,traps)
+def test(args,name,traps,isa='rv64gcv'):
+    elf,ref,expected,parts = gold(args.out,name,traps,isa)
     if args.reference_only:
         print(name, len(expected),'register events',len(parts),'partial memory attempts')
         return
@@ -121,9 +122,10 @@ def test(args,name,traps):
             check(got==want,(base,j,got,want))
         peak = max(v for v,f in grants)
         mixed = sum(v>0 and f>0 for v,f in grants)
-        if name=='inlet-rates' and mode=='direct':
+        if name in ('inlet-rates','delta-rates') and mode=='direct':
             check(peak==6 and mixed>0,(base,peak,mixed))
-            intervals(trace)
+            if name=='inlet-rates':
+                intervals(trace)
         print(base,count,'retires',len(events),'vector results, peak',peak,'mixed',mixed)
 
 
