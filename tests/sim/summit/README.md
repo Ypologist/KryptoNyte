@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Horizon10 fallback](BYPASS.md) uses live selection when the route queue is
+empty. Compare the repairs and delays with the mandatory queue.
+
 [Horizon10](HORIZON.md) compares a mandatory ahead descriptor with live block
 selection. Count repairs and empty-queue delays separately.
 
