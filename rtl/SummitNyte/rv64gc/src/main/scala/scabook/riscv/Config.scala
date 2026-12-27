@@ -31,7 +31,7 @@ object Stages {
 // Dense per-instruction window. SQ capacity is separate from the load quota.
 case class Packing(stores: Int = 16, second: Boolean = true, chain: Boolean = true,
                    shared: Boolean = false, fallThrough: Boolean = true, products: Int = 4,
-                   delivery: Option[DeliveryPlan] = None) {
+                   delivery: Option[DeliveryPlan] = None, weave: Boolean = false) {
   require(isPow2(stores) && stores >= 4)
 }
 case class Summit(width: Widths = Widths(), rob: Int = 320, prf: Int = 416, iq: Int = 128,
@@ -80,6 +80,10 @@ object Summit {
     require((w == 8 || w == 10) && n >= 2*w && n <= 256)
     terrace8.copy(width=Widths(16,w,w,w,w,w),rob=n,iq=n,prf=n+64,
       checkpoints=n,lsq=loads+stores,packing=Some(Packing(stores,delivery=Some(DeliveryPlan()))))
+  }
+  val weave10 = {
+    val base = reach(10)
+    base.copy(packing=Some(base.packing.get.copy(weave=true)))
   }
   val terrace4 = crest4.copy(lookaside=Some(Lookaside()))
   val terraceHart = bringup.copy(protectedMemory=true, lookaside=Some(Lookaside()))
