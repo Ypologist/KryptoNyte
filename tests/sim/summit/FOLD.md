@@ -109,3 +109,20 @@ done
 For the last pair of launches compare against Relay8 with policy 2.
 The source-name policy had the fewest total clocks for the two single-hart
 inputs in the previous study. This additional run tests their interaction.
+
+## Cached signature checks
+
+The protected RV64GC signature directory contains paired ELF and
+reference files. Under host contention a correct execution can outlast
+the default 90-second subprocess timeout. Run the full set with a
+larger host allowance when needed.
+
+~~~sh
+SUMMIT_FOLD=3 SUMMIT_RELAY=3 python3 -B "$v/regression.py" --pmp \
+    --jobs 2 --sim "$s" --out "$OUT/flat" --act "$ACT" --signature-timeout 900
+~~~
+
+The per-test simulation cap is still 2,000,000 clocks. For longer GU100
+tests, the independent `duet.py --host-timeout` option sets the host
+wait for each child. It defaults to 21,600 seconds. It has no effect
+on the guest timer, simulated limit or reference comparison.
