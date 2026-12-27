@@ -376,6 +376,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val w = p.width.dispatch
   val harts = 0 until 2
   val advanceAcc = if(p.packing.exists(_.lateAcc)) Some(IO(Input(Bool()))) else None
+  val limits = if(p.packing.exists(_.basin)) Some(IO(Input(new BasinCounts))) else None
+  val usage = limits.map(_ => IO(Output(Vec(2,new BasinCounts))))
   val fastAcc = advanceAcc.map(_ => IO(Output(Vec(2,UInt(w.W)))))
   val packedReadback = if(p.packing.exists(_.inlet)) Some(IO(Output(Vec(2,Vec(w,UInt(128.W)))))) else None
   val packedIssue = if(p.packing.exists(_.inlet)) Some(IO(Output(Vec(2,UInt(w.W))))) else None
@@ -492,6 +494,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
     windows(t).disambiguation.foreach(e => disambiguation.get(t) := e)
     windows(t).combine.foreach(_ := combine.get)
     windows(t).compound.foreach(e => compound.get(t) := e)
+    windows(t).capacity.foreach(_ := limits.get)
+    windows(t).usage.foreach(c => usage.get(t) := c)
     windows(t).direction.foreach(_ := direction.get)
     windows(t).observed.foreach(e => observed.get(t) := e)
     e.h <> ctrl.window.get
