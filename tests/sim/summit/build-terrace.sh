@@ -12,9 +12,10 @@ case "$core" in
  terrace-hart|terrace48-hart) top=SummitHart ;;
  confluence) top=Confluence; driver=confluence.cpp; [[ "$bank" = terrace ]] || exit 2 ;;
  relay) top=Confluence; driver=confluence.cpp; flags+=" -DRELAY"; [[ "$bank" = terrace ]] || exit 2 ;;
- atlas10|brook10|shoal10|inlet10|estuary10|basin10|rapids10|rapids10x4|horizon10|delta10|cove10|cove10x6|harbor10|fjord10)
-   [[ "$core" != fjord10 ]] || flags+=" -DFJORD"
-   if [[ "$core" = harbor10 || "$core" = fjord10 ]];then flags+=" -DINLET -DESTUARY -DBASIN -DRAPIDS=2 -DHORIZON"
+ atlas10|brook10|shoal10|inlet10|estuary10|basin10|rapids10|rapids10x4|horizon10|delta10|cove10|cove10x6|harbor10|fjord10|cairn10)
+   [[ "$core" != fjord10 && "$core" != cairn10 ]] || flags+=" -DFJORD"
+   [[ "$core" != cairn10 ]] || flags+=" -DCAIRN"
+   if [[ "$core" = harbor10 || "$core" = fjord10 || "$core" = cairn10 ]];then flags+=" -DINLET -DESTUARY -DBASIN -DRAPIDS=2 -DHORIZON"
    elif [[ "$core" = horizon10 || "$core" = delta10 || "$core" = cove10 || "$core" = cove10x6 ]];then flags+=" -DINLET -DESTUARY -DBASIN -DRAPIDS=4 -DHORIZON"
    elif [[ "$core" = rapids10 ]];then flags+=" -DINLET -DESTUARY -DBASIN -DRAPIDS=2"
    elif [[ "$core" = rapids10x4 ]];then flags+=" -DINLET -DESTUARY -DBASIN -DRAPIDS=4"
@@ -30,7 +31,7 @@ case "$core" in
  *) exit 2 ;;
 esac
 case "$bank" in
- terrace-metered) [[ "$core" = brook10 || "$core" = atlas10 || "$core" = shoal10 || "$core" = inlet10 || "$core" = estuary10 || "$core" = basin10 || "$core" = rapids10 || "$core" = rapids10x4 || "$core" = horizon10 || "$core" = delta10 || "$core" = cove10 || "$core" = cove10x6 || "$core" = harbor10 || "$core" = fjord10 ]] || exit 2;flags+=" -DTERRACE_CORES=1" ;;
+ terrace-metered) [[ "$core" = brook10 || "$core" = atlas10 || "$core" = shoal10 || "$core" = inlet10 || "$core" = estuary10 || "$core" = basin10 || "$core" = rapids10 || "$core" = rapids10x4 || "$core" = horizon10 || "$core" = delta10 || "$core" = cove10 || "$core" = cove10x6 || "$core" = harbor10 || "$core" = fjord10 || "$core" = cairn10 ]] || exit 2;flags+=" -DTERRACE_CORES=1" ;;
  terrace|terrace-small|terrace-narrow|terrace-three) flags+=" -DTERRACE_CORES=1" ;;
  terrace-pair) flags+=" -DTERRACE_CORES=2" ;;
  terrace-half) flags+=" -DTERRACE_CORES=1 -DTERRACE_BANKS=4 -DTERRACE_LINE=32 -DTERRACE_MAXREAD=1" ;;

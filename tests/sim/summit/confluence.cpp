@@ -314,6 +314,12 @@ int main(int argc,char** argv) try {
     const char *grove=std::getenv("SUMMIT_GROVE");
     check(!grove || (grove[0]>='0' && grove[0]<='2' && !grove[1]),"SUMMIT_GROVE must be 0..2");
     d.direction=grove?grove[0]-'0':0;
+#ifdef CAIRN
+    struct Training {
+        Word edges=0, multi=0, missEdges=0, firstWrong=0, selectedWrong=0, changed=0;
+    } training[2];
+    d.preferError=Terrace::setting("SUMMIT_PREFER_ERROR",0,0,1);
+#endif
 #endif
 #ifdef WEAVE
     Combined pairs[2];
@@ -636,6 +642,25 @@ int main(int argc,char** argv) try {
 #undef BASIN_EDGE
             }
 #endif
+#ifdef CAIRN
+            // Independently check the one-hot writer on every retirement
+            // edge, including the all-empty and control modes.
+            {
+                const unsigned retired=h?d.observed_1_branches:d.observed_0_branches;
+                const unsigned miss=h?d.observed_1_wrong:d.observed_0_wrong;
+                const unsigned writer=h?d.trainingSlot_1:d.trainingSlot_0;
+                const unsigned eligible=(d.preferError && d.direction && miss)?miss:retired;
+                const unsigned first=retired & -retired;
+                check(!(miss & ~retired) && writer==(eligible & -eligible),"tagged training owner");
+                auto& stats=training[h];
+                stats.edges+=bool(retired);
+                stats.multi+=pop(retired)>1;
+                stats.missEdges+=bool(miss);
+                stats.firstWrong+=bool(miss & first);
+                stats.selectedWrong+=bool(miss & writer);
+                stats.changed+=writer!=first;
+            }
+#endif
             for(unsigned slice=0;slice<=unsigned(timed);slice++) {
                 auto& stats=dirs[h][slice];
                 unsigned mask=slice?selected:(1u<<W)-1;
@@ -805,6 +830,15 @@ int main(int argc,char** argv) try {
         const auto& f=fjord[h];
         fprintf(stderr,"fjord h=%u loads=%lu stores=%lu forwarded=%lu replay=%lu\n",
                 h,f.loads,f.stores,f.forwarded,f.replay);
+    }
+#endif
+#ifdef CAIRN
+    for(unsigned h=0;h<harts;h++) {
+        const auto& t=training[h];
+        check(t.changed<=t.multi && t.selectedWrong==t.firstWrong+t.changed,"training changes");
+        fprintf(stderr,"cairn h=%u prefer=%u edges=%lu multi=%lu missEdges=%lu firstWrong=%lu "
+                "selectedWrong=%lu changed=%lu\n",h,unsigned(d.preferError),t.edges,t.multi,
+                t.missEdges,t.firstWrong,t.selectedWrong,t.changed);
     }
 #endif
     d.final();return (linuxBoot?soc.done:exitval==1)?0:1;
