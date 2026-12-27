@@ -321,14 +321,16 @@ int main(int argc,char** argv) try {
     Word lateAcc[2]={};
 #endif
 #ifdef HORIZON
-    const unsigned stream=Terrace::setting("SUMMIT_AHEAD",0,0,1);
-    d.horizons_0_enable=stream;
-    d.horizons_1_enable=stream;
+    const unsigned stream=Terrace::setting("SUMMIT_AHEAD",0,0,2);
+    d.horizons_0_enable=d.horizons_1_enable=(stream!=0);
+    d.horizons_0_bypass=d.horizons_1_bypass=(stream==2);
     struct Look {
         Word enqueued=0, accepted=0, hits=0, repaired=0, clears=0;
-        Word bubbles=0, full=0, peak=0, live=0, dropped=0;
+        Word bubbles=0, full=0, peak=0, live=0, dropped=0, fallback=0;
         void observe(bool push,bool pop,bool hit,bool repair,bool restart,
-                     bool empty,bool limit,unsigned before,unsigned removed) {
+                     bool empty,bool limit,unsigned before,unsigned removed,bool demand) {
+            check(!demand || (!before && !pop && !push),"fallback used with queued hint");
+            fallback+=demand;
             check(before==live && pop+removed<=before,"descriptor conservation");
             check((!repair && !hit) || pop,"unconsumed prediction");
             live=before+push-pop-removed;
@@ -574,7 +576,7 @@ int main(int argc,char** argv) try {
 #define HFIELD(i,k) d.horizons_##i##_events_##k
 #define HSAMPLE(i) ahead[i].observe(HFIELD(i,ahead),HFIELD(i,accept),HFIELD(i,hit), \
               HFIELD(i,repair),HFIELD(i,restart),HFIELD(i,bubble),HFIELD(i,full), \
-              HFIELD(i,saved),HFIELD(i,dropped))
+              HFIELD(i,saved),HFIELD(i,dropped),HFIELD(i,fallback))
             if(h==0)HSAMPLE(0);
             else HSAMPLE(1);
 #undef HSAMPLE
@@ -741,9 +743,9 @@ int main(int argc,char** argv) try {
     for(unsigned h=0;h<harts;h++) {
         const auto& p=ahead[h];
         fprintf(stderr,"ahead h=%u mode=%u enqueued=%lu accepted=%lu hits=%lu repaired=%lu "
-                "clears=%lu bubbles=%lu full=%lu peak=%lu live=%lu dropped=%lu\n",
+                "clears=%lu bubbles=%lu full=%lu peak=%lu live=%lu dropped=%lu fallback=%lu\n",
                 h,stream,p.enqueued,p.accepted,p.hits,p.repaired,p.clears,
-                p.bubbles,p.full,p.peak,p.live,p.dropped);
+                p.bubbles,p.full,p.peak,p.live,p.dropped,p.fallback);
     }
 #endif
     d.final();return (linuxBoot?soc.done:exitval==1)?0:1;
