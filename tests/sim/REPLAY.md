@@ -113,3 +113,74 @@ binaries. The quarterly OpenROAD revision identifies its exact OpenSTA
 submodule for the standalone clocked timing check. Mapping and standalone
 STA do not require a placed design. Keep any subsequent placement,
 routing and parasitic extraction results separate.
+
+## Check the original one-thread cache controls
+
+The archived Spatial driver stops as soon as the host word reaches
+backing memory. In the architectural tests the exit code repeats a
+store, a backward jump and an AUIPC while that word is in flight.
+The original driver rejects the repeated register write. A second
+problem can survive a correct exit-loop check. The host bank may
+drain ahead of a different bank that holds a retired signature store.
+
+Use [replay_spatial.py](replay_spatial.py) only on the two pinned
+one-thread, eight-bank exports. Build the unmodified simulator first.
+
+| Revision | Preset |
+|---|---|
+| `fccd777af02b52c540caac32c057196ec56997b3` | `hierarchy` |
+| `c6e588b799e3e8bd6ed3a1efadb1f8d1115a52a2` | `read-pair` |
+
+~~~sh
+# Run from the tooling checkout. Set ROOT, ACT, OUT and PRESET first.
+(cd "$ROOT" && bash tests/sim/summit/build-spatial.sh "$PRESET")
+python3 -B tests/sim/replay_spatial.py "$ROOT" "$ACT" "$OUT" --jobs 2
+(cd tests/sim && python3 -B -m unittest test_replay_spatial)
+~~~
+
+Use the current export, Verilator 5.032, GCC, GNU Bash, a fresh POSIX
+output directory and the same HardFloat and RISC-V tools as the
+original gate. Set `VERILATOR_ROOT` if its headers are outside
+`/usr/share/verilator/include`. The reference directory contains
+the pinned ACT3 ELF, signature and compressed Spike event trace
+for each test. The checker verifies the corpus, excludes twelve Zcb
+cases and locks all 159 per-image exit records.
+
+The separate observer links to the existing Verilated object archive.
+At retirement it checks every event from the first mailbox store
+against that image's exit loop. Each bank holds one posted write.
+The observer matches its address and data at the backing handshake.
+If earlier data writes remain, normal clocks continue until they drain.
+The observer cannot supply a store, alter ready or change a register.
+A timeout, unexpected side effect or mismatched signature fails the gate.
+Inspect `change.diff`, `objects.json` and `signatures/gate.tsv` in the
+output directory. The signature log gives extra clocks after visibility.
+
+These are signature checks at two waits with an additional check of
+the exit sequence. Use the original executable for benchmark timing
+and full program comparisons. Keep the extra drain count separate
+from the measured benchmark interval.
+
+### Which test set?
+
+Use the first SummitNyte ACT3 subset from
+[riscv-arch-test at 9bceaf5](https://github.com/riscv/riscv-arch-test/tree/9bceaf5c02fa1131625bc6228b834e9e884c5801).
+The [discovery script](summit/act3-list.sh) supplies the per-test ISA
+and macros. The original subset selected the direct `rv64i_m/<extension>/src/*.S`
+children for I, M, A, C, F and D. It contains 171 ELF and signature pairs
+before filtering. Each basename starts with its extension and an underscore.
+For example, one set of inputs is `A_amoadd.d-01.elf`,
+`A_amoadd.d-01.signature` and `A_amoadd.d-01.trace.gz`.
+
+The reference used Spike with the individual test ISA, `-m256 --priv=msu`,
+commit logging and `+signature-granularity=8`. Keep the complete compressed
+log through the exit loop. The larger [protected-core sweep](summit/README.md)
+retains only log headers and cannot supply this input.
+
+The exact comparison expects the original archive. It takes the SHA-256
+of GNU `sha256sum` lines in bytewise basename order, first the ELF files,
+then the signatures. The expected digest is
+`4ca56c33108526ecd4e326e7d7b0cafb2a0ec21b6ef134ebc363184d6a9c2b4a`.
+Recompiling with a different path recorded in debug information can
+change the ELF digest. Keep such a run separate. The test programs,
+binaries, Spike logs and build products stay outside this repository.
