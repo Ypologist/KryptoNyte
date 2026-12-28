@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Cairn10](CAIRN.md) lets the earliest retiring direction error use the tagged
+training port. Check how the new policy changes later prediction and grouping.
+
 [Fjord10](FJORD.md) routes scalar floating-point loads and stores through the
 shared window. Compare simultaneous transfers with repeated offers.
 
