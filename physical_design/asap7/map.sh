@@ -12,6 +12,17 @@ out=$ASAP7_OUT/$1
   exit 2
 }
 mkdir -p "$out"
+# Optional crossed experiment. Keep the ABC program constant as Yosys
+# changes. With no override, retain the original bundled-ABC command.
+abc_args=""
+if [[ -n ${ASAP7_ABC:-} ]]; then
+  [[ $ASAP7_ABC =~ ^/[a-zA-Z0-9_./+-]+$ && -f $ASAP7_ABC && -x $ASAP7_ABC ]] || {
+    echo "Use an absolute executable path without spaces for ASAP7_ABC" >&2
+    exit 2
+  }
+  abc_args=" -exe $ASAP7_ABC"
+  sha256sum "$ASAP7_ABC" > "$out/abc.sha256"
+fi
 cd "$3"
 sha256sum *.sv > "$out/rtl.sha256"
 printf '%s\n' "$2" > "$out/top"
@@ -21,7 +32,7 @@ yosys -p "
   synth -top $2 -flatten -noabc
   dfflibmap -liberty \"$ASAP7_LIB\"
   tee -q -o $out/dff.il dump t:DFF* t:\$_NOT_
-  abc -script \"$here/core.abc\" -liberty \"$ASAP7_LIB\" -constr \"$here/load.constr\" -D 1000
+  abc$abc_args -script \"$here/core.abc\" -liberty \"$ASAP7_LIB\" -constr \"$here/load.constr\" -D 1000
   clean
   stat -liberty \"$ASAP7_LIB\"
   write_verilog -simple-lhs -noattr -noexpr -nodec \"$out/netlist.v\"
