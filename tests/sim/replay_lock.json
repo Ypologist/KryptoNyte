@@ -1,0 +1,82 @@
+{
+  "format": 1,
+  "platform": "linux-x86_64",
+  "releases": {
+    "OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz": {
+      "release": "jdk-25.0.5.1+2",
+      "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz",
+      "sha256": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+    },
+    "sbt-1.13.2.tgz": {
+      "release": "v1.13.2",
+      "url": "https://github.com/sbt/sbt/releases/download/v1.13.2/sbt-1.13.2.tgz",
+      "sha256": "074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025"
+    },
+    "sbt-2.1.4.tgz": {
+      "release": "v2.1.4",
+      "url": "https://github.com/sbt/sbt/releases/download/v2.1.4/sbt-2.1.4.tgz",
+      "sha256": "1b767fcb1627d05eb1ede04f2287b182ba053d17f1b4f768e14c8cc0e2d85405"
+    },
+    "firrtl-bin-linux-x64.tar.gz": {
+      "release": "firtool-1.162.0",
+      "url": "https://github.com/llvm/circt/releases/download/firtool-1.162.0/firrtl-bin-linux-x64.tar.gz",
+      "sha256": "e173d91b8a085246f2a900b0e92b4a1fbc279a000d9da1e817b5529fdafc3a6a"
+    },
+    "yosys.tar.gz": {
+      "release": "v0.72",
+      "url": "https://github.com/YosysHQ/yosys/releases/download/v0.72/yosys.tar.gz",
+      "sha256": "cd12688be4b32e19eb81f0c25d13e2b9a45bac29476da4f568f97cd2e68b8c9c"
+    }
+  },
+  "maven_sha256": {
+    "org/chipsalliance/chisel_2.13/7.17.0/chisel_2.13-7.17.0.jar": "581136af78813d8be28607499d5e52e197b288d26a911c38e62a627640035d02",
+    "org/chipsalliance/chisel-plugin_2.13.18/7.17.0/chisel-plugin_2.13.18-7.17.0.jar": "5ae8554aa66c14954ae846b11ff72c8457d929dd35d27ee8441488eb7c56839a",
+    "org/scala-lang/scala-compiler/2.13.18/scala-compiler-2.13.18.jar": "2f15891fcae7aad30a3892194fb2abb6224cf7ce5d2bd90fba7f1c48682fca21",
+    "org/scala-lang/scala-library/2.13.18/scala-library-2.13.18.jar": "4e85d96ff7bc7dc627985523c3541b9917aaa08e956391380c42db21a2c4e5a0",
+    "org/scala-lang/scala-reflect/2.13.18/scala-reflect-2.13.18.jar": "6935ff1982b2ac93d695f15aa66921be2f602921277afe002f018fd8c7d6e29b"
+  },
+  "frontend": {
+    "chisel": "723278f531b21ba6256e9b2c769f7bda2934b6c9",
+    "firtool": "firtool-1.162.0",
+    "scala": "2.13.18",
+    "sbt": {
+      "bridge": "1.13.2",
+      "current": "2.1.4"
+    },
+    "hardfloat": "269c45fb57d39e6f9ffa9470b649a4cab978736e"
+  },
+  "mapper": {
+    "original": {
+      "yosys": "fee39a3284c90249e1d9684cf6944ffbbcbb8f90",
+      "abc_executable_sha256": "21869d0f63b6a2962ad7e54044e7a694f6cc392db6443ad7bf70cdb8ad6ca16a"
+    },
+    "intermediate": {
+      "yosys": "8eb3133076d8adaa89bd0000e80286b822842667",
+      "abc": "1e85fff18db313b29584dc1ff7c2074d2275a381"
+    },
+    "current": {
+      "yosys": "fef57373cb4dd79fa27f5f4d1e8e0fcbf8502026",
+      "abc": "14559fdaa7edb46a0a5f9fd9f08ecf560e6145c1"
+    }
+  },
+  "timing": {
+    "openroad_tag": "26Q4",
+    "openroad": "c4d317e4fa2398b9880920a1411c20258a2175a9",
+    "opensta": "e983e15b2cb346badf8f23725fd3914d25312c44",
+    "opensta_original": "76c4d6df3537ccce331b5caa812196c3330ba7c4",
+    "asap7sc7p5t_28": "f970bd3c3292b79ae4d022a3ec80533534614066",
+    "orfs_lef": "df44b09f7fa26c05714b9670d860253315c9145d",
+    "corner": "RVT TT 0.70 V 25 C",
+    "view": "core",
+    "sha256": {
+      "core.abc": "ced2403a3197ac7d4776f5f72af424c5dd461880d3d55d19c2a333e83b5c5e35",
+      "core.sdc": "b2d293ce1f9c63b60ed7755a1d801ca62afac99a8408a048b3b58cca7e3184f9",
+      "load.constr": "63731f73cc4e9e19d8b3a5a406b3ccbb36ae35187abcf079d83bedf1f465c5ce",
+      "mapped.tcl": "d338c4c555a4e069e547a80a7160d9151c1b94ff02a28f74426ae9cb1abca2cd"
+    }
+  },
+  "reference": {
+    "verilator": "5.032",
+    "spike": "1.1.1-dev"
+  }
+}
