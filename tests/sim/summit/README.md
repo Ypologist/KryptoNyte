@@ -1,5 +1,8 @@
 # SummitNyte RV64GC verification
 
+[Fjord10](FJORD.md) routes scalar floating-point loads and stores through the
+shared window. Compare simultaneous transfers with repeated offers.
+
 [Harbor10](HARBOR.md) shares two complex integer starts. Compare product
 rates, class budgets and completed transfers on the same machine.
 

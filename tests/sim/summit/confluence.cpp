@@ -337,6 +337,11 @@ int main(int argc,char** argv) try {
     d.advanceAcc=Terrace::setting("SUMMIT_LATE",0,0,1);
     Word lateAcc[2]={};
 #endif
+#ifdef FJORD
+    struct FpTransfers {
+        Word loads=0,stores=0,forwarded=0,replay=0;
+    } fjord[2];
+#endif
 #ifdef HORIZON
     const unsigned stream=Terrace::setting("SUMMIT_AHEAD",0,0,2);
     d.horizons_0_enable=d.horizons_1_enable=(stream!=0);
@@ -597,6 +602,15 @@ int main(int argc,char** argv) try {
             if(h==0) { PAIR_EDGE(0); }
             else { PAIR_EDGE(1); }
 #endif
+#ifdef FJORD
+#define FP_MEMORY(i) do { \
+    fjord[i].loads+=d.fjord_##i##_loads; fjord[i].stores+=d.fjord_##i##_stores; \
+    fjord[i].forwarded+=d.fjord_##i##_forwarded; fjord[i].replay+=d.fjord_##i##_replay; \
+} while(0)
+            if(h==0)FP_MEMORY(0);
+            else FP_MEMORY(1);
+#undef FP_MEMORY
+#endif
 #ifdef HORIZON
             // Descriptor ownership spans the reset-to-exit job, including
             // fetch before the first timed marker and past the last one.
@@ -784,6 +798,13 @@ int main(int argc,char** argv) try {
                 "clears=%lu bubbles=%lu full=%lu peak=%lu live=%lu dropped=%lu fallback=%lu\n",
                 h,stream,p.enqueued,p.accepted,p.hits,p.repaired,p.clears,
                 p.bubbles,p.full,p.peak,p.live,p.dropped,p.fallback);
+    }
+#endif
+#ifdef FJORD
+    for(unsigned h=0;h<harts;h++) {
+        const auto& f=fjord[h];
+        fprintf(stderr,"fjord h=%u loads=%lu stores=%lu forwarded=%lu replay=%lu\n",
+                h,f.loads,f.stores,f.forwarded,f.replay);
     }
 #endif
     d.final();return (linuxBoot?soc.done:exitval==1)?0:1;

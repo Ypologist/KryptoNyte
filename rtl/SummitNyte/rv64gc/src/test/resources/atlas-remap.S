@@ -32,13 +32,22 @@ _start:
     or t0,t0,t1
     csrw satp,t0
     sfence.vma
+#ifdef FJORD_TRANSFER
+    li t0,0x6800
+    csrw mstatus,t0
+#else
     li t0,0x800
     csrw mstatus,t0
+#endif
     la t0,start_s
     csrw mepc,t0
     mret
 
 start_s:
+#ifdef FJORD_TRANSFER
+    # An identity-mapped spill lets the integer checker inspect all bits.
+    la s4,spill
+#endif
     li s0,0x40000000
     li s1,19
     jal warm
@@ -53,7 +62,13 @@ start_s:
     li t3,32
     li t4,0
 read_only:
+#ifdef FJORD_TRANSFER
+    fld f0,0(s0)
+    fsd f0,0(s4)
+    ld t2,0(s4)
+#else
     ld t2,0(s0)
+#endif
     add t4,t4,t2
     addi t3,t3,-1
     bnez t3,read_only
@@ -63,15 +78,26 @@ read_only:
     li t0,57
     sd t0,0(s3)
 fail_store:
+#ifdef FJORD_TRANSFER
+    fsd f0,8(s0)
+    fsd f0,8(s3)
+#else
     sd zero,8(s0)
     sd t0,8(s3)
+#endif
     j fail
 
 warm:
     li t3,64
     li t4,0
 again:
+#ifdef FJORD_TRANSFER
+    fld f0,0(s0)
+    fsd f0,0(s4)
+    ld t2,0(s4)
+#else
     ld t2,0(s0)
+#endif
     bne t2,s1,fail
     add t4,t4,t2
     sd t4,8(s0)
@@ -128,3 +154,7 @@ old: .dword 19,0
 newpage: .dword 41,0
 .balign 4096
 markers: .dword 0,0
+#ifdef FJORD_TRANSFER
+.balign 4096
+spill: .dword 0
+#endif

@@ -400,6 +400,8 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val plan = p.packing.flatMap(_.delivery)
   val scan = plan.map(_.scan).getOrElse(p.width.dispatch)
   val delivery = plan.map(_ => IO(Output(new DecodeCounters)))
+  val fpTransfers = p.packing.exists(_.fpTransfers)
+  val fjord = if(fpTransfers) Some(IO(Output(Vec(2,new FjordCount(p.width.dispatch))))) else None
   val horizons = p.packing.flatMap(_.horizon).map(_ => IO(Vec(2,new HorizonPort)))
   val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
   val removed = if(fold) Some(IO(Output(Vec(2,new FoldStats)))) else None
@@ -441,13 +443,14 @@ class Confluence(p: Summit, relay: Option[RelayPlan] = None, fold: Boolean = fal
   val windows = harts.map(t => withReset(reset.asBool || !io.enable(t)) {
     Module(new PackedWindow(p,measured=true,pooled=true,relay=relay,fold=fold,grove=grove))
   })
+  fjord.foreach(v => for(t <- harts) v(t) := windows(t).fjord.get)
   horizons.foreach(v => for(t <- harts) v(t) <> windows(t).horizon.get)
   val x = Module(new SharedExecution(p)).io
   val phase = RegInit(false.B)
   phase := !phase
   plan.foreach { cfg =>
     val pool = Module(new SharedDecode(cfg,w,grove.get,p.packing.exists(_.shoal),
-      p.packing.exists(_.inlet),p.packing.exists(_.binary16),Cove.enabled(p)))
+      p.packing.exists(_.inlet),p.packing.exists(_.binary16),Cove.enabled(p),fpTransfers))
     pool.io.prefer := phase
     for(t <- harts) pool.io.port(t) <> windows(t).transport.get
     pool.io.precise.foreach { v =>

@@ -130,7 +130,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   def isFp(d: Decoded) = d.arithmeticFp(cfg.shoal)
   def round(d: Decoded) = (cfg.rounds>0).B && Cove.encoded(d.inst)
   def isV(d: Decoded) = if(cfg.inlet) Inlet.arithmetic(d.inst) || round(d) else false.B
-  def name(d: Decoded) = if(cfg.inlet) Cat(isV(d),isFp(d),d.rd) else Cat(isFp(d),d.rd)
+  def fpWriter(d: Decoded) = isFp(d) || d.fpLoad
+  def name(d: Decoded) = if(cfg.inlet) Cat(isV(d),fpWriter(d),d.rd) else Cat(isFp(d),d.rd)
   def fpClass(d: Decoded) = if(cfg.rounds>0)
     Mux(round(d),512.U(10.W),Delta.classes(d,h.vectors.get.config))
     else if(cfg.binary16) Delta.classes(d,h.vectors.get.config)
@@ -143,7 +144,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   val done = RegInit(0.U(n.W))
   val waiting = RegInit(0.U(n.W)) // M/F grants awaiting writeback
   val names = Reg(Vec(n,new Names(tb,qb)))
-  val inst = Mem(n,new Decoded)
+  val inst = Mem(n,new Decoded(cfg.fpTransfers))
   val snapshots = grove.map(c => Mem(n,new GrovePath(c)))
   val resolved = grove.map(_ => Mem(n,Bool()))
   val next = Mem(n,UInt(64.W))
@@ -206,6 +207,10 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
   def extend(raw: UInt, f: UInt): UInt = MuxLookup(f,raw)(Seq(
     0.U -> X.sx(raw(7,0)), 1.U -> X.sx(raw(15,0)), 2.U -> X.word(raw),
     4.U -> raw(7,0), 5.U -> raw(15,0), 6.U -> raw(31,0)))
+  // The speculative result, a retiring reread, and any tentative value
+  // from the older store's physical name must agree on the result format.
+  def loaded(raw: UInt,d: Decoded): UInt =
+    if(cfg.fpTransfers) Mux(d.fpLoad,Fjord.box(raw,d.func),extend(raw,d.func)) else extend(raw,d.func)
   val live = bits(slots.map(i => distance(i.U(rb.W)) < used))
   val load = bits(classes.map(_(0)))
   val store = bits(classes.map(_(1)))
@@ -276,8 +281,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val access = bind(j) && port.ready
     val failed = !safe || (access && port.error)
     val raw = value(before(j).dst)
-    val mismatch = if(pooled) b.load && Mux(ordered,access && extend(port.read,b.func) =/= raw,stale(k))
-      else ordered && b.load && access && extend(port.read,b.func) =/= raw
+    val mismatch = if(pooled) b.load && Mux(ordered,access && loaded(port.read,b) =/= raw,stale(k))
+      else ordered && b.load && access && loaded(port.read,b) =/= raw
     val rejectedGuess = prediction.map { p =>
       p.witness(j) := latest.get
       p.verify(j,k,b,savedAddress(k),raw)
@@ -285,7 +290,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     // An older store cannot bind on the edge of this read. The global
     // ordered control also rechecks every load. Preserve peer snoops.
     val readChanged = tide.map { x =>
-      x.mismatch(j) := b.load && x.owed(k) && access && !failed && extend(port.read,b.func) =/= raw
+      x.mismatch(j) := b.load && x.owed(k) && access && !failed && loaded(port.read,b) =/= raw
       when(pop(j) && b.load && x.owed(k)) {
         assert(access && !x.mismatch(j) && !any(popStores.take(j)))
       }
@@ -309,7 +314,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     c.valid := pop(j)
     c.rd := Mux(isV(b),0.U,b.rd)
     h.vectors.foreach(_.data(j) := Cat(upper.get(before(j).dst),raw))
-    c.fp := isFp(b)
+    c.fp := fpWriter(b)
     c.pc := b.pc
     c.insn := b.raw
     c.mode := h.mode
@@ -547,17 +552,17 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     hint.get := predictor.hint
     for(j <- lanes) {
       val learn = predictor.retire(j)
-      learn.valid := popLoads(j) && d(j).rd.orR
+      learn.valid := popLoads(j) && d(j).loadResult
       learn.bits.pc := d(j).pc
       learn.bits.address := savedAddress(at(j))
       learn.bits.size := d(j).func(1,0)
       learn.bits.value := value(before(j).dst)
       val returning = predictor.response(j)
-      returning.valid := keep(j) && transfer(j) && !error(j) && req(j).rd.orR
+      returning.valid := keep(j) && transfer(j) && !error(j) && req(j).loadResult
       returning.bits.pc := req(j).pc
       returning.bits.address := addr(j)
       returning.bits.size := req(j).func(1,0)
-      returning.bits.value := extend(raw(j),req(j).func)
+      returning.bits.value := loaded(raw(j),req(j))
     }
   }
   val usedPorts = union(probe)
@@ -609,7 +614,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val simple = !mulOps(j) && !fpOps(j)
     complete(j) := keep(j) && simple && (error(j) ||
       Mux(stOps(j),storeDone,!ldOps(j) || transfer(j)))
-    val v = Mux(ldOps(j),extend(raw(j),req(j).func),result(j))
+    val v = Mux(ldOps(j),loaded(raw(j),req(j)),result(j))
     record(complete(j),k,src(j).dst,v)
     pairs.foreach { x =>
       val peer = plus(k,1.U)
@@ -626,6 +631,22 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     }
     when(keep(j) && simple) {
       assert(shared.map(_.slot(j).legal).getOrElse(alu(j).legal) || stOps(j) || ldOps(j))
+    }
+  }
+
+  val fjord = if(cfg.fpTransfers) Some(IO(Output(new FjordCount(w)))) else None
+  fjord.foreach { e =>
+    // Retirements are architectural. Forwarding and replay are observations
+    // at different boundaries and can include a subsequently flushed load.
+    e.loads := count(lanes.map(j => popLoads(j) && d(j).fpLoad))
+    e.stores := count(lanes.map(j => popStores(j) && d(j).fpStore))
+    e.forwarded := count(lanes.map(j => keep(j) && req(j).fpLoad && forwarded(j)))
+    e.replay := any(lanes.map(j => replay(j) && Fjord.eligible(d(j))))
+    for(j <- lanes) {
+      when(pop(j) && Fjord.eligible(d(j))) {
+        assert(h.fs && !isV(d(j)) && !isFp(d(j)))
+        assert(h.commit(j).fp === d(j).fpLoad && !h.commit(j).flags.orR)
+      }
     }
   }
 
@@ -802,7 +823,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     alloc(j) := granted && (j < limit).B && j.U < available && j.U < supply && space
     admit = alloc(j)
     copies.foreach(_(j) := ratNext(group(Cat(false.B,Mux(Fold.sourceB(op),op.r2,op.r1)))))
-    namesForStore.foreach(_(j) := ratNext(group(Cat(false.B,op.r2))))
+    namesForStore.foreach(_(j) := ratNext(group(Cat(op.fpStore,op.r2))))
     val nextMap = WireDefault(ratNext)
     when(alloc(j) && rd.orR) { nextMap(rd) := t }
     stackNext = Links.step(stackNext,op,alloc(j))
@@ -812,7 +833,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       val vec = isV(op)
       def vectorName(v: UInt,normal: UInt) = if(cfg.inlet) Mux(vec,Cat(2.U(2.W),v),normal) else normal
       r.a := ratNext(vectorName(op.inst(24,20),Cat(fop,op.r1)))
-      val second = Cat(fop,Mux(fop,op.inst(24,20),op.r2))
+      val second = Cat(fop || op.fpStore,Mux(fop,op.inst(24,20),op.r2))
       val other = vectorName(op.inst(19,15),second)
       r.b := ratNext(if(cfg.shoal) Mux(op.root || (vec && Inlet.sqrt(op.inst)) || round(op),0.U,other) else second)
       // The old vd supplies a fused accumulator and any preserved elements.
@@ -841,12 +862,12 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     for(j <- lanes) {
       val shadow = any((0 until j).map(i => alloc(i) && dest(i) === source.phys))
       val named = present && ready(source.phys) && !shadow
-      val forwardedValue = extend(operand(source.phys),ins(j).func)
+      val forwardedValue = loaded(operand(source.phys),ins(j))
       r.suggest(j,policy.get,ins(j),source,named,forwardedValue)
       when(alloc(j)) {
         r.guesses(newSlots(j)) := r.guess(j)
         when(r.guess(j).valid) {
-          assert(ins(j).load && ins(j).rd.orR)
+          assert(ins(j).load && ins(j).loadResult)
           value(dest(j)) := r.guess(j).value
         }
       }
@@ -1030,7 +1051,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       assert(!(bornDone & (done | pending | waiting)).orR)
       assert(!(bornReady & ~spent).orR)
     }
-    val accepted = lanes.map(j => popLoads(j) && d(j).rd.orR)
+    val accepted = lanes.map(j => popLoads(j) && d(j).loadResult)
     val actualValue = before.map(x => value(x.dst))
     r.train(resetWindow,accepted,d,at.map(savedAddress(_)),actualValue)
     r.prior := latest.get
