@@ -86,12 +86,22 @@ def adapt(build, profile):
     window = sim / "check_window.sh"
     if window.is_file() and "sbt clean test)" in window.read_text():
         rewrite(build, window, "sbt clean test)", "sbt clean && sbt test)")
-    for filename, first, second in (
-        ("build-terrace", '"$bank"', '"$core"'),
-        ("check-walk", '"$core"', "'terrace'"),
-    ):
-        a, b = (s[0] + TASK + s[1:] for s in [first, second])
-        rewrite(build, sim / f"summit/{filename}.sh", f"sbt {a} {b}", f"sbt {a} && sbt {b}")
+    bank, core = f'"{TASK}$bank"', f'"{TASK}$core"'
+    rewrite(build, sim / "summit/build-terrace.sh", f"sbt {bank} {core}", f"sbt {bank} && sbt {core}")
+    walk = sim / "summit/check-walk.sh"
+    if walk.is_file():
+        # The original walk test built just the walker. Later versions
+        # added a cache and then made the walker selectable with $core.
+        fixed, cache = f"'{TASK}terrace-walk'", f"'{TASK}terrace'"
+        calls = [line for line in walk.read_text().splitlines() if "sbt " in line]
+        guard = 'if [[ ${ELABORATE:-1} != 0 ]];then sbt '
+        choices = {guard + task + ";fi": task for task in (fixed, f"{fixed} {cache}", f"{core} {cache}")}
+        if len(calls) != 1 or calls[0] not in choices:
+            raise ValueError("Unexpected original build in tests/sim/summit/check-walk.sh")
+        task = choices[calls[0]]
+        if task != fixed:
+            first = task.removesuffix(" " + cache)
+            rewrite(build, walk, f"sbt {task}", f"sbt {first} && sbt {cache}")
     rapids = sim / "summit/check-rapids.sh"
     names = ["rapids-div", "rapids-mul", "div", "mul"]
     calls = [f"'{TASK}{name}'" for name in names]
