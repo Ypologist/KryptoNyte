@@ -71,6 +71,14 @@ def adapt(build, profile):
 
     if profile != "current":
         return
+    # Scala 3 type-checks even the disabled HardFloat branch of the sbt build.
+    # PathFinder.get() is a method. Leave Option.get and property access alone.
+    deep = build / "rtl/DeepNyte/rv32i/build.sbt"
+    if deep.is_file() and 'sys.props.get("deep.fp")' in deep.read_text():
+        for source in ("library", 'deep / "src/fp/scala"'):
+            glob = f'({source} ** "*.scala").get'
+            rewrite(build, deep, glob + " ++", glob + "() ++")
+
     # sbt 2's client interprets the entire argument list as a single task.
     sim = build / "tests/sim"
     for name in ("check_issue", "check_reorder"):
