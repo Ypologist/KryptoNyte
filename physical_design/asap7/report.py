@@ -64,8 +64,29 @@ def ipc(study, cores=CORES):
     return result
 
 
+# Keep this output selector in sync with the memory group in mapped.tcl.
+MEMORY_OUTPUT = r"^io_(dmem_|imem_|mem_|memAddr|memWrite|memMask|memValid|memMisaligned|if_pc_|fetchPc)"
+
+
+def check_no_memory_outputs(folder):
+    """OpenSTA omits memory.rpt when no output matches the memory group."""
+    inventory = re.findall(r"^Inventory \d+ registers \d+ data_inputs (\d+) outputs$",
+                           (folder / "sta.log").read_text(), re.M)
+    require(len(inventory) == 1, f"Missing or ambiguous output inventory at {folder}")
+    sdc = (folder / "constraints.sdc").read_text()
+    lines = re.findall(r"^set_output_delay .*", sdc, re.M)
+    outputs = re.findall(r"^set_output_delay .*\[get_ports \{(\w+(?:\[\d+\])?)\}\]$", sdc, re.M)
+    require(len(set(outputs)) == len(lines) == int(inventory[0]) > 0,
+            f"Cannot verify output inventory at {folder}")
+    require(not any(re.match(MEMORY_OUTPUT, pin) for pin in outputs),
+            f"Missing memory timing report at {folder}")
+
+
 def timing(folder, name, regs):
     path = folder / (name + ".rpt")
+    if name == "memory" and not path.exists():
+        check_no_memory_outputs(folder)
+        return {}
     if name in SUBSETS[1:] and not (folder / (name + ".cells")).read_text().strip():
         return {}
     text = path.read_text()

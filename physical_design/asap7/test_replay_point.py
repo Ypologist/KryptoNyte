@@ -10,6 +10,33 @@ import unittest
 import replay_point as point
 
 
+class OutputInventory(unittest.TestCase):
+    def test_group_matches_clocked_script(self):
+        tcl = (point.HERE / "mapped.tcl").read_text()
+        self.assertIn("regexp {" + point.report.MEMORY_OUTPUT + "}", tcl)
+
+    def test_absent_group_needs_complete_port_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "sta.log").write_text("Inventory 821 registers 143 data_inputs 2 outputs\n")
+            sdc = root / "constraints.sdc"
+
+            def ports(*names):
+                sdc.write_text("".join("set_output_delay 0 -clock clk [get_ports {" + pin + "}]\n"
+                                       for pin in names))
+                return point.report.timing(root, "memory", {})
+
+            self.assertEqual(ports("io_out_valid", "io_dest[0]"), {})
+            for pin in ("io_dmem_valid", "io_fetchPc[2]", "io_memAddr[0]"):
+                with self.assertRaisesRegex(ValueError, "Missing memory timing"):
+                    ports("io_out_valid", pin)
+            for names in (("a",), ("a", "a"), ("a", "b", "c"), ("a", r"\io_memAddr")):
+                with self.assertRaisesRegex(ValueError, "Cannot verify output inventory"):
+                    ports(*names)
+            with self.assertRaises(FileNotFoundError):
+                point.report.timing(root, "r2r", {})
+
+
 class Identity(unittest.TestCase):
     def test_hash_includes_names_and_original_banner(self):
         with tempfile.TemporaryDirectory() as d:
