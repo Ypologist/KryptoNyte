@@ -51,6 +51,13 @@ replace the architectural, image or timing tests.
 Both profiles use Scala 2.13.18, Chisel 7.17.0 and the corresponding
 full-version compiler plugin. This Chisel release [pins CIRCT
 1.162.0](https://github.com/chipsalliance/chisel/blob/v7.17.0/etc/circt.json).
+In DeepNyte revisions with optional FP sources, sbt 2 checks the
+entire build definition even when FP is disabled. The current export
+calls both source selectors with explicit parentheses. It preserves
+the selection condition and the Scala files. Check the two source lists
+with `show Compile / unmanagedSources` with and without `-Ddeep.fp=true`.
+Set `HARD_FLOAT` to the pinned checkout for the enabled case.
+
 Use `--profile bridge` with sbt 1.13.2 to test the frontend independently
 of the move to sbt 2.1.4. The `current` profile splits multi-task sbt
 calls into separate invocations. The thin client interpreted adjacent
