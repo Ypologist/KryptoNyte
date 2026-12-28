@@ -58,6 +58,8 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
                    relay: Option[RelayPlan] = None, fold: Boolean = false,
                    grove: Option[GrovePlan] = None) extends Module {
   val direction = grove.map(_ => IO(Input(UInt(2.W))))
+  val preferError = grove.filter(_.cairn).map(_ => IO(Input(Bool())))
+  val trainingSlot = grove.filter(_.cairn).map(_ => IO(Output(UInt(p.width.dispatch.W))))
   val observed = grove.map(_ => IO(Output(new GroveCount(p.width.dispatch))))
   require(!fold || pooled)
   val erase = if(fold) Some(IO(Input(UInt(2.W)))) else None
@@ -975,6 +977,22 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
     val dirs = lanes.map(j => pop(j) && d(j).op === 99.U)
     val actualDir = at.map(k => resolved.get(k))
     val observedTaken = current.map(_.choice)
+    // Cairn uses one tagged training write per hart and clock, as before.
+    // Only a retiring conditional may take that write. Choosing a later
+    // one requires its own pre-branch history, including older outcomes on
+    // this edge. Never train a younger, merely resolved branch on a squash.
+    port.selection.foreach { chosen =>
+      val eligible = bits(dirs)
+      val missed = bits(lanes.map(j => dirs(j) && observedTaken(j) =/= actualDir(j)))
+      val promote = preferError.get && direction.get.orR && missed.orR
+      val writer = PriorityEncoderOH(Mux(promote,missed,eligible))
+      chosen.writer := writer
+      chosen.before := Mux(promote,Mux1H(writer,current.map(_.before)),committedHistory)
+      trainingSlot.get := writer
+      assert(PopCount(writer) === eligible.orR.asUInt)
+      assert(!(writer & ~eligible).orR)
+      when(promote) { assert((writer & missed).orR) }
+    }
     for(j <- lanes) {
       when(alloc(j) && ins(j).control) { savedPath(newSlots(j)) := port.out(j) }
       // Every retiring conditional must have seen the committed prefix.
@@ -982,6 +1000,7 @@ class PackedWindow(p: Summit, measured: Boolean = false, pooled: Boolean = false
       when(dirs(j)) {
         assert(current(j).before === history)
         assert(front.train(j).valid && !front.train(j).bits.jalr)
+        port.selection.foreach { x => when(x.writer(j)) { assert(x.before === history) } }
       }
       history = Mux(dirs(j),Cat(history(c.width-2,0),front.train(j).bits.taken),history)
     }

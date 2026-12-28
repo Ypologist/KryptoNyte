@@ -94,10 +94,12 @@ class PackedSupply(p: Summit, w: Int, grove: Option[GrovePlan] = None) extends M
   grove.foreach { c =>
     val old = io.predictorBus.get.committed
     val dirs = io.train.map(t => t.valid && !t.bits.jalr)
-    val which = PriorityEncoderOH(VecInit(dirs).asUInt)
-    val oldest = Mux1H(which,io.train.map(_.bits))
-    val key = index(oldest.pc)
-    predictor.get.update(which.orR,oldest.pc,old,score(counter(key,read(key)))(1),oldest.taken)
+    val decision = io.predictorBus.get.selection
+    val which = decision.map(_.writer).getOrElse(PriorityEncoderOH(VecInit(dirs).asUInt))
+    val before = decision.map(_.before).getOrElse(old)
+    val writer = Mux1H(which,io.train.map(_.bits))
+    val key = index(writer.pc)
+    predictor.get.update(which.orR,writer.pc,before,score(counter(key,read(key)))(1),writer.taken)
   }
   val targets = Mem(h,UInt(128.W))
   val tagged = RegInit(0.U(h.W))
