@@ -60,7 +60,10 @@ Set `HARD_FLOAT` to the pinned checkout for the enabled case.
 
 Use `--profile bridge` with sbt 1.13.2 to test the frontend independently
 of the move to sbt 2.1.4. The `current` profile splits multi-task sbt
-calls into separate invocations. The thin client interpreted adjacent
+calls into separate invocations. In SummitNyte, the first Terrace walker
+test requests one generator. The versions that also build the cache
+run the original fixed or selectable walker first, under the same
+`ELABORATE` guard. The thin client interpreted adjacent
 arguments as one task on the original command line. No Chisel source,
 test program or simulator option changes. For example, the equivalent
 width-one run in `rtl/DuoIssueNyte/rv32i` is
