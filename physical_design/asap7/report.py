@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from library import EXPECTED
+from library import VIEWS
 
 SCALARS = "fe nofwd pipe btfn gshare".split()
 CORES = ("issue1 issue2 issue3 issue4 reorder specu pair32 quad32 quad64 "
@@ -22,12 +22,13 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
-def areas(lib, lef):
+def areas(lib, lef, view="core"):
     data = lib.read_bytes()
-    require(sha256(data).hexdigest() == EXPECTED, "Unexpected TT library")
+    _, count, expected = VIEWS[view]
+    require(sha256(data).hexdigest() == expected, f"Unexpected TT library for {view}")
     area = {k: float(v) for k, v in re.findall(
         r'^  cell \((\w+)\) \{\s+area\s*:\s*([\d.]+)', data.decode(), re.M)}
-    require(len(area) == 126, "Incomplete cell areas")
+    require(len(area) == count, "Incomplete cell areas")
     if lef:
         sizes = {k: float(w) * float(h) for k, w, h in re.findall(
             r'^MACRO (\w+)\s+.*?  SIZE ([\d.]+) BY ([\d.]+) ;', lef.read_text(), re.M | re.S)}
@@ -110,6 +111,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("liberty", type=Path)
+    parser.add_argument("--view", choices=VIEWS, default="core",
+                        help="require the exact digest of this library view")
     parser.add_argument("--lef", type=Path)
     parser.add_argument("--study", type=Path, help="verified tests/sim/build/study")
     parser.add_argument("--balanced", action="store_true",
@@ -133,7 +136,7 @@ if __name__ == "__main__":
         cores.append("drain")
     if args.trials:
         cores.extend("cycle1 cycle2 drain1 drain2 drain3 drain4 drain5 drain6".split())
-    area = areas(args.liberty, args.lef)
+    area = areas(args.liberty, args.lef, args.view)
     rates = ipc(args.study, cores) if args.study else {}
     rows = [row(args.directory / name, area, rates) for name in SCALARS + cores]
     output = csv.DictWriter(sys.stdout, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))

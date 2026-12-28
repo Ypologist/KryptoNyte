@@ -85,6 +85,33 @@ and timing. Use a fresh output directory for every row and verify
 the RTL and cell inventories. Report the clocked register paths and
 the unrestricted paths separately.
 
+### Record one replay point
+
+The [isolated build instructions](../../tests/sim/REPLAY.md) describe how
+to freeze a source revision and select the generator, separately from
+the mapping step. First record the raw input digest. For a repeated
+run, take it from the original run or an independent build. The
+default table in `inputs.sha256` belongs to the original elaborations.
+
+~~~bash
+export ASAP7_ABC="$(command -v yosys-abc)"
+export ASAP7_LEF="$ORFS/lef/asap7sc7p5t_28_R_1x_220121a.lef"
+expected=$(awk '$2=="cycle" {print $1}' "$PD/inputs.sha256")
+python3 -B "$PD/replay_point.py" control RiscvCycle "$CYCLE" \
+  --sha256 "$expected" --lef "$ASAP7_LEF" --view core
+export ASAP7_RECEIPT="$ASAP7_OUT/control"
+python3 -B -m unittest discover -s "$PD" -p 'test_*.py' -v
+~~~
+
+`CYCLE` must point to the corresponding raw RTL directory. A new
+firtool banner changes its fingerprint even if every logic line
+matches. Record both digests. Keep the old lock intact.
+The wrapper runs the same `map.sh` and `sta.sh` as the whole study.
+It refuses an occupied output, checks the inputs before and after
+the run and writes `receipt.json` only after validating the tool
+reports. The receipt includes the LEF, Liberty, tools and constraints
+by digest. Keep reports and generated files outside Git.
+
 ### Match a generator to a recorded input
 
 Use separate source trees or save the generated directories at each
