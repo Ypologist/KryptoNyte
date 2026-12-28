@@ -111,6 +111,9 @@ class AbcOverrideValidation(unittest.TestCase):
             fake.write_text(
                 "#!/usr/bin/env python3\n"
                 "import os, pathlib, sys\n"
+                "if sys.argv[-1] == 'help dump':\n"
+                "    print('    -readable')\n"
+                "    sys.exit(0)\n"
                 f"pathlib.Path({str(capture)!r}).write_text(sys.argv[2])\n"
                 "out = pathlib.Path(os.environ['ASAP7_OUT']) / 'case'\n"
                 "(out / 'netlist.v').write_text('// placeholder\\n')\n"
@@ -123,10 +126,18 @@ class AbcOverrideValidation(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr + (log.read_text() if log.exists() else ""))
             command = capture.read_text()
             self.assertIn(f"abc -exe {abc} -script", command)
+            self.assertIn("dump -readable t:DFF*", command)
             self.assertTrue((output / "case" / "abc.sha256").is_file())
             recorded = (output / "case" / "abc.sha256").read_text().split()[0]
             expected = hashlib.sha256(abc.read_bytes()).hexdigest()
             self.assertEqual(recorded, expected)
+            # Reusing the path for a bundled ABC run would leave a false
+            # attribution to the previously selected executable.
+            rerun, _ = self.run_map(root, "", fake)
+            self.assertEqual(rerun.returncode, 2)
+            self.assertIn("fresh output directory", rerun.stderr)
+            self.assertEqual(capture.read_text(), command)
+            self.assertEqual((output / "case" / "abc.sha256").read_text().split()[0], expected)
 
 
 if __name__ == "__main__":

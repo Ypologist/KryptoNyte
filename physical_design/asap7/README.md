@@ -85,6 +85,12 @@ and timing. Use a fresh output directory for every row and verify
 the RTL and cell inventories. Report the clocked register paths and
 the unrestricted paths separately.
 
+The mapping script refuses to reuse a directory containing an earlier
+RTL or ABC digest. When Yosys offers `dump -readable`, the script uses
+it to record the register names needed by the path checker. This
+changes the diagnostic dump only. Compare `names.v` and `netlist.v`
+before attributing a timing change to the diagnostic format.
+
 ### Record one replay point
 
 The [isolated build instructions](../../tests/sim/REPLAY.md) describe how
