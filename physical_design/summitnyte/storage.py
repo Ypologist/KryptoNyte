@@ -6,6 +6,9 @@ import json
 import re
 import sys
 
+COLUMNS = ('module instance array copies bits reads fixedReads readExpressions '
+           'writes fixedWrites writeExpressions').split()
+
 
 def require(condition, reason):
     if not condition:
@@ -118,8 +121,7 @@ def main(folder):
         rows, inside = analyze(report, f)
     with (folder / 'storage.csv').open('w', newline='') as f:
         writer = csv.writer(f, lineterminator='\n')
-        writer.writerow('module instance array copies bits reads fixedReads readExpressions '
-                        'writes fixedWrites writeExpressions'.split())
+        writer.writerow(COLUMNS)
         writer.writerows(rows)
     for name, (n, m, bits) in sorted(inside.items()):
         print(f'{name} internal, {n} copies of {m} memories totaling {bits} bits per copy')

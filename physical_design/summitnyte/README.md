@@ -1,5 +1,8 @@
 # Matched SummitNyte timing laboratory
 
+Start with the [logical storage inventory](STORAGE.md) to identify
+address selection, fixed taps and repeated expressions before mapping.
+
 Use generated Chisel only. The comparison is flattened standard-cell
 mapping followed by clocked OpenSTA, with the same public
 [ASAP7 scripts and input preparation](https://github.com/Ypologist/KryptoNyte/tree/19f9676a96113524b77ecbbfc297451db99dc6c4/physical_design/asap7)

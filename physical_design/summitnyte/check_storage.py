@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from storage import analyze, require
+from storage import COLUMNS, analyze, require
 
 EXPECTED = {
     'confluence': [40, 1170688, 1170688, 624, 256, 366, 274, 0, 274],
@@ -19,6 +19,11 @@ WINDOW = {
 }
 
 
+def compare(reader, rows):
+    require(next(reader, None) == COLUMNS, 'storage column names')
+    require(list(reader) == [list(map(str, r)) for r in rows], 'stale storage rows')
+
+
 def check(root):
     for preset, expected in EXPECTED.items():
         folder = root / preset
@@ -27,9 +32,7 @@ def check(root):
         with (folder / 'connections.il').open() as f:
             rows, inside = analyze(report, f)
         with (folder / 'storage.csv').open() as f:
-            reader = csv.reader(f)
-            next(reader)
-            require(list(reader) == [list(map(str, r)) for r in rows], 'stale storage rows')
+            compare(csv.reader(f), rows)
         d = report['design']
         total = [d['num_memories'], d['num_memory_bits']]
         total += [sum(r[3] * r[i] for r in rows) for i in range(4, 11)]

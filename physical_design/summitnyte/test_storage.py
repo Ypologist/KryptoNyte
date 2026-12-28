@@ -1,7 +1,8 @@
 """Small, tool-independent regression tests for the storage inventory."""
 import unittest
 
-from storage import analyze, describe, hierarchy
+from storage import COLUMNS, analyze, describe, hierarchy
+from check_storage import compare
 
 
 def module(cells, count=0, bits=0):
@@ -28,6 +29,10 @@ class Storage(unittest.TestCase):
         rows, inner = analyze(self.report, self.connections)
         self.assertEqual(rows, [['Window', 'names_ext', 'names_4x8', 2, 32, 3, 1, 1, 1, 0, 1]])
         self.assertEqual(inner, {'Assist': (1, 3, 16)})
+
+    def test_reordered_header(self):
+        with self.assertRaisesRegex(ValueError, 'column names'):
+            compare(iter([COLUMNS[::-1]]), [])
 
     def test_two_children(self):
         self.report['modules'][r'\Window']['num_cells_by_type']['names_4x8'] = 2
