@@ -2,6 +2,8 @@
 
 Start with the [logical storage inventory](STORAGE.md) to identify
 address selection, fixed taps and repeated expressions before mapping.
+Then use the [isolated execution and front-end paths](ELEMENTS.md) to relate edge
+counts to measured register and interface delays in Cairn10.
 
 Use generated Chisel only. The comparison is flattened standard-cell
 mapping followed by clocked OpenSTA, with the same public
