@@ -45,6 +45,81 @@ SEQ templates. The resulting SHA-256 is
 This reproduces the historical core view. Adding AO/OA or changing the
 header creates a different experiment.
 
+### Isolate a library or ABC change
+
+For a controlled comparison, extract the AO and OA archives alongside
+the three families above. Set `ASAP7_NLDM` to the directory of extracted
+files. All five must be the RVT TT NLDM files from the same revision.
+
+~~~bash
+for family in AO OA; do
+  7zz x -o"$scratch/lib" "$cells"/LIB/NLDM/asap7sc7p5t_"$family"_RVT_TT_nldm_*.lib.7z
+done
+export ASAP7_NLDM="$scratch/lib"
+for view in core oa ao full; do
+  python3 "$PD/library.py" "$ASAP7_NLDM" "$scratch/$view.lib" --view "$view"
+done
+python3 -B "$PD/test_views.py"
+~~~
+
+| View | Families added to the original three | Liberty definitions |
+| --- | --- | ---: |
+| `core` (default) | None | 126 |
+| `oa` | OA | 160 |
+| `ao` | AO | 168 |
+| `full` | AO and OA | 202 |
+
+The generator verifies every family and the assembled bytes. The tests
+also compare the common cell bodies. ABC reports a smaller number when
+it skips sequential cells or cells with no combinational function. Match
+the Liberty digest before attributing a result to a previous experiment.
+
+Set `ASAP7_ABC` to the absolute executable path to use the same ABC
+with different Yosys versions. Use a path without spaces. The mapper
+records `abc.sha256` when this override is active. Unset it to let
+Yosys invoke its usual ABC. Keep the input RTL files, library,
+`core.abc`, `load.constr`, `core.sdc` and STA executable fixed across a
+Yosys comparison. For a library comparison fix both tools, set
+`ASAP7_LIB` to each view in turn and use the same view for mapping
+and timing. Use a fresh output directory for every row and verify
+the RTL and cell inventories. Report the clocked register paths and
+the unrestricted paths separately.
+
+The mapping script refuses to reuse a directory containing an earlier
+RTL or ABC digest. When Yosys offers `dump -readable`, the script uses
+it to record the register names needed by the path checker. This
+changes the diagnostic dump only. Compare `names.v` and `netlist.v`
+before attributing a timing change to the diagnostic format.
+
+### Record one replay point
+
+The [isolated build instructions](../../tests/sim/REPLAY.md) describe how
+to freeze a source revision and select the generator, separately from
+the mapping step. First record the raw input digest. For a repeated
+run, take it from the original run or an independent build. The
+default table in `inputs.sha256` belongs to the original elaborations.
+
+~~~bash
+export ASAP7_ABC="$(command -v yosys-abc)"
+export ASAP7_LEF="$ORFS/lef/asap7sc7p5t_28_R_1x_220121a.lef"
+expected=$(awk '$2=="cycle" {print $1}' "$PD/inputs.sha256")
+python3 -B "$PD/replay_point.py" control RiscvCycle "$CYCLE" \
+  --sha256 "$expected" --lef "$ASAP7_LEF" --view core
+export ASAP7_RECEIPT="$ASAP7_OUT/control"
+python3 -B -m unittest discover -s "$PD" -p 'test_*.py' -v
+~~~
+
+`CYCLE` must point to the corresponding raw RTL directory. A new
+firtool banner changes its fingerprint even if every logic line
+matches. Record both digests. Keep the old lock intact.
+The wrapper runs the same `map.sh` and `sta.sh` as the whole study.
+It refuses an occupied output, checks the inputs before and after
+the run and writes `receipt.json` only after validating the tool
+reports. The receipt includes the LEF, Liberty, tools and constraints
+by digest. Keep reports and generated files outside Git.
+
+### Match a generator to a recorded input
+
 Use separate source trees or save the generated directories at each
 revision. Run `sbt 'runMain scabook.riscv.Generator arguments'` from
 `rtl/<project>/rv32i`, substituting the generator and arguments in the
